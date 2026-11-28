@@ -866,7 +866,8 @@ def convert_canonical_graph(doc: Dict[str, Any]):
     from fastapi import HTTPException
     try:
         raw_graph = doc.get("graph", doc)
-        return graph_to_workspace(raw_graph)
+        project_root = doc.get("project_root") if isinstance(doc, dict) else None
+        return graph_to_workspace(raw_graph, project_root=project_root)
     except Exception as e:
         logger.exception("Failed to convert canonical graph")
         raise HTTPException(status_code=400, detail=str(e))

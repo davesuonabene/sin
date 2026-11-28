@@ -6005,21 +6005,24 @@ dialog:not([open]),
 
 .simple-mt-layers {
     display: grid;
-    gap: 2px;
-    max-height: 152px;
+    gap: 3px;
+    max-height: clamp(190px, 34vh, 320px);
     overflow-y: auto;
-    padding-top: 3px;
+    padding: 4px 2px 2px 0;
     border-top: 1px solid var(--border);
 }
 
 .simple-mt-layer-row {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 232px;
+    grid-template-columns: minmax(0, 1fr) 264px;
     gap: 6px;
     align-items: center;
-    height: 24px;
+    min-height: 30px;
+    height: 30px;
     border-radius: 2px;
     transition: opacity 0.12s ease;
+    box-sizing: border-box;
+    overflow: hidden;
 }
 
 .simple-mt-layer-row.is-muted {
@@ -6028,7 +6031,7 @@ dialog:not([open]),
 
 .simple-mt-layer-wave-wrap {
     min-width: 0;
-    height: 20px;
+    height: 26px;
     background: rgba(7, 10, 15, 0.42);
     border: 1px solid rgba(255, 255, 255, 0.05);
     border-radius: 2px;
@@ -6037,7 +6040,7 @@ dialog:not([open]),
 
 .simple-mt-layer-canvas {
     width: 100%;
-    height: 20px;
+    height: 26px;
     display: block;
     cursor: crosshair;
     touch-action: none;
@@ -6046,7 +6049,7 @@ dialog:not([open]),
 .simple-mt-layer-controls {
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 5px;
     padding-left: 6px;
     border-left: 1px solid var(--border);
     min-width: 0;
@@ -6055,7 +6058,7 @@ dialog:not([open]),
 .simple-mt-layer-name {
     flex: 1 1 auto;
     min-width: 0;
-    font-size: 9px;
+    font-size: 9.5px;
     font-weight: 500;
     color: var(--text);
     overflow: hidden;
@@ -6064,9 +6067,9 @@ dialog:not([open]),
 }
 
 .simple-mt-flag {
-    width: 15px;
-    height: 15px;
-    font-size: 8px;
+    width: 16px;
+    height: 16px;
+    font-size: 8.5px;
 }
 
 .sin-mixer-flag.active.is-solo {
@@ -6076,19 +6079,20 @@ dialog:not([open]),
 }
 
 .simple-mt-gain-slider {
-    width: 56px;
-    flex: 0 0 56px;
-    height: 12px;
+    width: 64px;
+    flex: 0 0 64px;
+    height: 14px;
     margin: 0;
     accent-color: var(--accent);
     cursor: ew-resize;
 }
 
 .simple-mt-gain-val {
-    flex: 0 0 30px;
+    flex: 0 0 38px;
     font: 8.5px/1 ui-monospace, SFMono-Regular, Consolas, monospace;
     color: var(--muted);
     text-align: right;
+    white-space: nowrap;
 }
 
 #simple-add-cut.is-selection-ready {
@@ -6424,25 +6428,68 @@ dialog:not([open]),
 }
 
 .sin-timeline-grid {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) 196px;
-    gap: 5px;
-    padding: 18px 5px 5px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 5px;
     background: var(--app-surface-subtle);
     border: 1px solid var(--border);
     border-radius: 3px;
     overflow: hidden;
 }
 
+.sin-timeline-header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 268px;
+    align-items: center;
+    gap: 6px;
+    min-height: 16px;
+    padding-bottom: 3px;
+    border-bottom: 1px solid var(--border);
+}
+
+.sin-timeline-header>.media-editor-view-control {
+    position: static;
+    inset: auto;
+    width: 100%;
+}
+
+.sin-mixer-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 0 4px 0 6px;
+    border-left: 1px solid var(--border);
+    font-size: 9px;
+    font-weight: 600;
+    color: var(--muted);
+    letter-spacing: 0.02em;
+    user-select: none;
+}
+
+.sin-mixer-header-hint {
+    font-weight: 500;
+    opacity: 0.78;
+}
+
+.sin-timeline-scroll {
+    max-height: clamp(240px, 44vh, 480px);
+    overflow-y: auto;
+    overflow-x: hidden;
+    scrollbar-gutter: stable;
+}
+
+.sin-timeline-scroll-body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 268px;
+    gap: 6px;
+    align-items: start;
+}
+
 .sin-timeline-lanes-col {
     position: relative;
     min-width: 0;
-}
-
-.sin-timeline-lanes-col>.media-editor-view-control {
-    top: -15px;
-    right: 0;
-    left: 0;
 }
 
 .sin-timeline-lanes-col canvas {
@@ -6456,19 +6503,23 @@ dialog:not([open]),
     display: flex;
     flex-direction: column;
     border-left: 1px solid var(--border);
-    padding-left: 5px;
+    padding-left: 6px;
     min-width: 0;
+    box-sizing: border-box;
 }
 
 .sin-mixer-row {
-    display: grid;
-    align-content: center;
-    gap: 2px;
-    padding: 2px 4px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 3px;
+    padding: 4px 5px;
     border-bottom: 1px solid var(--border);
     border-radius: 2px;
     cursor: pointer;
     box-sizing: border-box;
+    overflow: hidden;
+    flex: 0 0 auto;
 }
 
 .sin-mixer-row:last-child {
@@ -6486,14 +6537,15 @@ dialog:not([open]),
 .sin-mixer-row-head {
     display: flex;
     align-items: center;
-    gap: 3px;
+    gap: 4px;
     min-width: 0;
+    line-height: 1.15;
 }
 
 .sin-mixer-name {
     flex: 1 1 auto;
     min-width: 0;
-    font-size: 9.5px;
+    font-size: 10px;
     font-weight: 600;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -6523,36 +6575,48 @@ dialog:not([open]),
 }
 
 .sin-mixer-controls {
-    display: flex;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     align-items: center;
-    gap: 5px;
+    gap: 8px;
+    min-width: 0;
 }
 
 .sin-mixer-slider-label {
-    display: inline-flex;
+    display: flex;
     align-items: center;
-    gap: 3px;
+    gap: 4px;
     font-size: 8.5px;
     color: var(--muted);
     min-width: 0;
-    flex: 1 1 0;
+}
+
+.sin-mixer-axis {
+    flex: 0 0 auto;
+    font-size: 8px;
+    font-weight: 700;
+    color: var(--muted);
+    opacity: 0.72;
+    letter-spacing: 0.02em;
+    user-select: none;
 }
 
 .sin-mixer-slider-label input[type="range"] {
     width: 100%;
     min-width: 34px;
-    height: 12px;
+    height: 14px;
     margin: 0;
     accent-color: var(--accent);
     cursor: ew-resize;
 }
 
 .sin-mixer-val {
-    flex: 0 0 auto;
+    flex: 0 0 32px;
     font: 8.5px/1 ui-monospace, SFMono-Regular, Consolas, monospace;
-    color: var(--muted);
-    min-width: 24px;
+    color: var(--text);
+    opacity: 0.85;
     text-align: right;
+    white-space: nowrap;
 }
 
 .sin-mixer-flag {

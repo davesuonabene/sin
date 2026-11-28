@@ -460,20 +460,33 @@ def place_items_in_vault(
         raise ValueError("One or more items no longer exist")
 
     if mode == "move":
+        from . import crud, project_service
         store = vault_store(target_vault).resolve()
         store.mkdir(parents=True, exist_ok=True)
         operations: list[dict[str, str]] = []
+        old_parent_ids: set[int] = set()
+        moved_project_ids: list[int] = []
         for item in items:
             if item.vault_id == target_vault.id and item.parent_id is not None:
                 old_parent_id = item.parent_id
+                old_parent_ids.add(old_parent_id)
+                crud._remove_child_from_parent_manifest(db, item)
                 if getattr(item, "storage_mode", "managed") == "managed":
                     source = Path(item.absolute_path).resolve()
                     if source.exists() and source.parent != store and _is_within(store, source):
-                        from . import project_service
                         destination = project_service._unique_destination(store, source.name)
                         source.replace(destination)
                         operations.append({"source": str(source), "target": str(destination)})
+                        if (
+                            isinstance(item, models.FolderItem)
+                            and getattr(item, "source_kind", None) == "managed"
+                            and item.source_path
+                            and os.path.normcase(str(Path(item.source_path).resolve())) == os.path.normcase(str(source))
+                        ):
+                            item.source_path = str(destination.resolve())
                 item.parent_id = None
+                if isinstance(item, models.ProjectItem):
+                    moved_project_ids.append(item.id)
                 attrs = dict(item.attributes or {})
                 if "folder" in attrs:
                     attrs.pop("folder", None)
@@ -486,9 +499,12 @@ def place_items_in_vault(
         if operations:
             db.flush()
             rewrite_managed_paths(db.connection(), operations, preserve_source_paths=True)
+        for old_pid in old_parent_ids:
+            old_parent = db.query(models.FolderItem).filter(models.FolderItem.id == old_pid).first()
+            if old_parent is not None:
+                old_parent.content_count = db.query(models.Item).filter(models.Item.parent_id == old_parent.id).count()
 
         if source_context_ids:
-            from . import project_service
             for src_id in source_context_ids:
                 db.query(models.ItemReference).filter(
                     models.ItemReference.context_id == src_id,
@@ -503,6 +519,11 @@ def place_items_in_vault(
         if other_vault_ids:
             move_items_to_vault(db, other_vault_ids, target_vault.id, mode="move")
         db.commit()
+        for moved_proj_id in moved_project_ids:
+            try:
+                project_service.sync_project_manifest(db, moved_proj_id)
+            except Exception:
+                pass
         return {
             "vault_id": target_vault.id,
             "mode": mode,

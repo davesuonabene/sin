@@ -936,10 +936,15 @@ export class SinEngine {
         }
         const chNode = graph.nodes.find(n => n.id === layer.ch_node_id);
         if (chNode) {
-            const preLin = 10 ** (Number(layer.pre_gain_db || 0) / 20);
+            const preDb = Number(layer.pre_gain_db || 0);
+            const preLin = 10 ** (preDb / 20);
             const props = chNode.properties = chNode.properties || {};
+            const existingFx = Array.isArray(props.chain)
+                ? props.chain.filter(m => m && !['pre', 'fader', 'mute'].includes(String(m.id || '').toLowerCase()))
+                : [];
             props.chain = [
-                { id: 'pre', name: 'Pre-Gain', type: 'gain', enabled: true, params: { gain: preLin } },
+                { id: 'pre', name: 'Pre-Gain', type: 'gain', enabled: true, fixed: true, params: { gain: preLin, gain_db: preDb } },
+                ...existingFx,
                 { id: 'fader', name: 'Fader', type: 'gain', enabled: true, params: { gain: clamp(Number(layer.volume ?? 1), 0, 1) } },
                 { id: 'mute', name: 'Mute', type: 'gain', enabled: Boolean(layer.muted), params: { gain: 0.0 } },
             ];
@@ -1218,15 +1223,25 @@ export class SinEngine {
                         </div>
                     ` : (this.layers.length ? `
                         <div class="sin-timeline-grid">
-                            <div class="sin-timeline-lanes-col">
+                            <div class="sin-timeline-header">
                                 <div class="media-editor-view-control" aria-label="Timeline window">
                                     <div id="sin-view-slider" class="media-editor-view" role="slider" tabindex="0">
                                         <span id="sin-view-window" class="media-editor-view-window"></span>
                                     </div>
                                 </div>
-                                <canvas id="sin-timeline-canvas" aria-label="SIN project timeline"></canvas>
+                                <div class="sin-mixer-header">
+                                    <span>${this.layers.length} ${this.layers.length === 1 ? 'Track' : 'Tracks'}</span>
+                                    <span class="sin-mixer-header-hint">Gain · Vol</span>
+                                </div>
                             </div>
-                            <div id="sin-mixer-rail" class="sin-mixer-rail" aria-label="Mixer"></div>
+                            <div id="sin-timeline-scroll" class="sin-timeline-scroll">
+                                <div class="sin-timeline-scroll-body">
+                                    <div class="sin-timeline-lanes-col">
+                                        <canvas id="sin-timeline-canvas" aria-label="SIN project timeline"></canvas>
+                                    </div>
+                                    <div id="sin-mixer-rail" class="sin-mixer-rail" aria-label="Mixer"></div>
+                                </div>
+                            </div>
                         </div>
                     ` : `
                         <div class="sin-empty-overlay">
@@ -1294,10 +1309,12 @@ export class SinEngine {
                     </div>
                     <div class="sin-mixer-controls">
                         <label class="sin-mixer-slider-label" title="Pre-gain (double-click to reset 0 dB)">
+                            <span class="sin-mixer-axis">G</span>
                             <input type="range" min="-24" max="24" step="0.5" value="${preVal}" data-mixer-pre="${idx}">
                             <span class="sin-mixer-val" data-mixer-pre-lbl="${idx}">${preVal >= 0 ? '+' : ''}${preVal.toFixed(0)}dB</span>
                         </label>
                         <label class="sin-mixer-slider-label" title="Volume (double-click to reset 100%)">
+                            <span class="sin-mixer-axis">V</span>
                             <input type="range" min="0" max="1" step="0.01" value="${Number(layer.volume ?? 1)}" data-mixer-vol="${idx}">
                             <span class="sin-mixer-val" data-mixer-vol-lbl="${idx}">${volVal}%</span>
                         </label>
@@ -1547,7 +1564,8 @@ export class SinEngine {
         const canvas = this.container?.querySelector('#sin-timeline-canvas');
         if (!canvas || !this.layers.length) return;
         const nLanes = this.layers.length;
-        const targetCssHeight = clamp(nLanes * 50, 96, 230);
+        const laneCssHeight = nLanes === 1 ? 104 : 60;
+        const targetCssHeight = nLanes * laneCssHeight;
         if (canvas.style.height !== `${targetCssHeight}px`) {
             canvas.style.height = `${targetCssHeight}px`;
             this._cachedCanvasW = 0;
@@ -1555,10 +1573,17 @@ export class SinEngine {
         }
 
         const rail = this.container?.querySelector('#sin-mixer-rail');
-        if (rail && rail.style.height !== `${targetCssHeight}px`) {
-            rail.style.height = `${targetCssHeight}px`;
+        if (rail) {
+            if (rail.style.height !== `${targetCssHeight}px`) {
+                rail.style.height = `${targetCssHeight}px`;
+            }
             const rows = rail.querySelectorAll('.sin-mixer-row');
-            rows.forEach(r => { r.style.height = `${targetCssHeight / nLanes}px`; });
+            const rowHeightStr = `${laneCssHeight}px`;
+            rows.forEach(r => {
+                if (r.style.height !== rowHeightStr) {
+                    r.style.height = rowHeightStr;
+                }
+            });
         }
 
         const rect = canvas.getBoundingClientRect();
@@ -1685,6 +1710,29 @@ export class SinEngine {
                         }
                     }
                 }
+
+                if (nLanes > 1 && layer.label) {
+                    bCtx.save();
+                    bCtx.font = `600 ${Math.round(9 * dpr)}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+                    bCtx.textBaseline = 'top';
+                    const textX = 6 * dpr;
+                    const textY = top + 4 * dpr;
+                    const maxLabelW = Math.max(40 * dpr, w * 0.42);
+                    const rawLabel = String(layer.label);
+                    let displayLabel = rawLabel;
+                    if (bCtx.measureText(displayLabel).width > maxLabelW) {
+                        while (displayLabel.length > 4 && bCtx.measureText(`${displayLabel}…`).width > maxLabelW) {
+                            displayLabel = displayLabel.slice(0, -1);
+                        }
+                        displayLabel = `${displayLabel}…`;
+                    }
+                    const tw = bCtx.measureText(displayLabel).width;
+                    bCtx.fillStyle = selected ? 'rgba(15, 23, 42, 0.72)' : 'rgba(15, 23, 42, 0.48)';
+                    bCtx.fillRect(textX - 3 * dpr, textY - 1.5 * dpr, tw + 6 * dpr, 12.5 * dpr);
+                    bCtx.fillStyle = muted ? 'rgba(148, 163, 184, 0.78)' : (selected ? '#e0f2fe' : 'rgba(226, 232, 240, 0.88)');
+                    bCtx.fillText(displayLabel, textX, textY);
+                    bCtx.restore();
+                }
             });
         }
 
@@ -1715,8 +1763,10 @@ export class SinEngine {
             const padX = 5 * dpr;
             const boxW = tw + padX * 2;
             const boxH = 16 * dpr;
+            const scrollEl = this.container?.querySelector('#sin-timeline-scroll');
+            const scrollTopPx = scrollEl ? scrollEl.scrollTop : 0;
             const boxX = clamp(pillAnchorX + 6 * dpr, 3 * dpr, Math.max(3 * dpr, w - boxW - 3 * dpr));
-            const boxY = 4 * dpr;
+            const boxY = clamp((scrollTopPx + 4) * dpr, 4 * dpr, Math.max(4 * dpr, h - boxH - 4 * dpr));
             ctx.fillStyle = 'rgba(10, 14, 22, 0.88)';
             ctx.fillRect(boxX, boxY, boxW, boxH);
             ctx.strokeStyle = isHandleDrag ? 'rgba(247, 178, 59, 0.75)' : 'rgba(56, 211, 153, 0.55)';
@@ -2548,13 +2598,13 @@ export class SinEngine {
 
         tlCanvas?.addEventListener('wheel', event => {
             if (Math.abs(event.deltaY) < 0.5 && Math.abs(event.deltaX) < 0.5) return;
-            event.preventDefault();
             const rect = tlCanvas.getBoundingClientRect();
             if (rect.width <= 0) return;
 
             // Horizontal trackpad/wheel scroll OR Shift+wheel pans left/right when zoomed in
             const horizontalPan = event.shiftKey || Math.abs(event.deltaX) > Math.abs(event.deltaY);
             if (horizontalPan) {
+                event.preventDefault();
                 if (this.zoom > 1.001) {
                     const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
                     const spanRatio = 1 / Math.max(1, this.zoom);
@@ -2563,7 +2613,16 @@ export class SinEngine {
                 return;
             }
 
-            // Vertical wheel zooms anchored right under the mouse cursor
+            // When multiple lanes overflow vertically, plain vertical wheel scrolls the lane stack
+            // naturally while Ctrl/Cmd/Alt + wheel (or trackpad pinch) zooms anchored at cursor.
+            const scrollEl = this.container?.querySelector('#sin-timeline-scroll');
+            const isVerticallyScrollable = Boolean(scrollEl && (scrollEl.scrollHeight > scrollEl.clientHeight + 2));
+            const wantsExplicitZoom = event.ctrlKey || event.metaKey || event.altKey;
+            if (isVerticallyScrollable && !wantsExplicitZoom) {
+                return;
+            }
+
+            event.preventDefault();
             const xFrac = clamp((event.clientX - rect.left) / rect.width, 0, 1);
             const factor = event.deltaY < 0 ? 1.28 : (1 / 1.28);
             this.setZoomAt(this.zoom * factor, xFrac);

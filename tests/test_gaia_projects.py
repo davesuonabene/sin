@@ -1120,6 +1120,68 @@ class TestGaiaProjects(GaiaTestCase):
         self.assertIsNotNone(preview)
         self.assertEqual(preview.id, sample.id)
 
+    def test_projects_can_live_inside_standard_vault_folders(self):
+        from gaia import reconciler
+
+        live_folder = project_service.create_folder(self.db, "Live Jam", vault_id=self.vault.id)
+        nested = project_service.create_project(
+            self.db,
+            "Set 1",
+            "project",
+            self.vault.id,
+            parent_id=live_folder.id,
+            editor_engine="sin",
+        )
+        self.assertEqual(nested.parent_id, live_folder.id)
+        expected_dir = (Path(live_folder.absolute_path) / "Set 1").resolve()
+        self.assertEqual(Path(nested.absolute_path).resolve(), expected_dir)
+        self.assertTrue((expected_dir / "project.json").is_file())
+
+        # Renaming a nested project keeps it inside its parent folder
+        renamed = project_service.rename_project(self.db, nested.id, "Set 1 Renamed")
+        self.assertEqual(renamed.parent_id, live_folder.id)
+        renamed_dir = (Path(live_folder.absolute_path) / "Set 1 Renamed").resolve()
+        self.assertEqual(Path(renamed.absolute_path).resolve(), renamed_dir)
+        self.assertTrue((renamed_dir / "project.json").is_file())
+
+        # Nesting a project inside another project is still rejected
+        with self.assertRaises(ValueError):
+            project_service.create_project(
+                self.db,
+                "Illegal Subproject",
+                "project",
+                self.vault.id,
+                parent_id=renamed.id,
+            )
+
+        # Existing root project can be moved into a standard folder and back to vault root
+        root_proj = project_service.create_project(self.db, "Set 2", "project", self.vault.id)
+        project_service.place_items(self.db, live_folder.id, [root_proj.id], mode="move")
+        moved_proj = crud.get_item(self.db, root_proj.id)
+        self.assertEqual(moved_proj.parent_id, live_folder.id)
+        self.assertEqual(Path(moved_proj.absolute_path).resolve().parent, Path(live_folder.absolute_path).resolve())
+
+        # Moving into another project is rejected
+        with self.assertRaises(ValueError):
+            project_service.place_items(self.db, renamed.id, [moved_proj.id], mode="move")
+
+        # Reconciler stays cleanly in sync
+        status = reconciler.scan_vault_discrepancies(self.db, self.vault.id)
+        self.assertTrue(status["in_sync"], status)
+        self.assertEqual(status["total_discrepancies"], 0)
+
+        # Moving back to vault root works cleanly
+        vaults.place_items_in_vault(self.db, self.vault.id, [moved_proj.id], mode="move")
+        restored_root = crud.get_item(self.db, moved_proj.id)
+        self.assertIsNone(restored_root.parent_id)
+        self.assertEqual(Path(restored_root.absolute_path).resolve().parent, vaults.vault_store(self.vault).resolve())
+
+        # Dissolving the parent folder lifts the remaining nested project to vault root
+        project_service.dissolve_folder(self.db, live_folder.id)
+        lifted = crud.get_item(self.db, renamed.id)
+        self.assertIsNone(lifted.parent_id)
+        self.assertTrue((Path(lifted.absolute_path) / "project.json").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

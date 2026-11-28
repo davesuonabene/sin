@@ -1137,8 +1137,10 @@ function initializeGaiaLibrary() {
             if (state.projectReferenceControllers.get(numericId) === controller) {
                 state.projectReferenceControllers.delete(numericId);
                 state.projectReferencesLoading.delete(numericId);
-                const entry = allEntries().find(candidate => candidate.kind === 'asset' && candidate.item?.id === numericId);
-                if (entry && state.expandedCollections.has(entry.id)) renderAssets();
+                const entry = allEntries().find(candidate => (candidate.kind === 'asset' || candidate.kind === 'subfolder') && Number(candidate.item?.id) === numericId);
+                if (state.expandedCollections.has(String(numericId)) || (entry && state.expandedCollections.has(entry.id))) {
+                    renderAssets();
+                }
             }
         }
     }
@@ -2270,7 +2272,12 @@ function initializeGaiaLibrary() {
                         if (folderItemId) state.expandedCollections.delete(String(folderItemId));
                     } else {
                         state.expandedSubfolders.add(subfolderKey);
-                        if (folderItemId) state.expandedCollections.add(String(folderItemId));
+                        if (folderItemId) {
+                            state.expandedCollections.add(String(folderItemId));
+                            if (typeIsProject(entry.type || entry.item?.type)) {
+                                void loadProjectReferencedItems(folderItemId);
+                            }
+                        }
                     }
                     renderAssets();
                 } else {
@@ -2385,7 +2392,12 @@ function initializeGaiaLibrary() {
                     if (folderItemId) state.expandedCollections.delete(String(folderItemId));
                 } else {
                     state.expandedSubfolders.add(subfolderKey);
-                    if (folderItemId) state.expandedCollections.add(String(folderItemId));
+                    if (folderItemId) {
+                        state.expandedCollections.add(String(folderItemId));
+                        if (typeIsProject(entry.type || entry.item?.type)) {
+                            void loadProjectReferencedItems(folderItemId);
+                        }
+                    }
                 }
                 renderAssets();
                 return;
@@ -2574,10 +2586,14 @@ function initializeGaiaLibrary() {
                 if (isBetweenBefore || isBetweenAfter) {
                     placeItemOutsideContainer(entry, [...new Set(itemIds)]);
                 } else if (isTarget && isCollection) {
-                    const targetFolder = (row.dataset.subfolderKey || entry.kind === 'subfolder')
+                    const isProjectTarget = typeIsProject(entry.item?.type || entry.type);
+                    const targetFolder = (!isProjectTarget && (row.dataset.subfolderKey || entry.kind === 'subfolder'))
                         ? (entry.subfolder?.fullPath || entry.path || entry.fullPath || entry.title)
                         : undefined;
-                    placeItemsDirectly(entry, [...new Set(itemIds)], { folder: targetFolder, mode: 'move' });
+                    placeItemsDirectly(entry, [...new Set(itemIds)], {
+                        folder: targetFolder,
+                        mode: isProjectTarget ? 'reference' : 'move',
+                    });
                 }
             } catch (_error) {
                 window.alert('GAIA could not read the dragged items.');
@@ -2807,10 +2823,14 @@ function initializeGaiaLibrary() {
                 || (folderItemId && state.expandedCollections.has(String(folderItemId)))
                 || autoExpandSearch;
 
+            const subType = subfolder.folderItem?.item?.type
+                || subfolder.folderItem?.content?.type
+                || subfolder.folderItem?.type
+                || 'folder';
             const folderEntry = registerEntry({
                 id: folderEntryId,
                 kind: 'subfolder',
-                type: 'folder',
+                type: subType,
                 title: subfolder.name,
                 name: subfolder.name,
                 path: subfolder.fullPath,
@@ -2820,8 +2840,8 @@ function initializeGaiaLibrary() {
                 folderItem: subfolder.folderItem || null,
                 itemId: folderItemId,
                 item: subfolder.folderItem?.item
-                    || (folderItemId ? { id: Number(folderItemId), vault_id: collection.vault_id, type: 'folder', attributes: { is_folder: true }, title: subfolder.name } : { id: null, vault_id: collection.vault_id, type: 'folder', attributes: { is_folder: true }, title: subfolder.name }),
-                content: subfolder.folderItem?.content || subfolder.folderItem || { child_id: folderItemId ? Number(folderItemId) : null, vault_id: collection.vault_id, attributes: { is_folder: true } },
+                    || (folderItemId ? { id: Number(folderItemId), vault_id: collection.vault_id, type: subType, attributes: subType === 'folder' ? { is_folder: true } : {}, title: subfolder.name } : { id: null, vault_id: collection.vault_id, type: subType, attributes: subType === 'folder' ? { is_folder: true } : {}, title: subfolder.name }),
+                content: subfolder.folderItem?.content || subfolder.folderItem || { child_id: folderItemId ? Number(folderItemId) : null, vault_id: collection.vault_id, type: subType, attributes: subType === 'folder' ? { is_folder: true } : {} },
                 contentCount: countTreeFiles(subfolder),
             });
             state.subfolderEntries.set(folderEntryId, folderEntry);
@@ -2913,14 +2933,40 @@ function initializeGaiaLibrary() {
             if (isExpanded) {
                 const subMatchesSelf = parentMatchesFilter || (fm ? fm.matchingItemIds.has(sub.id) : false);
                 const beforeCount = rows.length;
-                appendDirectFolderFlatRows(rows, sub, rootCollection, layout, depth + 1, fullPath, subMatchesSelf);
-                if (rows.length === beforeCount) {
-                    rows.push({
-                        kind: 'empty-sub',
-                        depth: depth + 1,
-                        text: filterActive ? 'No matching files in this folder' : 'This folder is empty',
-                        height: 24,
-                    });
+                if (typeIsProject(sub.type)) {
+                    const loadingReferences = state.projectReferencesLoading.has(Number(sub.id));
+                    const allProjectContents = collectionContentEntries(sub);
+                    const displayed = filterActive && !subMatchesSelf
+                        ? allProjectContents.filter(entryMatches)
+                        : allProjectContents;
+                    if (displayed.length) {
+                        const tree = buildCollectionTree(displayed);
+                        appendLogicalSubtreeFlatRows(rows, tree, sub, layout, depth + 1, subMatchesSelf, filterActive, autoExpandSearch);
+                    }
+                    if (rows.length === beforeCount) {
+                        if (loadingReferences) {
+                            rows.push({ kind: 'loading', depth: depth + 1, height: 24 });
+                        } else {
+                            rows.push({
+                                kind: 'empty-sub',
+                                depth: depth + 1,
+                                text: filterActive ? 'No matching files in this project' : 'This project is empty',
+                                height: 24,
+                            });
+                        }
+                    } else if (loadingReferences) {
+                        rows.push({ kind: 'loading', depth: depth + 1, height: 24 });
+                    }
+                } else {
+                    appendDirectFolderFlatRows(rows, sub, rootCollection, layout, depth + 1, fullPath, subMatchesSelf);
+                    if (rows.length === beforeCount) {
+                        rows.push({
+                            kind: 'empty-sub',
+                            depth: depth + 1,
+                            text: filterActive ? 'No matching files in this folder' : 'This folder is empty',
+                            height: 24,
+                        });
+                    }
                 }
             }
         }
@@ -3399,10 +3445,17 @@ function initializeGaiaLibrary() {
         return [...new Set(ids)];
     }
 
+    function isMovableProjectSource(source) {
+        if (!source) return false;
+        if (source.kind === 'pending-import') return Boolean(source.pending?.movable);
+        const type = source.item?.type || source.type;
+        return !typeIsContainer(type) || ['multitrack', 'zoom_h4'].includes(type);
+    }
+
     function getSelectedProjectSourceEntries() {
         const seen = new Set();
         return getSelectedEntries()
-            .filter(entry => ['asset', 'reference'].includes(entry.kind) && entry.item && entry.item.id)
+            .filter(entry => ['asset', 'reference', 'subfolder', 'content'].includes(entry.kind) && entry.item && entry.item.id)
             .filter(entry => {
                 const id = Number(entry.item.id);
                 if (!Number.isFinite(id) || seen.has(id)) return false;
@@ -3513,9 +3566,7 @@ function initializeGaiaLibrary() {
             pending,
         }));
         const sourceRows = [...selectedSources, ...pendingSources];
-        const movableSources = sourceRows.filter(source => source.kind === 'pending-import'
-            ? source.pending.movable
-            : !typeIsContainer(source.type));
+        const movableSources = sourceRows.filter(isMovableProjectSource);
         const movedCount = movableSources.filter(source => source.kind === 'pending-import'
             ? state.projectPendingMoveIds.has(source.id)
             : state.projectMoveIds.has(Number(source.item.id))).length;
@@ -3546,7 +3597,7 @@ function initializeGaiaLibrary() {
         projectSourceList.innerHTML = sourceRows.map(source => {
             const isPending = source.kind === 'pending-import';
             const sourceId = isPending ? source.id : Number(source.item.id);
-            const movable = isPending ? source.pending.movable : !typeIsContainer(source.type);
+            const movable = isMovableProjectSource(source);
             const moved = isPending
                 ? state.projectPendingMoveIds.has(source.id)
                 : state.projectMoveIds.has(Number(source.item.id));
@@ -3556,7 +3607,7 @@ function initializeGaiaLibrary() {
                     <span class="project-source-copy">
                         <strong>${escapeHtml(source.title)}</strong>
                     </span>
-                    <label class="project-source-toggle project-source-row-toggle${movable ? '' : ' is-disabled'}" title="${movable ? 'Move this file into the project' : 'Folders are linked'}">
+                    <label class="project-source-toggle project-source-row-toggle${movable ? '' : ' is-disabled'}" title="${movable ? 'Move this item beneath the project' : 'Folders are linked'}">
                         <span>Move</span>
                         <input type="checkbox" data-project-move-id="${escapeHtml(sourceId)}" ${moved ? 'checked' : ''}${movable ? '' : ' disabled'}>
                     </label>
@@ -3760,6 +3811,7 @@ function initializeGaiaLibrary() {
         const sourceIds = [...new Set(context.itemIds)];
         const payload = {
             vault_id: context.vaultId,
+            parent_id: context.parentId ?? null,
             name: context.name,
             project_kind: context.projectKind || 'audio',
             editor_engine: context.editorEngine || null,
@@ -3821,6 +3873,21 @@ function initializeGaiaLibrary() {
         }
     }
 
+    function inferDefaultProjectParentId(selectedSources, explicitParentId) {
+        if (explicitParentId !== undefined) return explicitParentId;
+        if (!selectedSources || selectedSources.length !== 1) return null;
+        const src = selectedSources[0];
+        const item = catalogStore.getItem(Number(src.item?.id)) || src.item;
+        if (!item || !['multitrack', 'zoom_h4'].includes(item.type)) return null;
+        const pid = item.parent_id;
+        if (pid == null) return null;
+        const parent = catalogStore.getItem(Number(pid));
+        if (!parent) return null;
+        const parentType = effectiveEntryType({ type: parent.type, item: parent });
+        if (parentType !== 'folder' || String(parent.storage_mode || 'managed') !== 'managed') return null;
+        return Number(parent.id);
+    }
+
     function openProjectDialog(options = {}) {
         if (!projectDialog) return;
         const selectedSources = Array.isArray(options.sources) && options.sources.length
@@ -3830,7 +3897,15 @@ function initializeGaiaLibrary() {
         // the file list and the first selected item supplies the name.
         state.projectDialogSources = selectedSources;
         state.projectSourceIds = new Set(selectedSources.map(source => Number(source.item.id)));
+        state.projectParentId = inferDefaultProjectParentId(selectedSources, options.parentId);
         state.projectMoveIds.clear();
+        if (options.moveSources) {
+            selectedSources.forEach(source => {
+                if (isMovableProjectSource(source)) {
+                    state.projectMoveIds.add(Number(source.item.id));
+                }
+            });
+        }
         state.projectPendingImports = [];
         state.projectPendingMoveIds.clear();
         state.projectImportPickerActive = false;
@@ -3975,7 +4050,7 @@ function initializeGaiaLibrary() {
 
         const resolvedFolder = folder !== undefined
             ? folder
-            : (targetEntry.kind === 'subfolder' ? (targetEntry.path || targetEntry.fullPath || targetEntry.title) : undefined);
+            : (!isProject && targetEntry.kind === 'subfolder' ? (targetEntry.path || targetEntry.fullPath || targetEntry.title) : undefined);
 
         const contextCollectionId = Number(targetEntry.collection?.id || targetId);
 
@@ -6376,7 +6451,7 @@ function initializeGaiaLibrary() {
         const movableSources = [
             ...state.projectDialogSources
                 .filter(source => state.projectSourceIds.has(Number(source.item.id)))
-                .filter(source => !typeIsContainer(source.type))
+                .filter(isMovableProjectSource)
                 .map(source => ({ id: Number(source.item.id), pending: false })),
             ...state.projectPendingImports
                 .filter(source => source.movable)
@@ -6415,6 +6490,7 @@ function initializeGaiaLibrary() {
             state.projectCreationImportContext = {
                 name,
                 vaultId,
+                parentId: state.projectParentId ?? null,
                 projectKind,
                 editorEngine,
                 initialSession: pendingProjectInitialSession,
@@ -6434,6 +6510,7 @@ function initializeGaiaLibrary() {
 
         const payload = {
             vault_id: vaultId,
+            parent_id: state.projectParentId ?? null,
             name,
             project_kind: projectKind,
             editor_engine: editorEngine,
@@ -6949,7 +7026,12 @@ function initializeGaiaLibrary() {
                 if (rowSpec.kind === 'subfolder') {
                     if (!rowSpec.isExpanded) {
                         state.expandedSubfolders.add(rowSpec.subfolderKey);
-                        if (entry.itemId) state.expandedCollections.add(String(entry.itemId));
+                        if (entry.itemId) {
+                            state.expandedCollections.add(String(entry.itemId));
+                            if (typeIsProject(entry.type || entry.item?.type)) {
+                                void loadProjectReferencedItems(entry.itemId);
+                            }
+                        }
                         renderAssets();
                     }
                 } else if (!rowSpec.isExpanded) {

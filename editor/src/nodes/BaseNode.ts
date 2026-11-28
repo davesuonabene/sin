@@ -35,7 +35,8 @@ import {
 } from '../../../ermes/ts/slotLanguage.ts';
 import { resolveEffectivePoolSeed } from '../../../ermes/ts/assetResolver.ts';
 import { getEffectiveFieldSeed, restoreBaseValues } from '../../../ermes/ts/randomResolver.ts';
-import { findChainModuleParam, parseChainParamFieldKey } from '../dsp/processorRegistry.ts';
+import { findChainModuleParam, parseChainParamFieldKey, computeGainMultiplier } from '../dsp/processorRegistry.ts';
+import { extractPeaksFromAudioBufferQuick, mixPeakEnvelopes, type CompositePeakEntry } from '../audioCompositor.ts';
 
 export const VISUALIZATION_TYPE_LABELS: Record<VisualizationTypeId, string> = {
     loop: 'Loop Waveform',
@@ -1586,6 +1587,47 @@ export abstract class BaseNode extends LGraphNode {
         return maxBars > 0 ? maxBars : null;
     }
 
+    public getCompositePeaks(visited?: Set<number>): { peaks: Float32Array; duration: number } | null {
+        const cycleSet = visited || new Set<number>();
+        if (this.id != null) {
+            if (cycleSet.has(this.id)) return null;
+            cycleSet.add(this.id);
+        }
+        const ownMuted = Boolean(this.properties?.muted);
+        const ownGain = computeGainMultiplier(this);
+        if (ownMuted || ownGain <= 1e-5) {
+            return null;
+        }
+        const inputs = this.getInputNodes();
+        if (inputs.length > 0) {
+            const entries: CompositePeakEntry[] = [];
+            for (const inputNode of inputs) {
+                const sub = (inputNode as any)?.getCompositePeaks?.(cycleSet);
+                if (sub && sub.peaks && sub.peaks.length >= 2) {
+                    entries.push(sub);
+                }
+            }
+            if (entries.length > 0) {
+                return mixPeakEnvelopes(entries, 256, ownGain);
+            }
+        }
+        const ownRt = (this as any).realtimePeaks as Float32Array | undefined;
+        if (ownRt instanceof Float32Array && ownRt.length >= 2) {
+            return {
+                peaks: ownRt,
+                duration: Number((this as any).realtimePeaksDuration || 0) || 1.0,
+            };
+        }
+        const buf = this.getAudioBuffer(cycleSet);
+        if (buf && buf.length > 0) {
+            return {
+                peaks: extractPeaksFromAudioBufferQuick(buf, 256),
+                duration: buf.duration || 1.0,
+            };
+        }
+        return null;
+    }
+
     resolveVisualizationSignal(telemetry?: SignalTelemetry): WaveformSignal {
         const win = (typeof window !== 'undefined') ? (window as any) : undefined;
         const activePreviewId = win?.activeRamPreviewNodeId;
@@ -1631,7 +1673,13 @@ export abstract class BaseNode extends LGraphNode {
         const realtimeMasterPeaks = (isPreviewTarget || (activePreviewId == null && isMainPreview))
             ? (win?.activeRealtimeMasterPeaks as Float32Array | undefined)
             : undefined;
-        const resolvedPeaks = nodeRealtimePeaks || realtimeMasterPeaks;
+        const compositeResult = (!isInvalidated && nodeRealtimePeaks) ? null : this.getCompositePeaks();
+        const ownInputComposite = (!nodeRealtimePeaks && this.getInputNodes().length > 0)
+            ? (compositeResult || this.getCompositePeaks())
+            : compositeResult;
+        const resolvedPeaks = (isInvalidated && ownInputComposite?.peaks)
+            ? ownInputComposite.peaks
+            : (nodeRealtimePeaks || ownInputComposite?.peaks || realtimeMasterPeaks);
 
         const nativeRealtimeLoaded = Boolean(win?.__sinRealtimeLoaded);
         const preferRealtimePeaks = nativeRealtimeLoaded && Boolean(resolvedPeaks) && this.getVisualizationType() === 'loop';
@@ -1655,6 +1703,7 @@ export abstract class BaseNode extends LGraphNode {
         const bufferDuration = (this as any).manifestStemDuration
             || displayBuffer?.duration
             || (nodeRealtimePeaks ? Number((this as any).realtimePeaksDuration || 0) : 0)
+            || (ownInputComposite?.duration || 0)
             || (realtimeMasterPeaks ? Number(win?.activeRealtimeMasterDuration || 0) : 0);
         const expectedDuration = bufferDuration > 0
             ? bufferDuration

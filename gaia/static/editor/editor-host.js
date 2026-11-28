@@ -424,6 +424,7 @@ export function createEditorHost({ exportModal, transport }) {
             editorEngine: targetKind === 'video' ? 'simple_media' : 'sin',
             defaultName: currentSession.title || '',
             title: 'Save as Project',
+            moveSources: ['multitrack', 'zoom_h4'].includes(currentSession.root_type),
             initialSession: {
                 engine: 'simple_media',
                 data: initData,

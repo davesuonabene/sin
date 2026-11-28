@@ -17,13 +17,16 @@ import {
 } from '../../../packages/iride/src/index.ts';
 import { traceNodeShape } from './NodeVisuals.ts';
 import { globalAudioScheduler } from '../audioScheduler.ts';
-import { mixAudioBuffers, getNodeGainMultiplier, applyGainToBuffer } from '../audioCompositor.ts';
+import { mixAudioBuffers, getNodeGainMultiplier, applyGainToBuffer, mixPeakEnvelopes, type CompositePeakEntry } from '../audioCompositor.ts';
 
 export class TrackNode extends BaseNode {
     private audioBuffer: AudioBuffer | null = null;
     private _cachedMixedInput: AudioBuffer | null = null;
     private _lastMixedSources: AudioBuffer[] = [];
     private _lastMixedGain: number = 1.0;
+    private _cachedCompositePeaks: { peaks: Float32Array; duration: number } | null = null;
+    private _lastCompositeInputs: Float32Array[] = [];
+    private _lastCompositeGain: number = 1.0;
     public hasClipWarning = false;
     private _smoothedRms = 0;
     private _smoothedPeak = 0;
@@ -151,10 +154,49 @@ export class TrackNode extends BaseNode {
             || null;
     }
 
+    override getCompositePeaks(visited?: Set<number>): { peaks: Float32Array; duration: number } | null {
+        const cycleSet = visited || new Set<number>();
+        if (this.id != null) {
+            if (cycleSet.has(this.id)) return null;
+            cycleSet.add(this.id);
+        }
+        if (this.properties?.muted) return null;
+        const nodeGain = getNodeGainMultiplier(this);
+        if (nodeGain <= 1e-5) return null;
+
+        const inputs = this.getInputNodes();
+        const entries: CompositePeakEntry[] = [];
+        for (const inputNode of inputs) {
+            const sub = (inputNode as any)?.getCompositePeaks?.(cycleSet);
+            if (sub && sub.peaks && sub.peaks.length >= 2) {
+                entries.push(sub);
+            }
+        }
+        if (entries.length === 0) {
+            this._cachedCompositePeaks = null;
+            this._lastCompositeInputs = [];
+            return null;
+        }
+
+        const sameInputs = entries.length === this._lastCompositeInputs.length
+            && entries.every((e, idx) => e.peaks === this._lastCompositeInputs[idx]);
+        if (this._cachedCompositePeaks && sameInputs && Math.abs(this._lastCompositeGain - nodeGain) < 1e-4) {
+            return this._cachedCompositePeaks;
+        }
+
+        const mixed = mixPeakEnvelopes(entries, 256, nodeGain);
+        this._cachedCompositePeaks = mixed;
+        this._lastCompositeInputs = entries.map(e => e.peaks);
+        this._lastCompositeGain = nodeGain;
+        return mixed;
+    }
+
     override updateProperty(key: string, value: any): void {
-        if (key === 'chain' || key === 'gain') {
+        if (key === 'chain' || key === 'gain' || key === 'muted' || key === 'solo') {
             this._cachedMixedInput = null;
             this._lastMixedSources = [];
+            this._cachedCompositePeaks = null;
+            this._lastCompositeInputs = [];
         }
 
         if (key !== 'bpm' && key !== 'target_bpm') {

@@ -408,6 +408,7 @@ class ProjectCreateRequest(BaseModel):
     name: str
     project_type: str = "project"
     vault_id: Optional[int] = None
+    parent_id: Optional[int] = None
     project_kind: Optional[str] = None
     editor_engine: Optional[str] = None
 
@@ -473,6 +474,7 @@ class ProjectFromItemsRequest(BaseModel):
     name: Optional[str] = None
     project_type: str = "project"
     vault_id: Optional[int] = None
+    parent_id: Optional[int] = None
     move_files: bool = False
     move_item_ids: List[int] = Field(default_factory=list)
     project_kind: Optional[str] = None

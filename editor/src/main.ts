@@ -208,6 +208,12 @@ const DEFAULT_GLOBAL_PARAMETERS: GlobalParameters = { bpm: 120, total_bars: 4, k
 let globalParameters: GlobalParameters = { ...DEFAULT_GLOBAL_PARAMETERS };
 
 function clampGlobalParameter(key: 'bpm' | 'total_bars', rawValue: unknown): number {
+    if (key === 'total_bars' && typeof rawValue === 'string') {
+        const normalized = rawValue.trim().toLowerCase();
+        if (normalized === 'auto' || normalized === 'free') {
+            return -1;
+        }
+    }
     const value = Number(rawValue);
     const fallback = DEFAULT_GLOBAL_PARAMETERS[key];
     if (!Number.isFinite(value)) return fallback;
@@ -5901,6 +5907,166 @@ async function saveCurrentStage() {
     }
 }
 
+function isAbsoluteFilesystemPath(pathStr: string): boolean {
+    return /^(\/|\\|[A-Za-z]:[\\/])/.test(pathStr);
+}
+
+function hydrateGaiaWorkspaceFromSession(rawGraph: any, gaiaSession: any): any {
+    if (!rawGraph || typeof rawGraph !== 'object') return rawGraph;
+    const projectRoot = typeof gaiaSession?.project_root === 'string'
+        ? gaiaSession.project_root.replace(/[\\/]+$/, '')
+        : '';
+    const layers = Array.isArray(gaiaSession?.layers) ? gaiaSession.layers : [];
+    const layerByItemId = new Map<string, any>();
+    const layerByRelPath = new Map<string, any>();
+    for (const layer of layers) {
+        if (!layer || typeof layer !== 'object') continue;
+        if (layer.item_id != null) {
+            layerByItemId.set(String(layer.item_id), layer);
+        }
+        if (typeof layer.filepath === 'string' && layer.filepath.trim()) {
+            layerByRelPath.set(layer.filepath.replace(/\\/g, '/'), layer);
+        }
+    }
+
+    const resolvePathInfo = (rawPath: unknown, itemIdHint?: unknown): { path: string; layer?: any } => {
+        const rawStr = typeof rawPath === 'string' ? rawPath.trim() : '';
+        const normStr = rawStr.replace(/\\/g, '/');
+        const cleanedHint = (itemIdHint != null && !String(itemIdHint).startsWith('ext:')) ? String(itemIdHint) : '';
+        const layer = (cleanedHint ? layerByItemId.get(cleanedHint) : undefined)
+            || (normStr ? layerByRelPath.get(normStr) : undefined);
+        if (layer?.absolute_path) {
+            return { path: String(layer.absolute_path), layer };
+        }
+        if (rawStr && !isAbsoluteFilesystemPath(rawStr) && projectRoot) {
+            return { path: `${projectRoot}/${normStr.replace(/^\/+/, '')}`, layer };
+        }
+        return { path: rawStr, layer };
+    };
+
+    if (!rawGraph.extra || typeof rawGraph.extra !== 'object') rawGraph.extra = {};
+    const gp = rawGraph.extra.global_parameters;
+    if (gp && typeof gp === 'object') {
+        if (typeof gp.total_bars === 'string') {
+            const normBars = gp.total_bars.trim().toLowerCase();
+            if (normBars === 'auto' || normBars === 'free') {
+                gp.total_bars = -1;
+            }
+        }
+    }
+    const globalIsFree = gp && typeof gp === 'object' && Number(gp.total_bars) <= 0;
+
+    if (Array.isArray(rawGraph.nodes)) {
+        for (const node of rawGraph.nodes) {
+            if (!node || typeof node !== 'object' || !node.properties || typeof node.properties !== 'object') continue;
+            const props = node.properties;
+            const nodeType = String(props.node_type || '');
+            const isTrack = node.type === 'Audio/Track' || nodeType === 'track';
+            if (isTrack && typeof props.total_bars === 'string') {
+                const tb = props.total_bars.trim().toLowerCase();
+                if (tb === 'auto' || tb === 'free') {
+                    props.total_bars = globalIsFree ? 'global' : -1;
+                }
+            }
+
+            const hintId = props.asset_ref ?? props.library_item_id;
+            const isSample = node.type === 'Audio/Sample' || nodeType === 'sample';
+            const isPool = node.type === 'Audio/AssetFilter' || nodeType === 'asset_filter';
+
+            // Recover SampleNode filepath/duration/library_item_id even if stripResolvedPoolState cleared top-level fields
+            if (isSample && !(typeof props.filepath === 'string' && props.filepath.trim())) {
+                const activeSlotIdx = Math.max(0, Number(props.active_slot ?? 0) || 0);
+                const slotFp = Array.isArray(props.slots) ? props.slots[activeSlotIdx]?.filepath : undefined;
+                const { path, layer } = resolvePathInfo(slotFp, hintId);
+                if (path) props.filepath = path;
+                if (layer) {
+                    if (layer.item_id != null) {
+                        props.library_item_id = layer.item_id;
+                        props.is_external = false;
+                    }
+                    if (Number(layer.duration_seconds) > 0 && !(Number(props.duration_seconds) > 0)) {
+                        props.duration_seconds = Number(layer.duration_seconds);
+                    }
+                }
+            }
+
+            if (typeof props.filepath === 'string' && props.filepath.trim()) {
+                const { path, layer } = resolvePathInfo(props.filepath, hintId);
+                if (path) props.filepath = path;
+                if (layer) {
+                    if (layer.item_id != null) {
+                        props.library_item_id = layer.item_id;
+                        props.is_external = false;
+                    }
+                    if (Number(layer.duration_seconds) > 0 && !(Number(props.duration_seconds) > 0)) {
+                        props.duration_seconds = Number(layer.duration_seconds);
+                    }
+                }
+            }
+            if (typeof props.output_value === 'string' && props.output_value.trim()) {
+                const { path, layer } = resolvePathInfo(props.output_value, props.output_item_id ?? hintId);
+                if (path) props.output_value = path;
+                if (layer?.item_id != null) {
+                    props.output_item_id = layer.item_id;
+                }
+            }
+            if (Array.isArray(props.slots)) {
+                for (const slot of props.slots) {
+                    if (!slot || typeof slot !== 'object') continue;
+                    if (typeof slot.filepath === 'string' && slot.filepath.trim()) {
+                        const { path, layer } = resolvePathInfo(slot.filepath, slot.library_item_id ?? hintId);
+                        if (path) slot.filepath = path;
+                        if (layer) {
+                            if (layer.item_id != null) {
+                                slot.library_item_id = layer.item_id;
+                                slot.is_external = false;
+                            }
+                            if (Number(layer.duration_seconds) > 0 && !(Number(slot.duration_seconds) > 0)) {
+                                slot.duration_seconds = Number(layer.duration_seconds);
+                            }
+                        }
+                    }
+                }
+            }
+            if (Array.isArray(props.selected_items)) {
+                for (const item of props.selected_items) {
+                    if (!item || typeof item !== 'object') continue;
+                    const rawItemPath = item.absolute_path || item.filepath;
+                    const { path, layer } = resolvePathInfo(rawItemPath, item.id ?? hintId);
+                    if (path) {
+                        item.filepath = path;
+                        item.absolute_path = path;
+                    }
+                    if (layer) {
+                        if (layer.item_id != null) {
+                            item.id = layer.item_id;
+                            item.is_external = false;
+                            item.source = 'gaia';
+                        }
+                        if (!item.name && (layer.label || layer.filename)) {
+                            item.name = layer.label || layer.filename;
+                        }
+                        if (Number(layer.duration_seconds) > 0 && !(Number(item.duration_seconds) > 0)) {
+                            item.duration_seconds = Number(layer.duration_seconds);
+                        }
+                    }
+                }
+                if (isPool && props.selected_items.length === 1) {
+                    const only = props.selected_items[0];
+                    const onlyPath = only?.absolute_path || only?.filepath;
+                    if (onlyPath && !props.output_value) {
+                        props.output_value = onlyPath;
+                    }
+                    if (only?.id != null && props.output_item_id == null) {
+                        props.output_item_id = only.id;
+                    }
+                }
+            }
+        }
+    }
+    return rawGraph;
+}
+
 async function restoreCurrentStage(graph: LGraph, canvas: LGraphCanvas): Promise<boolean> {
     setStageSaveState('loading');
     stageHydrating = true;
@@ -5927,7 +6093,10 @@ async function restoreCurrentStage(graph: LGraph, canvas: LGraphCanvas): Promise
                 const convertRes = await fetch('/api/graph/convert', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ graph: gaiaSession.session_data.graph })
+                    body: JSON.stringify({
+                        graph: gaiaSession.session_data.graph,
+                        project_root: gaiaSession.project_root || undefined,
+                    })
                 });
                 if (!convertRes.ok) {
                     throw new Error('Could not convert canonical GAIA graph to SIN workspace');
@@ -5944,13 +6113,17 @@ async function restoreCurrentStage(graph: LGraph, canvas: LGraphCanvas): Promise
             linkedGaiaSnapshots = Array.isArray(gaiaSession.session_data?.snapshots) ? gaiaSession.session_data.snapshots : [];
             linkedGaiaActiveSnapshotId = gaiaSession.session_data?.active_snapshot_id ?? null;
 
+            const hydratedGraph = hydrateGaiaWorkspaceFromSession(workspace.graph, gaiaSession);
+            const preparedGraph = hydrateGaiaWorkspaceFromSession(prepareWorkspaceGraph(hydratedGraph), gaiaSession);
             closeAllParamWindows();
             activeParamNodeId = null;
-            graph.configure(prepareWorkspaceGraph(workspace.graph));
+            graph.configure(preparedGraph);
             loadGlobalFreezeFromGraph(workspace, graph);
             rebuildTrackNodesFromGraph(graph);
             loadGlobalParametersFromGraph(graph);
             updateGraphNodeCollapsing();
+            renderGlobalPathBar?.();
+            timelineViewInstance?.scheduleModelRefresh();
             canvas.setDirty(true, true);
             void preloadSubtreeAssets(graph);
             lastSavedStageFingerprint = createCurrentStage(graph).fingerprint;

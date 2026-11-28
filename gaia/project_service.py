@@ -241,11 +241,42 @@ def _clone_item_file(
     return cloned
 
 
+def _resolve_project_parent_dir(
+    db: Session,
+    vault,
+    parent_id: int | None,
+) -> tuple[models.FolderItem | None, Path]:
+    """Resolve and validate the parent directory for a project (vault root or standard managed folder)."""
+    vault_root = vaults.vault_store(vault).resolve()
+    vault_root.mkdir(parents=True, exist_ok=True)
+    if parent_id is None:
+        return None, vault_root
+    parent_folder = db.query(models.FolderItem).filter(models.FolderItem.id == parent_id).first()
+    if not parent_folder:
+        raise ValueError("Parent folder not found")
+    if parent_folder.vault_id != vault.id:
+        raise ValueError("Parent folder must belong to the same vault")
+    if (
+        isinstance(parent_folder, (models.ProjectItem, models.MultitrackItem, models.ZoomH4Item))
+        or parent_folder.type in {"project", "multitrack", "zoom_h4"}
+        or _find_owning_project(db, parent_folder) is not None
+        or (parent_folder.attributes or {}).get("profile_id") == "sample_pack"
+    ):
+        raise ValueError("Projects can only be placed at the vault root or inside standard folders")
+    if getattr(parent_folder, "storage_mode", "managed") != "managed":
+        raise ValueError("Projects cannot be placed inside an external reference folder")
+    parent_dir = Path(parent_folder.absolute_path).resolve()
+    if not _is_within(vault_root, parent_dir) or not parent_dir.is_dir():
+        raise ValueError("Parent folder is missing from its owning vault")
+    return parent_folder, parent_dir
+
+
 def _prepare_project(
     db: Session,
     name: str,
     project_type: str,
     vault,
+    parent_id: int | None = None,
     project_kind: str | None = None,
     editor_engine: str | None = None,
 ) -> tuple[models.ProjectItem, Path]:
@@ -258,9 +289,8 @@ def _prepare_project(
         editor_engine,
     )
     title = _safe_name(name, field_name="Project name")
-    vault_root = vaults.vault_store(vault).resolve()
-    vault_root.mkdir(parents=True, exist_ok=True)
-    destination = vault_root / title
+    parent_folder, parent_dir = _resolve_project_parent_dir(db, vault, parent_id)
+    destination = parent_dir / title
     if destination.exists():
         raise ValueError(f"A managed project folder named '{title}' already exists")
     files_root = destination / PROJECT_FILES_DIRECTORY
@@ -274,6 +304,7 @@ def _prepare_project(
     schema = _project_schema(project_type)(
         absolute_path=str(destination),
         vault_id=vault.id,
+        parent_id=parent_folder.id if parent_folder is not None else None,
         title=title,
         source_kind="managed",
         source_path=str(destination),
@@ -287,6 +318,8 @@ def _prepare_project(
     except Exception:
         shutil.rmtree(destination, ignore_errors=True)
         raise
+    if parent_folder is not None:
+        parent_folder.content_count = _count_folder_contents(db, parent_folder.id, None, None)
     return project, destination
 
 
@@ -321,6 +354,7 @@ def create_project(
     name: str,
     project_type: str,
     vault_id: int | None,
+    parent_id: int | None = None,
     project_kind: str | None = None,
     editor_engine: str | None = None,
 ):
@@ -335,6 +369,7 @@ def create_project(
             name,
             project_type,
             vault,
+            parent_id=parent_id,
             project_kind=project_kind or "audio",
             editor_engine=editor_engine,
         )
@@ -364,9 +399,16 @@ def rename_project(db: Session, project_id: int, name: str):
     title = _safe_name(name, field_name="Project name")
     source = Path(project.absolute_path).resolve()
     vault_root = vaults.vault_store(vault).resolve()
-    if source.parent != vault_root or not source.is_dir():
+    if project.parent_id is not None:
+        parent_folder = db.query(models.FolderItem).filter(models.FolderItem.id == project.parent_id).first()
+        if not parent_folder:
+            raise ValueError("Parent folder not found")
+        expected_parent_dir = Path(parent_folder.absolute_path).resolve()
+    else:
+        expected_parent_dir = vault_root
+    if not _is_within(vault_root, source) or source.parent != expected_parent_dir or not source.is_dir():
         raise ValueError("Project folder is missing from its owning vault")
-    destination = (vault_root / title).resolve()
+    destination = (expected_parent_dir / title).resolve()
     if str(source) == str(destination):
         project.title = title
         db.commit()
@@ -379,7 +421,7 @@ def rename_project(db: Session, project_id: int, name: str):
     temporary = None
     try:
         if os.path.normcase(str(source)) == os.path.normcase(str(destination)):
-            temporary = vault_root / f".gaia-rename-{project.id}-{uuid.uuid4().hex}"
+            temporary = expected_parent_dir / f".gaia-rename-{project.id}-{uuid.uuid4().hex}"
             source.replace(temporary)
             temporary.replace(destination)
             temporary = None
@@ -700,8 +742,16 @@ def place_items(
         }
 
     moved_items = _top_level_selection(ordered_items)
-    if any(isinstance(item, models.ProjectItem) for item in moved_items):
-        raise ValueError("Projects must remain directly inside their owning vault")
+    moved_project_ids = [item.id for item in moved_items if isinstance(item, models.ProjectItem)]
+    if moved_project_ids:
+        if (
+            isinstance(target, (models.ProjectItem, models.MultitrackItem, models.ZoomH4Item))
+            or target.type in {"project", "multitrack", "zoom_h4"}
+            or _find_owning_project(db, target) is not None
+            or (target.attributes or {}).get("profile_id") == "sample_pack"
+            or getattr(target, "storage_mode", "managed") != "managed"
+        ):
+            raise ValueError("Projects can only be moved to the vault root or standard managed folders")
 
     target_vault = vaults.get_vault(db, target.vault_id)
     if not target_vault:
@@ -760,10 +810,15 @@ def place_items(
 
     moves: list[tuple[Path, Path]] = []
     created_destination_root = not destination_root.exists()
+    old_parent_ids: set[int] = set()
     try:
         destination_root.mkdir(parents=False, exist_ok=True)
         operations = []
         for item, source in validated:
+            old_parent_id = item.parent_id
+            if old_parent_id is not None and old_parent_id != target.id:
+                crud._remove_child_from_parent_manifest(db, item)
+                old_parent_ids.add(old_parent_id)
             if source.parent == destination_root:
                 destination = source
             else:
@@ -784,6 +839,13 @@ def place_items(
                     except ValueError:
                         stack.append((child, destination / Path(child.absolute_path).name))
             item.parent_id = target.id
+            if (
+                isinstance(item, models.FolderItem)
+                and getattr(item, "source_kind", None) == "managed"
+                and item.source_path
+                and os.path.normcase(str(Path(item.source_path).resolve())) == os.path.normcase(str(source))
+            ):
+                item.source_path = str(destination.resolve())
             if context_project_id:
                 refs = db.query(models.ItemReference).filter(
                     models.ItemReference.context_id == context_project_id,
@@ -863,6 +925,14 @@ def place_items(
                     item.attributes = attrs
 
         target.content_count = _count_folder_contents(db, target.id, context_project_id, folder_label)
+        for old_pid in old_parent_ids:
+            old_parent = db.query(models.FolderItem).filter(models.FolderItem.id == old_pid).first()
+            if old_parent is not None:
+                old_ctx = _find_owning_project(db, old_parent)
+                old_label = _folder_label(old_parent, old_ctx)
+                old_parent.content_count = _count_folder_contents(
+                    db, old_parent.id, old_ctx.id if old_ctx else None, old_label
+                )
 
         if source_context_ids:
             for src_id in source_context_ids:
@@ -878,7 +948,7 @@ def place_items(
 
         db.flush()
         if operations:
-            vaults.rewrite_managed_paths(db.connection(), operations)
+            vaults.rewrite_managed_paths(db.connection(), operations, preserve_source_paths=True)
         db.commit()
         db.expire_all()
     except Exception:
@@ -896,6 +966,11 @@ def place_items(
 
     if context_project:
         sync_project_manifest(db, context_project.id)
+    for moved_proj_id in moved_project_ids:
+        try:
+            sync_project_manifest(db, moved_proj_id)
+        except Exception:
+            pass
     return {
         "target": crud.item_summary(target),
         "target_id": target.id,
@@ -1010,6 +1085,9 @@ def dissolve_folder(db: Session, folder_id: int) -> dict:
 
     moves: list[tuple[Path, Path]] = []
     operations: list[dict[str, str]] = []
+    dissolved_project_ids: list[int] = [
+        child.id for child in children if isinstance(child, models.ProjectItem)
+    ]
     folder_disk_path = Path(folder.absolute_path).resolve()
     context_project = _find_owning_project(db, folder)
 
@@ -1084,6 +1162,11 @@ def dissolve_folder(db: Session, folder_id: int) -> dict:
     if context_project:
         try:
             sync_project_manifest(db, context_project.id)
+        except Exception:
+            pass
+    for dissolved_proj_id in dissolved_project_ids:
+        try:
+            sync_project_manifest(db, dissolved_proj_id)
         except Exception:
             pass
 
@@ -1294,6 +1377,7 @@ def create_from_items(
     vault_id: int | None,
     move_files: bool = False,
     move_item_ids: list[int] | None = None,
+    parent_id: int | None = None,
     project_kind: str | None = None,
     editor_engine: str | None = None,
     initial_session: dict | None = None,
@@ -1310,6 +1394,7 @@ def create_from_items(
     vault = vaults.ensure_default_vault(db) if vault_id is None else vaults.get_vault(db, vault_id)
     if not vault:
         raise ValueError("Vault not found")
+    parent_folder, parent_dir = _resolve_project_parent_dir(db, vault, parent_id)
     if mode not in {"single", "one_per_item"}:
         raise ValueError("Unknown project creation mode")
     from .editor import registry as editor_registry, session_service as editor_session_service
@@ -1327,12 +1412,34 @@ def create_from_items(
 
     created_paths: list[Path] = []
     moved_files: list[tuple[Path, Path]] = []
+    moved_dirs: list[tuple[Path, Path]] = []
+    staged_dirs: list[tuple[Path, Path]] = []
 
     def rollback_moved_files():
+        rescued_dirs: list[tuple[Path, Path]] = []
+        for original_source, destination in reversed(moved_dirs):
+            if destination.exists():
+                rescue = original_source.parent / f".gaia-rollback-{uuid.uuid4().hex}"
+                rescue.parent.mkdir(parents=True, exist_ok=True)
+                destination.replace(rescue)
+                rescued_dirs.append((original_source, rescue))
+        for original_source, staged_path in reversed(staged_dirs):
+            if staged_path.exists():
+                rescued_dirs.append((original_source, staged_path))
         for source, destination in reversed(moved_files):
             if destination.exists() and not source.exists():
                 source.parent.mkdir(parents=True, exist_ok=True)
                 destination.replace(source)
+        for path in reversed(created_paths):
+            if path.is_dir():
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                path.unlink(missing_ok=True)
+        created_paths.clear()
+        for original_source, temp_path in rescued_dirs:
+            if temp_path.exists() and not original_source.exists():
+                original_source.parent.mkdir(parents=True, exist_ok=True)
+                temp_path.replace(original_source)
 
     def source_project(item: models.Item, target_project: models.ProjectItem) -> models.ProjectItem | None:
         """Return the project that physically owns a selected file, if any."""
@@ -1364,19 +1471,48 @@ def create_from_items(
         """Copy a project-owned file and preserve its GAIA metadata."""
         return _clone_item_file(db, source, source_path, destination, target_project.vault_id, target_project.id)
 
+    def _default_item_project_name(item: models.Item) -> str:
+        if isinstance(item, models.FolderItem):
+            return getattr(item, "title", None) or Path(item.absolute_path).name
+        return Path(item.absolute_path).stem or Path(item.absolute_path).name
+
     def operation():
         project_ids: list[int] = []
+        old_parent_ids: set[int] = set()
         project_groups = (
             [(name or "Project", ordered_items)]
             if mode == "single"
-            else [(Path(item.absolute_path).stem or Path(item.absolute_path).name, [item]) for item in ordered_items]
+            else [(_default_item_project_name(item), [item]) for item in ordered_items]
         )
         for project_name, sources in project_groups:
+            safe_title = _safe_name(project_name, field_name="Project name")
+            planned_dest = (parent_dir / safe_title).resolve()
+
+            # If upgrading a managed Multitrack folder in-place with the same name as the
+            # project in the same parent folder, stage the multitrack folder aside first so
+            # the new project folder can occupy that directory name and wrap the multitrack.
+            staged_by_id: dict[int, tuple[Path, Path]] = {}
+            for source in sources:
+                if (move_files or source.id in move_item_id_set) and isinstance(source, models.MultitrackItem):
+                    if getattr(source, "storage_mode", "managed") != "managed":
+                        continue
+                    source_path = Path(source.absolute_path).resolve()
+                    if not source_path.is_dir():
+                        raise ValueError(f"'{source_path.name}' is missing from disk")
+                    if os.path.normcase(str(source_path)) == os.path.normcase(str(planned_dest)):
+                        if _find_owning_project(db, source) is not None:
+                            continue
+                        staged_path = source_path.parent / f".gaia-upgrade-{source.id}-{uuid.uuid4().hex}"
+                        source_path.replace(staged_path)
+                        staged_dirs.append((source_path, staged_path))
+                        staged_by_id[source.id] = (source_path, staged_path)
+
             project, path = _prepare_project(
                 db,
                 project_name,
                 project_type,
                 vault,
+                parent_id=parent_folder.id if parent_folder is not None else None,
                 project_kind=resolved_kind,
                 editor_engine=resolved_engine,
             )
@@ -1384,7 +1520,77 @@ def create_from_items(
             db.flush()
             for source in sources:
                 linked_item_id = source.id
-                if (move_files or source.id in move_item_id_set) and not isinstance(source, models.FolderItem):
+                wants_move = move_files or source.id in move_item_id_set
+                if wants_move and isinstance(source, models.MultitrackItem):
+                    if getattr(source, "storage_mode", "managed") == "managed":
+                        orig_path, actual_path = staged_by_id.get(
+                            source.id,
+                            (Path(source.absolute_path).resolve(), Path(source.absolute_path).resolve()),
+                        )
+                        if not actual_path.is_dir():
+                            raise ValueError(f"'{orig_path.name}' is missing from disk")
+                        owning_project = source_project(source, project)
+                        if owning_project is None:
+                            old_pid = source.parent_id
+                            if old_pid is not None and old_pid != project.id:
+                                crud._remove_child_from_parent_manifest(db, source)
+                                old_parent_ids.add(old_pid)
+                            mt_dest = _unique_destination(path, orig_path.name)
+                            actual_path.replace(mt_dest)
+                            if source.id in staged_by_id:
+                                staged_dirs[:] = [
+                                    pair for pair in staged_dirs if pair[1] != actual_path
+                                ]
+                            moved_dirs.append((orig_path, mt_dest))
+                            mt_op = [{"source": str(orig_path), "target": str(mt_dest)}]
+
+                            stack = [(source, mt_dest)]
+                            while stack:
+                                current, current_dest = stack.pop()
+                                current.vault_id = project.vault_id
+                                current.absolute_path = str(current_dest.resolve())
+                                if current.metadata_json and current.metadata_json != "{}":
+                                    try:
+                                        current.metadata_json = json.dumps(
+                                            vaults._replace_path_values(
+                                                json.loads(current.metadata_json),
+                                                mt_op,
+                                                preserve_source_paths=True,
+                                            )
+                                        )
+                                    except (TypeError, ValueError):
+                                        pass
+                                if isinstance(current, models.FolderItem) and current.manifest_json:
+                                    try:
+                                        current.manifest_json = json.dumps(
+                                            vaults._replace_path_values(
+                                                json.loads(current.manifest_json),
+                                                mt_op,
+                                                preserve_source_paths=True,
+                                            )
+                                        )
+                                    except (TypeError, ValueError):
+                                        pass
+                                if isinstance(current, models.MultitrackItem) and current.stems_json:
+                                    try:
+                                        current.stems_json = json.dumps(
+                                            vaults._replace_path_values(
+                                                json.loads(current.stems_json),
+                                                mt_op,
+                                            )
+                                        )
+                                    except (TypeError, ValueError):
+                                        pass
+                                for child in getattr(current, "children", []) or []:
+                                    try:
+                                        child_rel = Path(child.absolute_path).resolve().relative_to(orig_path)
+                                        stack.append((child, mt_dest / child_rel))
+                                    except ValueError:
+                                        stack.append((child, mt_dest / Path(child.absolute_path).name))
+                            source.parent_id = project.id
+                            if source.source_path and os.path.normcase(str(Path(source.source_path).resolve())) == os.path.normcase(str(orig_path)):
+                                source.source_path = str(mt_dest.resolve())
+                elif wants_move and not isinstance(source, models.FolderItem):
                     source_path = Path(source.absolute_path).resolve()
                     if not source_path.is_file():
                         raise ValueError(f"'{source_path.name}' is missing from disk")
@@ -1413,6 +1619,14 @@ def create_from_items(
                     commit=False,
                 )
             project_ids.append(project.id)
+
+        db.flush()
+        if parent_folder is not None:
+            old_parent_ids.add(parent_folder.id)
+        for pid in old_parent_ids:
+            folder_row = db.query(models.FolderItem).filter(models.FolderItem.id == pid).first()
+            if folder_row is not None:
+                folder_row.content_count = _count_folder_contents(db, folder_row.id, None, None)
         return project_ids
 
     project_ids = _run_transaction(
@@ -1421,6 +1635,7 @@ def create_from_items(
         created_paths,
         rollback_operation=rollback_moved_files,
     )
+    db.expire_all()
     result = [crud.get_item(db, project_id) for project_id in project_ids]
     for project in result:
         vaults.log_import(db, vault.id, project.absolute_path, "created", "project_created_from_items", project.id)

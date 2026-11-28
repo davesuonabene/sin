@@ -69,6 +69,127 @@ export function mixAudioBuffers(buffers: (AudioBuffer | null | undefined)[], gai
     return output;
 }
 
+export interface CompositePeakEntry {
+    peaks: Float32Array;
+    duration: number;
+    gain?: number;
+}
+
+export function scalePeakEnvelope(peaks: Float32Array, gain: number): Float32Array {
+    if (!peaks || peaks.length < 2) return peaks;
+    if (Math.abs(gain - 1.0) < 1e-4) return peaks;
+    const out = new Float32Array(peaks.length);
+    if (gain <= 1e-5) return out;
+    for (let i = 0; i < peaks.length; i++) {
+        out[i] = Math.max(-1, Math.min(1, peaks[i] * gain));
+    }
+    return out;
+}
+
+export function extractPeaksFromAudioBufferQuick(buffer: AudioBuffer, columns = 256): Float32Array {
+    const cols = Math.max(1, Math.floor(columns));
+    const total = buffer.length;
+    if (total <= 0) return new Float32Array(0);
+    const out = new Float32Array(cols * 2);
+    const numCh = buffer.numberOfChannels;
+    const channels = Array.from({ length: numCh }, (_, c) => buffer.getChannelData(c));
+    const samplesPerCol = total / cols;
+    const stride = samplesPerCol > 128 ? Math.max(1, Math.floor(samplesPerCol / 48)) : 1;
+    for (let i = 0; i < cols; i++) {
+        const s0 = Math.floor((i / cols) * total);
+        const s1 = Math.min(total, Math.max(s0 + 1, Math.ceil(((i + 1) / cols) * total)));
+        let mn = 1;
+        let mx = -1;
+        for (let s = s0; s < s1; s += stride) {
+            let v = 0;
+            for (let c = 0; c < numCh; c++) v += channels[c][s] || 0;
+            v /= numCh;
+            if (v < mn) mn = v;
+            if (v > mx) mx = v;
+        }
+        if (mn > mx) { mn = 0; mx = 0; }
+        out[i * 2] = Math.max(-1, Math.min(1, mn));
+        out[i * 2 + 1] = Math.max(-1, Math.min(1, mx));
+    }
+    return out;
+}
+
+/**
+ * Sum multiple interleaved `[min, max]` peak envelopes into a single composite bus envelope.
+ * Preserves relative amplitudes across time and soft-normalizes only when summed peaks exceed 1.0.
+ */
+export function mixPeakEnvelopes(
+    entries: readonly CompositePeakEntry[],
+    targetColumns = 256,
+    busGain = 1.0
+): { peaks: Float32Array; duration: number } | null {
+    const valid = entries.filter(e => e && e.peaks && e.peaks.length >= 2);
+    if (valid.length === 0) return null;
+
+    let maxDuration = 0;
+    for (const e of valid) {
+        if (Number.isFinite(e.duration) && e.duration > maxDuration) {
+            maxDuration = e.duration;
+        }
+    }
+    if (maxDuration <= 0) maxDuration = 1.0;
+
+    if (valid.length === 1) {
+        const g = (valid[0].gain ?? 1.0) * busGain;
+        return {
+            peaks: scalePeakEnvelope(valid[0].peaks, g),
+            duration: maxDuration,
+        };
+    }
+
+    const cols = Math.max(32, Math.min(1024, Math.floor(targetColumns)));
+    const sumMin = new Float32Array(cols);
+    const sumMax = new Float32Array(cols);
+
+    for (const entry of valid) {
+        const g = (entry.gain ?? 1.0) * busGain;
+        if (g <= 1e-5) continue;
+        const src = entry.peaks;
+        const pairs = Math.floor(src.length / 2);
+        if (pairs <= 0) continue;
+        const srcDur = entry.duration > 0 ? entry.duration : maxDuration;
+        const ratio = Math.min(1, srcDur / maxDuration);
+        const activeCols = Math.max(1, Math.round(cols * ratio));
+
+        for (let c = 0; c < activeCols; c++) {
+            const p0 = Math.floor((c / activeCols) * pairs);
+            const p1 = Math.max(p0 + 1, Math.min(pairs, Math.ceil(((c + 1) / activeCols) * pairs)));
+            let mn = 1;
+            let mx = -1;
+            for (let p = p0; p < p1; p++) {
+                const lo = src[p * 2];
+                const hi = src[p * 2 + 1];
+                if (lo < mn) mn = lo;
+                if (hi > mx) mx = hi;
+            }
+            if (mn <= mx) {
+                sumMin[c] += mn * g;
+                sumMax[c] += mx * g;
+            }
+        }
+    }
+
+    let peakAbs = 1.0;
+    for (let c = 0; c < cols; c++) {
+        const a0 = Math.abs(sumMin[c]);
+        const a1 = Math.abs(sumMax[c]);
+        if (a0 > peakAbs) peakAbs = a0;
+        if (a1 > peakAbs) peakAbs = a1;
+    }
+    const norm = peakAbs > 1.0 ? 1.0 / peakAbs : 1.0;
+    const out = new Float32Array(cols * 2);
+    for (let c = 0; c < cols; c++) {
+        out[c * 2] = Math.max(-1, Math.min(1, sumMin[c] * norm));
+        out[c * 2 + 1] = Math.max(-1, Math.min(1, sumMax[c] * norm));
+    }
+    return { peaks: out, duration: maxDuration };
+}
+
 export interface SequenceCompositorOptions {
     stepSlots?: number[];
     cycleSeeds?: number[];

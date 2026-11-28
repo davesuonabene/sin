@@ -179,6 +179,7 @@ def _extract_layers_and_assets(
             "label": props.get("node_name") or (getattr(item, "title", None) if item else None) or (resolved_path.name if resolved_path else src_id),
             "filename": resolved_path.name if resolved_path else Path(str(props.get("filepath") or src_id)).name,
             "filepath": props.get("filepath"),
+            "absolute_path": str(resolved_path) if resolved_path else None,
             "waveform_url": f"/items/{item_id}/waveform" if item_id is not None else None,
             "stream_url": f"/items/{item_id}/stream" if item_id is not None else None,
             "frames": frames,
@@ -598,6 +599,7 @@ class SinEditorEngine(EditorEngine):
         is_multitrack = any(str(n.get("id", "")).startswith("grp-") for n in graph.get("nodes", [])) or len(layers) > 1
 
         return {
+            "project_root": str(Path(project.absolute_path).resolve()),
             "session_data": data,
             "positions": positions,
             "control_map": control_map,

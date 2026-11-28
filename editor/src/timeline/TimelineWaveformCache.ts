@@ -11,7 +11,8 @@
  */
 
 import { fetchAudioPeaks } from '../audioBufferCache.ts';
-import { type TimelineTrackLane, type TimelineTileOverlayStore } from './timelineModel.ts';
+import { computeGainMultiplier } from '../dsp/processorRegistry.ts';
+import { type TimelineHierarchyResult, type TimelineTrackLane, type TimelineTileOverlayStore } from './timelineModel.ts';
 
 export interface ResolvedTrackPeaks {
     peaks: Float32Array; // interleaved [min0, max0, min1, max1, ...]
@@ -122,77 +123,154 @@ export class TimelineWaveformCache {
         const cols = Math.max(256, Math.min(2048, Math.round(columns || 512)));
         for (const lane of lanes) {
             if (tileStore.isLaneTiled(lane)) continue;
-            if (lane.clips.length !== 1) continue;
-            const clip = lane.clips[0];
-            if (!clip.filepath) continue;
+            if (!lane.clips || lane.clips.length === 0) continue;
+            for (const clip of lane.clips) {
+                if (!clip.filepath) continue;
 
-            const existing = this.filePeaks.get(clip.filepath);
-            const clipSrcDur = clip.sourceDurationSec > 0 ? clip.sourceDurationSec : (existing?.overview.durationSec || 0);
-            const wantStart = clipSrcDur > 0
-                ? Math.max(0, clip.cropStart * clipSrcDur + Math.max(0, viewStartSec - clip.startSec) * clip.playbackRate)
-                : 0;
-            const wantEnd = clipSrcDur > 0
-                ? Math.min(clipSrcDur, clip.cropStart * clipSrcDur + Math.max(0.02, viewEndSec - clip.startSec) * clip.playbackRate)
-                : 0;
+                const existing = this.filePeaks.get(clip.filepath);
+                const clipSrcDur = clip.sourceDurationSec > 0 ? clip.sourceDurationSec : (existing?.overview.durationSec || 0);
+                const wantStart = clipSrcDur > 0
+                    ? Math.max(0, clip.cropStart * clipSrcDur + Math.max(0, viewStartSec - clip.startSec) * clip.playbackRate)
+                    : 0;
+                const wantEnd = clipSrcDur > 0
+                    ? Math.min(clipSrcDur, clip.cropStart * clipSrcDur + Math.max(0.02, viewEndSec - clip.startSec) * clip.playbackRate)
+                    : 0;
 
-            // Refetch overview if missing OR viewport grew significantly wider than cached overview columns
-            const needOverview = !existing || (zoom <= 1.05 && existing.overview.columns < cols * 0.72);
-            const wantSpan = Math.max(0, wantEnd - wantStart);
-            const isActuallyZoomed = zoom > 1.05 && clipSrcDur > 5 && wantSpan > 0.01 && wantSpan < clipSrcDur * 0.92;
-            const curZoom = existing?.zoomSlice;
-            const needZoomRefetch = Boolean(
-                existing
-                && isActuallyZoomed
-                && (!curZoom
-                    || curZoom.columns < cols * 0.72
-                    || Math.abs(curZoom.startSec - wantStart) > wantSpan * 0.06
-                    || Math.abs(curZoom.endSec - wantEnd) > wantSpan * 0.06)
-            );
-            if (!needOverview && !needZoomRefetch) continue;
+                // Refetch overview if missing OR viewport grew significantly wider than cached overview columns
+                const needOverview = !existing || (zoom <= 1.05 && existing.overview.columns < cols * 0.72);
+                const wantSpan = Math.max(0, wantEnd - wantStart);
+                const isActuallyZoomed = zoom > 1.05 && clipSrcDur > 5 && wantSpan > 0.01 && wantSpan < clipSrcDur * 0.92;
+                const curZoom = existing?.zoomSlice;
+                const needZoomRefetch = Boolean(
+                    existing
+                    && isActuallyZoomed
+                    && (!curZoom
+                        || curZoom.columns < cols * 0.72
+                        || Math.abs(curZoom.startSec - wantStart) > wantSpan * 0.06
+                        || Math.abs(curZoom.endSec - wantEnd) > wantSpan * 0.06)
+                );
+                if (!needOverview && !needZoomRefetch) continue;
 
-            const fetchStart = needZoomRefetch ? wantStart : 0;
-            const fetchEnd = needZoomRefetch ? wantEnd : 0;
-            const reqKey = needZoomRefetch
-                ? `${clip.filepath}|z|${cols}|${Math.round(fetchStart * 100)}|${Math.round(fetchEnd * 100)}`
-                : `${clip.filepath}|ov|${cols}`;
-            if (this.pendingFetches.has(reqKey)) continue;
-            this.pendingFetches.add(reqKey);
+                const fetchStart = needZoomRefetch ? wantStart : 0;
+                const fetchEnd = needZoomRefetch ? wantEnd : 0;
+                const reqKey = needZoomRefetch
+                    ? `${clip.filepath}|z|${cols}|${Math.round(fetchStart * 100)}|${Math.round(fetchEnd * 100)}`
+                    : `${clip.filepath}|ov|${cols}`;
+                if (this.pendingFetches.has(reqKey)) continue;
+                this.pendingFetches.add(reqKey);
 
-            void fetchAudioPeaks(clip.filepath, {
-                columns: cols,
-                startSec: fetchStart,
-                endSec: fetchEnd,
-            }).then((res) => {
-                this.pendingFetches.delete(reqKey);
-                if (!res || res.peaks.length < 2) return;
-                const peakObj: CachedFilePeaks = {
-                    filepath: clip.filepath,
-                    peaks: res.peaks,
-                    startSec: res.startSec,
-                    endSec: res.endSec,
-                    durationSec: res.durationSeconds,
-                    columns: Math.floor(res.peaks.length / 2),
-                };
-                const prev = this.filePeaks.get(clip.filepath);
-                if (needZoomRefetch && prev) {
-                    prev.zoomSlice = peakObj;
-                } else {
-                    this.filePeaks.set(clip.filepath, {
-                        overview: peakObj,
-                        zoomSlice: prev?.zoomSlice ?? null,
-                    });
-                }
-                const prevDur = this.fileDurations.get(clip.filepath) || 0;
-                let durationChanged = false;
-                if (res.durationSeconds > 0 && Math.abs(res.durationSeconds - prevDur) > 0.05) {
-                    this.fileDurations.set(clip.filepath, res.durationSeconds);
-                    durationChanged = true;
-                }
-                this.onPeaksReady?.(durationChanged);
-            }).catch(() => {
-                this.pendingFetches.delete(reqKey);
-            });
+                void fetchAudioPeaks(clip.filepath, {
+                    columns: cols,
+                    startSec: fetchStart,
+                    endSec: fetchEnd,
+                }).then((res) => {
+                    this.pendingFetches.delete(reqKey);
+                    if (!res || res.peaks.length < 2) return;
+                    const peakObj: CachedFilePeaks = {
+                        filepath: clip.filepath,
+                        peaks: res.peaks,
+                        startSec: res.startSec,
+                        endSec: res.endSec,
+                        durationSec: res.durationSeconds,
+                        columns: Math.floor(res.peaks.length / 2),
+                    };
+                    const prev = this.filePeaks.get(clip.filepath);
+                    if (needZoomRefetch && prev) {
+                        prev.zoomSlice = peakObj;
+                    } else {
+                        this.filePeaks.set(clip.filepath, {
+                            overview: peakObj,
+                            zoomSlice: prev?.zoomSlice ?? null,
+                        });
+                    }
+                    const prevDur = this.fileDurations.get(clip.filepath) || 0;
+                    let durationChanged = false;
+                    if (res.durationSeconds > 0 && Math.abs(res.durationSeconds - prevDur) > 0.05) {
+                        this.fileDurations.set(clip.filepath, res.durationSeconds);
+                        durationChanged = true;
+                    }
+                    this.onPeaksReady?.(durationChanged);
+                }).catch(() => {
+                    this.pendingFetches.delete(reqKey);
+                });
+            }
         }
+    }
+
+    private resolveClipPeaks(
+        clip: TimelineTrackLane['clips'][number],
+        viewStartSec: number,
+        viewEndSec: number
+    ): { resolved: ResolvedTrackPeaks; density: number; isZoomSlice: boolean } | null {
+        if (!clip.filepath) return null;
+        const entry = this.filePeaks.get(clip.filepath);
+        if (!entry) return null;
+        const rate = Math.max(0.05, clip.playbackRate);
+        const ov = entry.overview;
+        const zs = entry.zoomSlice;
+        const cropStartSec = clip.cropStart * ov.durationSec;
+        const wantSrcStart = cropStartSec + Math.max(0, viewStartSec - clip.startSec) * rate;
+        const wantSrcEnd = cropStartSec + Math.max(0.02, viewEndSec - clip.startSec) * rate;
+        const wantSpan = Math.max(1e-4, wantSrcEnd - wantSrcStart);
+        const useZoom = Boolean(
+            zs
+            && zs.peaks.length >= 2
+            && zs.durationSec > 0
+            && zs.startSec <= wantSrcStart + wantSpan * 0.12
+            && zs.endSec >= wantSrcEnd - wantSpan * 0.12
+        );
+        const cached = useZoom ? zs! : ov;
+        if (!cached || cached.peaks.length < 2 || cached.durationSec <= 0) return null;
+        const tlStart = clip.startSec + (cached.startSec - cropStartSec) / rate;
+        const tlEnd = Math.max(tlStart + 0.01, clip.startSec + (cached.endSec - cropStartSec) / rate);
+        const density = (cached.peaks.length / 2) / Math.max(1e-4, tlEnd - tlStart);
+        return {
+            resolved: {
+                peaks: cached.peaks,
+                startSec: tlStart,
+                endSec: tlEnd,
+                tiers: null,
+                isTiled: false,
+            },
+            density,
+            isZoomSlice: useZoom,
+        };
+    }
+
+    private computeSoloEligibleTrackIds(hierarchy: TimelineHierarchyResult): Set<number> | null {
+        const soloed = hierarchy.allLanes.filter(l => l.laneKind === 'track' && l.solo);
+        if (soloed.length === 0) return null;
+        const allowed = new Set<number>();
+        const addDescendants = (tid: number) => {
+            if (allowed.has(tid)) return;
+            allowed.add(tid);
+            const l = hierarchy.laneByTrackId.get(tid);
+            if (!l) return;
+            for (const cid of l.childTrackIds) addDescendants(cid);
+        };
+        for (const s of soloed) {
+            // Self + descendants
+            addDescendants(s.trackNodeId);
+            // Ancestors
+            let pid = s.parentTrackId;
+            while (pid != null) {
+                allowed.add(pid);
+                pid = hierarchy.laneByTrackId.get(pid)?.parentTrackId ?? null;
+            }
+        }
+        return allowed;
+    }
+
+    private getNodeLinearGainIgnoringMute(trackNode: any): number {
+        if (!trackNode?.properties) return 1.0;
+        const chain = Array.isArray(trackNode.properties.chain) ? trackNode.properties.chain : null;
+        if (chain && chain.length > 0) {
+            const unmutedChain = chain.map((m: any) =>
+                m && String(m.id || '').toLowerCase() === 'mute' ? { ...m, enabled: false } : m
+            );
+            return computeGainMultiplier({ properties: { ...trackNode.properties, chain: unmutedChain } });
+        }
+        return computeGainMultiplier(trackNode);
     }
 
     public resolveTrackPeaks(
@@ -202,7 +280,13 @@ export class TimelineWaveformCache {
         totalDurationSec: number,
         viewStartSec: number,
         viewEndSec: number,
-        columns: number
+        columns: number,
+        options?: {
+            hierarchy?: TimelineHierarchyResult;
+            graph?: any;
+            visited?: Set<string>;
+            soloAllowed?: Set<number> | null;
+        }
     ): ResolvedTrackPeaks | null {
         const viewSpan = Math.max(1e-4, viewEndSec - viewStartSec);
         const safeCols = Math.max(64, Math.min(4096, Math.round(columns || 512)));
@@ -242,12 +326,121 @@ export class TimelineWaveformCache {
             }
         }
 
-        // 3. Active realtime peak-pyramid viewport slice (crisp dynamic zoom on long >60s files)
+        // 2b. Transparent sum of contained lanes for composite container/group/master buses!
+        const hierarchy = options?.hierarchy;
+        if (hierarchy && lane.hasChildTracks && lane.childTrackIds.length > 0) {
+            const visited = options?.visited || new Set<string>();
+            if (!visited.has(lane.laneKey)) {
+                visited.add(lane.laneKey);
+                const soloAllowed = options?.soloAllowed !== undefined
+                    ? options.soloAllowed
+                    : this.computeSoloEligibleTrackIds(hierarchy);
+                const sumCols = Math.min(1024, safeCols);
+                const sumMin = new Float32Array(sumCols);
+                const sumMax = new Float32Array(sumCols);
+                const scratchMin = new Float32Array(sumCols);
+                const scratchMax = new Float32Array(sumCols);
+                let anyResolvedChild = false;
+                let anyActiveChild = false;
+
+                for (const childId of lane.childTrackIds) {
+                    const childLane = hierarchy.laneByTrackId.get(childId);
+                    if (!childLane) continue;
+                    const childMuted = childLane.muted;
+                    const soloBlocked = soloAllowed !== null && !soloAllowed.has(childLane.trackNodeId);
+                    if (childMuted || soloBlocked) continue;
+                    anyActiveChild = true;
+                    const childNode = options?.graph?.getNodeById?.(childLane.trackNodeId) ?? null;
+                    const childGain = childNode ? this.getNodeLinearGainIgnoringMute(childNode) : 1.0;
+                    if (childGain <= 1e-5) continue;
+
+                    const childPeaks = this.resolveTrackPeaks(
+                        childLane,
+                        childNode,
+                        tileStore,
+                        totalDurationSec,
+                        viewStartSec,
+                        viewEndSec,
+                        sumCols,
+                        { hierarchy, graph: options?.graph, visited, soloAllowed }
+                    );
+                    if (!childPeaks || childPeaks.peaks.length < 2) continue;
+                    anyResolvedChild = true;
+                    samplePeaksForColumns(
+                        childPeaks.peaks,
+                        childPeaks.startSec,
+                        childPeaks.endSec,
+                        viewStartSec,
+                        viewEndSec,
+                        sumCols,
+                        scratchMin,
+                        scratchMax
+                    );
+                    for (let i = 0; i < sumCols; i++) {
+                        sumMin[i] += scratchMin[i] * childGain;
+                        sumMax[i] += scratchMax[i] * childGain;
+                    }
+                }
+
+                // Also include any direct clips plugged straight into this container bus
+                for (const clip of lane.clips) {
+                    const cp = this.resolveClipPeaks(clip, viewStartSec, viewEndSec);
+                    if (!cp) continue;
+                    anyResolvedChild = true;
+                    anyActiveChild = true;
+                    samplePeaksForColumns(
+                        cp.resolved.peaks,
+                        cp.resolved.startSec,
+                        cp.resolved.endSec,
+                        viewStartSec,
+                        viewEndSec,
+                        sumCols,
+                        scratchMin,
+                        scratchMax
+                    );
+                    for (let i = 0; i < sumCols; i++) {
+                        sumMin[i] += scratchMin[i];
+                        sumMax[i] += scratchMax[i];
+                    }
+                }
+
+                visited.delete(lane.laneKey);
+
+                if (anyResolvedChild || !anyActiveChild) {
+                    const ownGain = trackNode ? this.getNodeLinearGainIgnoringMute(trackNode) : 1.0;
+                    let peakAbs = 1.0;
+                    for (let i = 0; i < sumCols; i++) {
+                        sumMin[i] *= ownGain;
+                        sumMax[i] *= ownGain;
+                        const a0 = Math.abs(sumMin[i]);
+                        const a1 = Math.abs(sumMax[i]);
+                        if (a0 > peakAbs) peakAbs = a0;
+                        if (a1 > peakAbs) peakAbs = a1;
+                    }
+                    const norm = peakAbs > 1.0 ? 1.0 / peakAbs : 1.0;
+                    const interleaved = new Float32Array(sumCols * 2);
+                    for (let i = 0; i < sumCols; i++) {
+                        interleaved[i * 2] = Math.max(-1, Math.min(1, sumMin[i] * norm));
+                        interleaved[i * 2 + 1] = Math.max(-1, Math.min(1, sumMax[i] * norm));
+                    }
+                    return {
+                        peaks: interleaved,
+                        startSec: viewStartSec,
+                        endSec: viewEndSec,
+                        tiers: null,
+                        isTiled: false,
+                    };
+                }
+            }
+        }
+
+        // 3. Active realtime peak-pyramid viewport slice (crisp dynamic zoom on root/main preview for single-file >60s tracks)
         const pyr = this.pyramidViewport;
         if (
             pyr
             && pyr.peaks.length >= 2
-            && (lane.isMainPreview || lane.isMasterRoot || lane.clips.length === 1)
+            && (lane.isMainPreview || lane.isMasterRoot)
+            && !lane.hasChildTracks
             && pyr.startSec <= viewStartSec + viewSpan * 0.2
             && pyr.endSec >= viewEndSec - viewSpan * 0.2
         ) {
@@ -260,43 +453,66 @@ export class TimelineWaveformCache {
             };
         }
 
-        // 4. Server-side cached high-res file peaks for single-sample direct tracks (zoom slice preferred when zoomed!)
+        // 4. Server-side cached high-res file peaks for direct sample clip track(s) (zoom slice preferred when zoomed!)
         let fileResolved: ResolvedTrackPeaks | null = null;
         let fileResolvedDensity = 0;
         if (lane.clips.length === 1 && lane.clips[0].filepath) {
-            const clip = lane.clips[0];
-            const entry = this.filePeaks.get(clip.filepath);
-            if (entry) {
-                const rate = Math.max(0.05, clip.playbackRate);
-                const ov = entry.overview;
-                const zs = entry.zoomSlice;
-                const cropStartSec = clip.cropStart * ov.durationSec;
-                const wantSrcStart = cropStartSec + Math.max(0, viewStartSec - clip.startSec) * rate;
-                const wantSrcEnd = cropStartSec + Math.max(0.02, viewEndSec - clip.startSec) * rate;
-                const wantSpan = Math.max(1e-4, wantSrcEnd - wantSrcStart);
-                const useZoom = Boolean(
-                    zs
-                    && zs.peaks.length >= 2
-                    && zs.durationSec > 0
-                    && zs.startSec <= wantSrcStart + wantSpan * 0.12
-                    && zs.endSec >= wantSrcEnd - wantSpan * 0.12
-                );
-                const cached = useZoom ? zs! : ov;
-                if (cached && cached.peaks.length >= 2 && cached.durationSec > 0) {
-                    const tlStart = clip.startSec + (cached.startSec - cropStartSec) / rate;
-                    const tlEnd = Math.max(tlStart + 0.01, clip.startSec + (cached.endSec - cropStartSec) / rate);
-                    fileResolvedDensity = (cached.peaks.length / 2) / Math.max(1e-4, tlEnd - tlStart);
-                    fileResolved = {
-                        peaks: cached.peaks,
-                        startSec: tlStart,
-                        endSec: tlEnd,
-                        tiers: null,
-                        isTiled: false,
-                    };
-                    if (useZoom) {
-                        return fileResolved;
-                    }
+            const cp = this.resolveClipPeaks(lane.clips[0], viewStartSec, viewEndSec);
+            if (cp) {
+                fileResolved = cp.resolved;
+                fileResolvedDensity = cp.density;
+                if (cp.isZoomSlice) {
+                    return fileResolved;
                 }
+            }
+        } else if (lane.clips.length > 1) {
+            const sumCols = Math.min(1024, safeCols);
+            const sumMin = new Float32Array(sumCols);
+            const sumMax = new Float32Array(sumCols);
+            const scratchMin = new Float32Array(sumCols);
+            const scratchMax = new Float32Array(sumCols);
+            let anyClip = false;
+            for (const clip of lane.clips) {
+                const cp = this.resolveClipPeaks(clip, viewStartSec, viewEndSec);
+                if (!cp) continue;
+                anyClip = true;
+                samplePeaksForColumns(
+                    cp.resolved.peaks,
+                    cp.resolved.startSec,
+                    cp.resolved.endSec,
+                    viewStartSec,
+                    viewEndSec,
+                    sumCols,
+                    scratchMin,
+                    scratchMax
+                );
+                for (let i = 0; i < sumCols; i++) {
+                    sumMin[i] += scratchMin[i];
+                    sumMax[i] += scratchMax[i];
+                }
+            }
+            if (anyClip) {
+                let peakAbs = 1.0;
+                for (let i = 0; i < sumCols; i++) {
+                    const a0 = Math.abs(sumMin[i]);
+                    const a1 = Math.abs(sumMax[i]);
+                    if (a0 > peakAbs) peakAbs = a0;
+                    if (a1 > peakAbs) peakAbs = a1;
+                }
+                const norm = peakAbs > 1.0 ? 1.0 / peakAbs : 1.0;
+                const interleaved = new Float32Array(sumCols * 2);
+                for (let i = 0; i < sumCols; i++) {
+                    interleaved[i * 2] = Math.max(-1, Math.min(1, sumMin[i] * norm));
+                    interleaved[i * 2 + 1] = Math.max(-1, Math.min(1, sumMax[i] * norm));
+                }
+                fileResolved = {
+                    peaks: interleaved,
+                    startSec: viewStartSec,
+                    endSec: viewEndSec,
+                    tiers: null,
+                    isTiled: false,
+                };
+                fileResolvedDensity = sumCols / viewSpan;
             }
         }
 
@@ -322,7 +538,7 @@ export class TimelineWaveformCache {
             return fileResolved;
         }
 
-        // 6. Direct master peaks fallback on primary Master root if bus peaks haven't populated yet
+        // 6. Direct master peaks fallback on primary Master root ONLY if child/bus peaks haven't populated yet
         if (lane.isMainPreview && typeof window !== 'undefined') {
             const masterPeaks = (window as any).activeRealtimeMasterPeaks;
             const masterDur = Number((window as any).activeRealtimeMasterDuration) || totalDurationSec;

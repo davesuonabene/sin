@@ -12,7 +12,7 @@ import {
 } from '../../../packages/iride/src/index.ts';
 import { fetchAudioBuffer, fetchAudioPeaks, getCachedAudioBufferSync } from '../audioBufferCache.ts';
 import { AUDIO_POSITION_UNITS } from '../fields/UnitConverter.ts';
-import { getNodeGainMultiplier, applyGainToBuffer } from '../audioCompositor.ts';
+import { getNodeGainMultiplier, applyGainToBuffer, extractPeaksFromAudioBufferQuick, scalePeakEnvelope } from '../audioCompositor.ts';
 import { getUserFxStages } from '../dsp/processorRegistry.ts';
 import { globalAudioScheduler } from '../audioScheduler.ts';
 import {
@@ -1183,8 +1183,28 @@ export class SampleNode extends BaseNode {
                             durationUpdated = true;
                         }
                         this.setDirtyCanvas(true, true);
+                        // Notify downstream Track / Bus nodes so their transparent composite previews repaint immediately
+                        if (this.graph && this.id != null) {
+                            const visitedDown = new Set<number>([this.id]);
+                            const queue: any[] = [this];
+                            while (queue.length > 0) {
+                                const cur = queue.shift();
+                                for (const out of (cur?.outputs || [])) {
+                                    for (const linkId of (out?.links || [])) {
+                                        const link = (this.graph as any)?.links?.[linkId];
+                                        const target = link?.target_id != null ? this.graph.getNodeById?.(link.target_id) : null;
+                                        if (target && target.id != null && !visitedDown.has(target.id)) {
+                                            visitedDown.add(target.id);
+                                            target.setDirtyCanvas?.(true, true);
+                                            queue.push(target);
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         if (typeof window !== 'undefined') {
                             (window as any).editorCanvas?.setDirty?.(true, false);
+                            window.dispatchEvent(new CustomEvent('sin-peaks-updated'));
                             if (durationUpdated && this.id != null) {
                                 window.dispatchEvent(new CustomEvent('node-properties-refreshed', { detail: { nodeId: this.id } }));
                             }
@@ -1284,6 +1304,65 @@ export class SampleNode extends BaseNode {
         return gained;
     }
 
+    private _cachedScaledPeaks: Float32Array | null = null;
+    private _lastRawPeaksRef: Float32Array | null = null;
+    private _lastScaledPeaksGain = 1.0;
+    private _lastScaledCropKey = '';
+
+    override getCompositePeaks(_visited?: Set<number>): { peaks: Float32Array; duration: number } | null {
+        if (this.properties?.muted) return null;
+        const nodeGain = getNodeGainMultiplier(this);
+        if (nodeGain <= 1e-5) return null;
+
+        const filepath = String(this.properties?.filepath || '');
+        const cachedSlotPeaks = (this.slotPeakPaths.get(this.activeSlotIndex) === filepath)
+            ? this.slotPeaks.get(this.activeSlotIndex)
+            : undefined;
+        let rawPeaks: Float32Array | null = (this.audioPeaks && this.loadedPeaksFilepath === filepath)
+            ? this.audioPeaks
+            : (cachedSlotPeaks || null);
+        let duration = this.getActivePeakDuration()
+            || this.audioBuffer?.duration
+            || Number(this.properties?.duration_seconds || 0)
+            || 0;
+
+        if (!rawPeaks && this.audioBuffer && this.audioBuffer.length > 0) {
+            rawPeaks = extractPeaksFromAudioBufferQuick(this.audioBuffer, 256);
+            duration = this.audioBuffer.duration || duration;
+        }
+        if (!rawPeaks && filepath && !this.isLoadingAudio && !this.isLoadingPeaks && this.failedPeaksFilepath !== filepath) {
+            void this.ensureAudioLoaded();
+            return null;
+        }
+        if (!rawPeaks || rawPeaks.length < 2) return null;
+
+        const cropStart = Math.max(0, Math.min(1, Number(this.properties?.crop_start ?? 0)));
+        const cropEnd = Math.max(cropStart + 1e-4, Math.min(1, this.properties?.crop_end != null ? Number(this.properties.crop_end) : 1));
+        const cropKey = `${cropStart.toFixed(4)}:${cropEnd.toFixed(4)}`;
+        if (
+            this._cachedScaledPeaks
+            && this._lastRawPeaksRef === rawPeaks
+            && Math.abs(this._lastScaledPeaksGain - nodeGain) < 1e-4
+            && this._lastScaledCropKey === cropKey
+        ) {
+            return { peaks: this._cachedScaledPeaks, duration: Math.max(0.01, duration * (cropEnd - cropStart)) };
+        }
+
+        let sliced = rawPeaks;
+        if (cropStart > 0.001 || cropEnd < 0.999) {
+            const totalPairs = Math.floor(rawPeaks.length / 2);
+            const sPair = Math.max(0, Math.min(totalPairs - 1, Math.floor(cropStart * totalPairs)));
+            const ePair = Math.max(sPair + 1, Math.min(totalPairs, Math.ceil(cropEnd * totalPairs)));
+            sliced = rawPeaks.subarray(sPair * 2, ePair * 2);
+        }
+        const scaled = scalePeakEnvelope(sliced, nodeGain);
+        this._cachedScaledPeaks = scaled;
+        this._lastRawPeaksRef = rawPeaks;
+        this._lastScaledPeaksGain = nodeGain;
+        this._lastScaledCropKey = cropKey;
+        return { peaks: scaled, duration: Math.max(0.01, duration * (cropEnd - cropStart)) };
+    }
+
     public getSlotBuffersMap(): Map<number, AudioBuffer> {
         if (this.audioBuffer && this.loadedFilepath) {
             this.slotBuffers.set(this.activeSlotIndex, this.audioBuffer);
@@ -1325,7 +1404,8 @@ export class SampleNode extends BaseNode {
             // Long recordings (> 45s) stream natively in libsin_dsp & use zero-RAM server-side peak pyramids.
             this.audioBuffer = null;
             this.loadedFilepath = filepath;
-            void this.ensurePeaksLoaded(filepath, this.activeSlotIndex);
+            this.failedAudioFilepath = null;
+            await this.ensurePeaksLoaded(filepath, this.activeSlotIndex);
             if (this.getSlots().length > 1) {
                 void this.preloadAllSlotBuffers();
             }
@@ -1344,6 +1424,22 @@ export class SampleNode extends BaseNode {
         this.loadedFilepath = filepath;
         this.loadingAudioPromise = (async () => {
             try {
+                // When duration is unknown in a browser runtime, probe zero-RAM server-side peaks first (~50ms)
+                // so multi-GB long recordings never hit /api/audio/file before falling back to peaks.
+                const hasBrowserAudio = typeof window !== 'undefined' && Boolean(window.AudioContext || (window as any).webkitAudioContext);
+                if (hasBrowserAudio && (!Number.isFinite(knownDur) || knownDur <= 0)) {
+                    const peaks = await this.ensurePeaksLoaded(filepath, this.activeSlotIndex);
+                    const probedDur = this.getActivePeakDuration() || Number(this.properties?.duration_seconds ?? 0);
+                    if (peaks && Number.isFinite(probedDur) && probedDur > 45) {
+                        this.audioBuffer = null;
+                        this.failedAudioFilepath = null;
+                        if (this.getSlots().length > 1) {
+                            void this.preloadAllSlotBuffers();
+                        }
+                        this.setDirtyCanvas(true, true);
+                        return null;
+                    }
+                }
                 const buffer = await fetchAudioBuffer(filepath);
                 this.audioBuffer = buffer;
                 if (buffer) {
@@ -1357,8 +1453,8 @@ export class SampleNode extends BaseNode {
                     // File exceeded client decode budget (>12 MB WAV) or could not decode in browser:
                     // fall back cleanly to zero-RAM server-side peak overview when running in a browser runtime!
                     this.failedAudioFilepath = filepath;
-                    if (typeof window !== 'undefined' && (window.AudioContext || (window as any).webkitAudioContext)) {
-                        void this.ensurePeaksLoaded(filepath, this.activeSlotIndex);
+                    if (hasBrowserAudio) {
+                        await this.ensurePeaksLoaded(filepath, this.activeSlotIndex);
                     }
                 }
                 if (this.getSlots().length > 1) {
@@ -1768,6 +1864,20 @@ export class SampleNode extends BaseNode {
         this.activeSlotIndex = idx;
         this.selectedSlotIndices = [idx];
         this.properties.active_slot = idx;
+        // Restore active slot filepath/duration/library_item_id if top-level fields were stripped on save/load
+        const activeSlot = slots[idx];
+        if (activeSlot && activeSlot.filepath && !this.properties.filepath) {
+            this.properties.filepath = String(activeSlot.filepath);
+            if (activeSlot.library_item_id != null && this.properties.library_item_id == null) {
+                this.properties.library_item_id = activeSlot.library_item_id;
+            }
+            if (Number(activeSlot.duration_seconds) > 0 && !(Number(this.properties.duration_seconds) > 0)) {
+                this.properties.duration_seconds = Number(activeSlot.duration_seconds);
+            }
+            if (activeSlot.is_external !== undefined && this.properties.is_external === undefined) {
+                this.properties.is_external = Boolean(activeSlot.is_external);
+            }
+        }
         // Hydrate any legacy slots with filepaths into the node's pool so every loaded asset has an index
         const slotPoolCandidates = slots
             .filter(s => Boolean(s?.filepath))
@@ -2197,10 +2307,12 @@ export class SampleNode extends BaseNode {
             this.sharedWaveformRenderer.setSignal(null);
         }
 
-        if (filepath && !this.audioBuffer && !this.isLoadingAudio && this.failedAudioFilepath !== filepath) {
-            void this.ensureAudioLoaded();
-        } else if (filepath && !this.audioBuffer && !this.audioPeaks && !this.isLoadingPeaks && this.failedPeaksFilepath !== filepath) {
-            void this.ensurePeaksLoaded(filepath, this.activeSlotIndex);
+        if (filepath && !this.audioBuffer && !this.audioPeaks && !this.isLoadingAudio && !this.isLoadingPeaks) {
+            if (this.failedAudioFilepath !== filepath) {
+                void this.ensureAudioLoaded();
+            } else if (this.failedPeaksFilepath !== filepath) {
+                void this.ensurePeaksLoaded(filepath, this.activeSlotIndex);
+            }
         }
 
         const win = (typeof window !== 'undefined') ? (window as any) : undefined;

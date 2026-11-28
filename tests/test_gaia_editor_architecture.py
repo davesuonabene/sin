@@ -1031,6 +1031,284 @@ class TestGaiaEditorArchitecture(GaiaTestCase):
             {f"src-{s.id}" for s in stems.values()},
         )
 
+    def test_in_place_multitrack_upgrade_inside_folder_wraps_multitrack_and_preserves_gain(self):
+        from gaia import project_service, reconciler
+
+        outer = project_service.create_folder(self.db, "Jam Sessions", vault_id=self.vault.id)
+        mt_dir = Path(outer.absolute_path) / "Take 01"
+        mt_dir.mkdir(parents=True, exist_ok=True)
+        mt = crud.create_item(
+            self.db,
+            schemas.MultitrackItemCreate(
+                absolute_path=str(mt_dir.resolve()),
+                vault_id=self.vault.id,
+                parent_id=outer.id,
+                title="Take 01",
+                source_kind="managed",
+                source_path=str(mt_dir.resolve()),
+            ),
+        )
+        kick_p = self.write_audio(mt_dir, "1 KK.wav", seconds=1.0)
+        bass_p = self.write_audio(mt_dir, "2 Bass.wav", seconds=1.0)
+        kick = crud.create_item(
+            self.db,
+            schemas.SampleItemCreate(
+                absolute_path=str(kick_p.resolve()),
+                vault_id=self.vault.id,
+                parent_id=mt.id,
+                file_hash="h-kk",
+                size_bytes=kick_p.stat().st_size,
+                mime_type="audio/wav",
+            ),
+        )
+        bass = crud.create_item(
+            self.db,
+            schemas.SampleItemCreate(
+                absolute_path=str(bass_p.resolve()),
+                vault_id=self.vault.id,
+                parent_id=mt.id,
+                file_hash="h-bass",
+                size_bytes=bass_p.stat().st_size,
+                mime_type="audio/wav",
+            ),
+        )
+        self.db.commit()
+
+        # Upgrade same-name multitrack folder into a SIN project inside the outer folder,
+        # moving the multitrack beneath the project and keeping Simple Media gain changes.
+        created = projects_router.create_projects_from_items(
+            schemas.ProjectFromItemsRequest(
+                item_ids=[mt.id],
+                mode="single",
+                name="Take 01",
+                vault_id=self.vault.id,
+                parent_id=outer.id,
+                move_files=True,
+                project_kind="audio",
+                editor_engine="sin",
+                initial_session={
+                    "engine": "simple_media",
+                    "data": {
+                        "active_target_id": f"item:{mt.id}",
+                        "targets": {
+                            f"item:{mt.id}": {
+                                "item_id": mt.id,
+                                "target_id": f"item:{mt.id}",
+                                "is_multitrack": True,
+                                "pre_gain_db": -1.5,
+                                "volume": 0.9,
+                                "layers": [
+                                    {"item_id": kick.id, "pre_gain_db": 3.5, "volume": 0.8, "muted": False, "solo": False},
+                                    {"item_id": bass.id, "pre_gain_db": -4.0, "volume": 0.7, "muted": True, "solo": False},
+                                ],
+                                "cuts": [
+                                    {"id": "jam-cut-1", "label": "Groove", "start_sec": 0.1, "end_sec": 0.6},
+                                ],
+                            }
+                        },
+                    },
+                },
+            ),
+            self.db,
+        )
+        proj = created[0]
+        self.assertEqual(proj.parent_id, outer.id)
+        self.assertEqual(Path(proj.absolute_path).resolve(), (Path(outer.absolute_path) / "Take 01").resolve())
+
+        moved_mt = crud.get_item(self.db, mt.id)
+        self.assertEqual(moved_mt.type, "multitrack")
+        self.assertEqual(moved_mt.parent_id, proj.id)
+        self.assertEqual(Path(moved_mt.absolute_path).resolve(), (Path(proj.absolute_path) / "Take 01").resolve())
+        self.assertTrue((Path(moved_mt.absolute_path) / "1 KK.wav").is_file())
+        self.assertTrue((Path(moved_mt.absolute_path) / "2 Bass.wav").is_file())
+
+        sess = editor_router.open_editor_session(proj.id, db=self.db)
+        self.assertTrue(sess["is_multitrack"])
+        layers_by_id = {l["item_id"]: l for l in sess["layers"]}
+        self.assertEqual(set(layers_by_id.keys()), {kick.id, bass.id})
+        self.assertAlmostEqual(layers_by_id[kick.id]["pre_gain_db"], 3.5, places=1)
+        self.assertAlmostEqual(layers_by_id[kick.id]["volume"], 0.8, places=2)
+        self.assertFalse(layers_by_id[kick.id]["muted"])
+        self.assertAlmostEqual(layers_by_id[bass.id]["pre_gain_db"], -4.0, places=1)
+        self.assertAlmostEqual(layers_by_id[bass.id]["volume"], 0.7, places=2)
+        self.assertTrue(layers_by_id[bass.id]["muted"])
+        self.assertEqual([s["label"] for s in sess["session_data"]["snapshots"]], ["Groove"])
+
+        preview = media_edits_router.render_item_preview(
+            proj.id,
+            media_edits_router.PreviewRenderRequest(),
+            self.db,
+        )
+        self.assertEqual(preview["status"], "success")
+
+        status = reconciler.scan_vault_discrepancies(self.db, self.vault.id)
+        self.assertTrue(status["in_sync"], status)
+        self.assertEqual(status["total_discrepancies"], 0)
+
+    def test_open_in_sin_resolves_paths_sets_global_free_and_preserves_unity_stems(self):
+        from ermes.py.compiler import compile_workspace_to_audio_node_model, graph_to_workspace
+        from core.plan_packer import pack_audio_node_model
+        from core.system import System
+
+        mt_dir = vaults.vault_store(self.vault) / "Jam Take"
+        mt_dir.mkdir(parents=True, exist_ok=True)
+        mt = crud.create_item(
+            self.db,
+            schemas.MultitrackItemCreate(
+                absolute_path=str(mt_dir.resolve()),
+                vault_id=self.vault.id,
+                title="Jam Take",
+                source_kind="managed",
+                source_path=str(mt_dir.resolve()),
+            ),
+        )
+        kick_p = self.write_audio(mt_dir, "1 Kick.wav", seconds=9.5)
+        bass_p = self.write_audio(mt_dir, "2 Bass.wav", seconds=9.5)
+        kick = crud.create_item(
+            self.db,
+            schemas.TrackItemCreate(
+                absolute_path=str(kick_p.resolve()),
+                vault_id=self.vault.id,
+                parent_id=mt.id,
+                title="1 Kick",
+                mime_type="audio/wav",
+                file_hash="h-k-sin",
+                size_bytes=kick_p.stat().st_size,
+            ),
+        )
+        bass = crud.create_item(
+            self.db,
+            schemas.TrackItemCreate(
+                absolute_path=str(bass_p.resolve()),
+                vault_id=self.vault.id,
+                parent_id=mt.id,
+                title="2 Bass",
+                mime_type="audio/wav",
+                file_hash="h-b-sin",
+                size_bytes=bass_p.stat().st_size,
+            ),
+        )
+        self.db.commit()
+
+        created = projects_router.create_projects_from_items(
+            schemas.ProjectFromItemsRequest(
+                item_ids=[mt.id],
+                mode="single",
+                name="Jam Take",
+                project_kind="audio",
+                editor_engine="sin",
+                vault_id=self.vault.id,
+                move_files=True,
+            ),
+            self.db,
+        )
+        proj = created[0]
+        sess = editor_router.open_editor_session(proj.id, db=self.db)
+        self.assertEqual(Path(sess["project_root"]).resolve(), Path(proj.absolute_path).resolve())
+        for layer in sess["layers"]:
+            self.assertTrue(Path(layer["absolute_path"]).is_file())
+            self.assertGreater(layer["duration_seconds"], 9.0)
+
+        ws = graph_to_workspace(sess["session_data"]["graph"], project_root=sess["project_root"])
+        gp = ws["graph"]["extra"]["global_parameters"]
+        self.assertEqual(gp["total_bars"], -1)
+
+        sample_nodes = [n for n in ws["graph"]["nodes"] if n["type"] == "Audio/Sample"]
+        track_nodes = [n for n in ws["graph"]["nodes"] if n["type"] == "Audio/Track"]
+        self.assertEqual(len(sample_nodes), 2)
+        for sn in sample_nodes:
+            props = sn["properties"]
+            self.assertTrue(Path(props["filepath"]).is_absolute())
+            self.assertTrue(Path(props["filepath"]).is_file())
+            self.assertIn(props["library_item_id"], {kick.id, bass.id})
+            self.assertFalse(props["is_external"])
+            self.assertGreater(props["duration_seconds"], 9.0)
+            self.assertEqual(props["chain"][0]["params"]["gain_db"], 0.0)
+        for tn in track_nodes:
+            self.assertEqual(tn["properties"]["total_bars"], "global")
+
+        model = compile_workspace_to_audio_node_model(ws)
+        self.assertIsNone(model.total_bars)
+        plan = pack_audio_node_model(model, System(bpm=120.0, sample_rate=48000, render_mode="preview"))
+        self.assertEqual(plan.explicit_duration_sec, 0.0)
+        self.assertEqual(len(plan.sources), 2)
+
+    def test_multistem_quick_peaks_sums_per_subgroup_transparently(self):
+        import numpy as np
+        import soundfile as sf
+        from core.plan_packer import pack_canonical_graph
+        from core.realtime_host import RealtimeAudioHost
+
+        out_dir = vaults.vault_store(self.vault) / "subgroup_peaks"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        sr = 48000
+        n = sr * 2
+        t = np.linspace(0.0, 2.0, n, endpoint=False, dtype=np.float32)
+
+        # Drums active in first half only; Vocals active in second half only; Melodics silent
+        drums_sig = np.where(t < 1.0, 0.4 * np.sin(2.0 * np.pi * 120.0 * t), 0.0).astype(np.float32)
+        vocals_sig = np.where(t >= 1.0, 0.5 * np.sin(2.0 * np.pi * 440.0 * t), 0.0).astype(np.float32)
+        silent_sig = np.zeros(n, dtype=np.float32)
+
+        drums_p = out_dir / "kick.wav"
+        vocals_p = out_dir / "vox.wav"
+        silent_p = out_dir / "bass.wav"
+        sf.write(str(drums_p), drums_sig, sr)
+        sf.write(str(vocals_p), vocals_sig, sr)
+        sf.write(str(silent_p), silent_sig, sr)
+
+        graph = {
+            "format": "sin-graph",
+            "version": 1,
+            "settings": {"bpm": 120.0, "total_bars": "auto"},
+            "output": "master",
+            "nodes": [
+                {"id": "src-1", "type": "sample", "properties": {"node_name": "Kick", "filepath": str(drums_p), "sample_type": "one_shot", "stretch_mode": "off"}},
+                {"id": "ch-1", "type": "track", "properties": {"node_name": "Kick", "total_bars": "auto", "chain": []}},
+                {"id": "src-2", "type": "sample", "properties": {"node_name": "Bass", "filepath": str(silent_p), "sample_type": "one_shot", "stretch_mode": "off"}},
+                {"id": "ch-2", "type": "track", "properties": {"node_name": "Bass", "total_bars": "auto", "chain": []}},
+                {"id": "src-3", "type": "sample", "properties": {"node_name": "Vocal", "filepath": str(vocals_p), "sample_type": "one_shot", "stretch_mode": "off"}},
+                {"id": "ch-3", "type": "track", "properties": {"node_name": "Vocal", "total_bars": "auto", "chain": []}},
+                {"id": "grp-drums", "type": "track", "properties": {"node_name": "Drums", "total_bars": "auto", "chain": []}},
+                {"id": "grp-melodics", "type": "track", "properties": {"node_name": "Melodics", "total_bars": "auto", "chain": []}},
+                {"id": "grp-vocals", "type": "track", "properties": {"node_name": "Vocals", "total_bars": "auto", "chain": []}},
+                {"id": "master", "type": "track", "role": "master", "properties": {"node_name": "Master Output", "total_bars": "auto", "chain": []}},
+            ],
+            "connections": [
+                {"from": "src-1", "to": "ch-1", "type": "audio"},
+                {"from": "ch-1", "to": "grp-drums", "type": "audio"},
+                {"from": "src-2", "to": "ch-2", "type": "audio"},
+                {"from": "ch-2", "to": "grp-melodics", "type": "audio"},
+                {"from": "src-3", "to": "ch-3", "type": "audio"},
+                {"from": "ch-3", "to": "grp-vocals", "type": "audio"},
+                {"from": "grp-drums", "to": "master", "type": "audio"},
+                {"from": "grp-melodics", "to": "master", "type": "audio"},
+                {"from": "grp-vocals", "to": "master", "type": "audio"},
+            ],
+        }
+
+        plan = pack_canonical_graph(graph, sample_rate=sr)
+        host = RealtimeAudioHost("test-subgroups")
+        master_peaks, bus_peaks = host._compute_multistem_quick_peaks(plan, 2.0, 64)
+
+        def half_peak(arr, first_half: bool) -> float:
+            pairs = len(arr) // 2
+            sl = range(2, pairs // 2 - 2) if first_half else range(pairs // 2 + 2, pairs - 2)
+            return max(abs(arr[i * 2 + 1]) for i in sl)
+
+        self.assertGreater(half_peak(bus_peaks["grp-drums"], True), 0.3)
+        self.assertLess(half_peak(bus_peaks["grp-drums"], False), 0.02)
+
+        self.assertLess(half_peak(bus_peaks["grp-melodics"], True), 0.02)
+        self.assertLess(half_peak(bus_peaks["grp-melodics"], False), 0.02)
+
+        self.assertLess(half_peak(bus_peaks["grp-vocals"], True), 0.02)
+        self.assertGreater(half_peak(bus_peaks["grp-vocals"], False), 0.4)
+
+        # Master combines Drums (first half) + Vocals (second half)
+        self.assertGreater(half_peak(master_peaks, True), 0.3)
+        self.assertGreater(half_peak(master_peaks, False), 0.4)
+
 
 if __name__ == "__main__":
     unittest.main()

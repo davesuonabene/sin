@@ -2062,7 +2062,7 @@ export class SimpleMediaEngine {
         if (!dialog.open) dialog.showModal();
 
         try {
-            const res = await fetch('/items/?limit=2000');
+            const res = await fetch('/items/?limit=2000&include_children=true');
             const items = res.ok ? await res.json() : [];
             const sinProjects = (Array.isArray(items) ? items : []).filter(
                 it => it.type === 'project' && (it.project_kind || 'audio') === 'audio' && (it.editor_engine || 'sin') === 'sin'

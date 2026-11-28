@@ -563,7 +563,8 @@ class RealtimeAudioHost:
         else:
             self._tile_scheduler.clear_session()
             # Track primary file source for long-file (>60s) peak pyramid support even without RX nodes
-            primary_fp = next((s.filepath for s in plan.sources if s.filepath), None)
+            file_sources = [s.filepath for s in plan.sources if s.filepath]
+            primary_fp = file_sources[0] if file_sources else None
             self._active_peak_filepath = primary_fp
             self._active_peak_window = (0.0, 1.0, duration_sec)
 
@@ -577,6 +578,10 @@ class RealtimeAudioHost:
 
         active_tiled = self._tile_scheduler.active_session
         elapsed_ms = round((perf_counter() - t0) * 1000.0, 2)
+        is_single_file_pyramid = bool(
+            self._active_peak_filepath
+            and (has_tiled or (duration_sec > 60.0 and len([s for s in plan.sources if s.filepath]) <= 1))
+        )
         return {
             "ok": True,
             "duration_sec": duration_sec,
@@ -590,7 +595,7 @@ class RealtimeAudioHost:
             "tiled": has_tiled,
             "tiled_bus_node_ids": list(active_tiled.bus_node_ids) if active_tiled is not None else [],
             "tiled_stage_node_ids": [st.node_id for st in active_tiled.stages] if active_tiled is not None else [],
-            "has_peak_pyramid": bool(self._active_peak_filepath and (has_tiled or duration_sec > 60.0)),
+            "has_peak_pyramid": is_single_file_pyramid,
             "pack_ms": elapsed_ms,
             "_plan": plan,
         }
@@ -669,6 +674,183 @@ class RealtimeAudioHost:
         except Exception as exc:
             logger.debug("[%s] Master peak extraction skipped: %s", self.name, exc)
         return [], {}
+
+    def _compute_multistem_quick_peaks(
+        self, plan: SinRenderPlan, dur_sec: float, peak_columns: int = 512
+    ) -> Tuple[list[float], Dict[str, list[float]]]:
+        """Fast bottom-up per-bus & summed-master overview peak builder for long (>60s) multi-stem plans.
+
+        Every container bus (`Drums`, `Melodics`, `Vocals`, `Master Output`, etc.) receives the true
+        accumulated envelope of ONLY its own contained active children (respecting mute, solo, and
+        pre/fader/post gains), never copying the master bus onto subgroup buses.
+        """
+        try:
+            cols = max(64, min(1024, int(peak_columns or 512)))
+            src_by_id = {s.source_id: s for s in plan.sources if s.filepath}
+            bus_by_id = {b.bus_id: b for b in plan.buses}
+            child_buses: Dict[int, list[int]] = {}
+            for b in plan.buses:
+                child_buses.setdefault(b.parent_bus_id, []).append(b.bus_id)
+            any_solo = any(b.solo for b in plan.buses if b.node_key != "__monitor__")
+
+            # Identify buses that participate in solo (self, ancestor, or descendant of a soloed bus)
+            solo_active_ids: set[int] = set()
+            if any_solo:
+                for b in plan.buses:
+                    if not b.solo or b.node_key == "__monitor__":
+                        continue
+                    # Mark self + ancestors
+                    cur = b.bus_id
+                    while cur and cur not in solo_active_ids:
+                        solo_active_ids.add(cur)
+                        pb = bus_by_id.get(cur)
+                        cur = pb.parent_bus_id if pb is not None else 0
+                    # Mark descendants
+                    stack = list(child_buses.get(b.bus_id, []))
+                    while stack:
+                        cid = stack.pop()
+                        if cid not in solo_active_ids:
+                            solo_active_ids.add(cid)
+                            stack.extend(child_buses.get(cid, []))
+
+            def _own_gain(b) -> float:
+                return float(b.volume) * (10.0 ** ((float(b.pre_gain_db) + float(b.post_gain_db)) / 20.0))
+
+            def _to_interleaved(mn: np.ndarray, mx: np.ndarray) -> list[float]:
+                peak_abs = float(max(np.max(np.abs(mn)), np.max(np.abs(mx)), 1.0))
+                if peak_abs > 1.0:
+                    mn_out = np.clip(mn / peak_abs, -1.0, 1.0)
+                    mx_out = np.clip(mx / peak_abs, -1.0, 1.0)
+                else:
+                    mn_out = np.clip(mn, -1.0, 1.0)
+                    mx_out = np.clip(mx, -1.0, 1.0)
+                out = np.empty(cols * 2, dtype=np.float32)
+                out[0::2] = np.round(mn_out, 4)
+                out[1::2] = np.round(mx_out, 4)
+                return out.tolist()
+
+            # 1. Scan raw quick overview peaks for each leaf clip onto its target bus
+            leaf_min: Dict[int, np.ndarray] = {}
+            leaf_max: Dict[int, np.ndarray] = {}
+            for clip in plan.clips[:32]:
+                src = src_by_id.get(clip.source_id)
+                if src is None or not src.filepath:
+                    continue
+                b = bus_by_id.get(clip.target_bus_id)
+                cs = float(b.crop_start if b else clip.source_start_ratio)
+                rate = max(0.05, float(b.playback_rate if b else (clip.playback_rate or 1.0)))
+                f_dur = 0.0
+                try:
+                    import soundfile as _sf
+                    f_dur = float(_sf.info(src.filepath).duration or 0.0)
+                except Exception:
+                    f_dur = 0.0
+                s0 = cs * f_dur if f_dur > 0.0 else 0.0
+                s1 = min(f_dur, s0 + dur_sec * rate) if f_dur > 0.0 else 0.0
+                quick = GLOBAL_PEAK_PYRAMID_CACHE.scan_quick_overview(src.filepath, s0, s1, cols)
+                if quick is None or not quick[0]:
+                    continue
+                arr = np.asarray(quick[0], dtype=np.float32)
+                n_pairs = arr.size // 2
+                if n_pairs <= 0:
+                    continue
+                mn = arr[0 : n_pairs * 2 : 2] * float(clip.gain or 1.0)
+                mx = arr[1 : n_pairs * 2 : 2] * float(clip.gain or 1.0)
+                if n_pairs != cols:
+                    idx = np.linspace(0, n_pairs - 1, cols).astype(np.int32)
+                    mn = mn[idx]
+                    mx = mx[idx]
+                bid = clip.target_bus_id
+                if bid in leaf_min:
+                    leaf_min[bid] = leaf_min[bid] + mn
+                    leaf_max[bid] = leaf_max[bid] + mx
+                else:
+                    leaf_min[bid] = mn.copy()
+                    leaf_max[bid] = mx.copy()
+
+            # 2. Recursively accumulate bottom-up per bus (every bus = sum of its own contained lanes!)
+            bus_acc: Dict[int, Tuple[np.ndarray, np.ndarray, bool]] = {}
+            bus_peaks: Dict[str, list[float]] = {}
+            visiting: set[int] = set()
+
+            def _accum_bus(bid: int) -> Tuple[np.ndarray, np.ndarray, bool]:
+                if bid in bus_acc:
+                    return bus_acc[bid]
+                if bid in visiting:
+                    return np.zeros(cols, dtype=np.float32), np.zeros(cols, dtype=np.float32), False
+                visiting.add(bid)
+                b = bus_by_id.get(bid)
+                if b is None:
+                    visiting.remove(bid)
+                    return np.zeros(cols, dtype=np.float32), np.zeros(cols, dtype=np.float32), False
+
+                acc_min = np.zeros(cols, dtype=np.float32)
+                acc_max = np.zeros(cols, dtype=np.float32)
+                has_signal = False
+
+                if bid in leaf_min:
+                    acc_min += leaf_min[bid]
+                    acc_max += leaf_max[bid]
+                    has_signal = True
+
+                for cid in child_buses.get(bid, []):
+                    cb = bus_by_id.get(cid)
+                    if cb is None or cb.node_key == "__monitor__":
+                        continue
+                    c_min, c_max, c_has = _accum_bus(cid)
+                    if not c_has:
+                        continue
+                    if cb.muted or (any_solo and cid not in solo_active_ids):
+                        continue
+                    acc_min += c_min
+                    acc_max += c_max
+                    has_signal = True
+
+                gain = _own_gain(b)
+                if gain <= 1e-5:
+                    out_min = np.zeros(cols, dtype=np.float32)
+                    out_max = np.zeros(cols, dtype=np.float32)
+                else:
+                    out_min = acc_min * gain
+                    out_max = acc_max * gain
+
+                if b.node_key != "__monitor__":
+                    # Emit this bus's own accumulated waveform (zero array if muted/silent — never another bus!)
+                    bus_peaks[b.node_key] = _to_interleaved(out_min, out_max)
+
+                res = (out_min, out_max, has_signal and gain > 1e-5)
+                bus_acc[bid] = res
+                visiting.remove(bid)
+                return res
+
+            # Find root output bus(es) beneath __monitor__ (or top-level parent_bus_id == 0)
+            root_bus_ids = [
+                b.bus_id for b in plan.buses
+                if b.node_key != "__monitor__"
+                and (b.parent_bus_id == 0 or (bus_by_id.get(b.parent_bus_id) is not None and bus_by_id[b.parent_bus_id].node_key == "__monitor__"))
+            ]
+            for b in plan.buses:
+                if b.node_key != "__monitor__":
+                    _accum_bus(b.bus_id)
+
+            master_min = np.zeros(cols, dtype=np.float32)
+            master_max = np.zeros(cols, dtype=np.float32)
+            master_has = False
+            for rbid in root_bus_ids:
+                rb = bus_by_id.get(rbid)
+                if rb is None or rb.muted:
+                    continue
+                r_min, r_max, r_has = _accum_bus(rbid)
+                if r_has:
+                    master_min += r_min
+                    master_max += r_max
+                    master_has = True
+
+            master_list = _to_interleaved(master_min, master_max) if master_has else []
+            return master_list, bus_peaks
+        except Exception as exc:
+            logger.debug("[%s] Multistem quick peak extraction skipped: %s", self.name, exc)
+            return [], {}
 
     def _resolve_target_bus_ids_locked(self, node_id: str) -> list[int]:
         key = str(node_id)
@@ -967,6 +1149,20 @@ class RealtimeAudioHost:
                         return
                     sess = self._tile_scheduler.active_session
                     if sess is not None or dur_sec > 60.0:
+                        file_sources = [s.filepath for s in plan_snap.sources if s.filepath]
+                        if sess is None and len(file_sources) > 1:
+                            m_peaks, b_peaks = await asyncio.to_thread(
+                                self._compute_multistem_quick_peaks, plan_snap, dur_sec, peak_cols
+                            )
+                            if (m_peaks or b_peaks) and self._load_generation == expected_g:
+                                await _send_json({
+                                    "type": "master_peaks",
+                                    "duration_sec": dur_sec,
+                                    "master_peaks": m_peaks,
+                                    "bus_peaks": b_peaks,
+                                    "has_peak_pyramid": False,
+                                })
+                            return
                         # Fast pyramid / quick-overview refresh on live crop or rate edits (zero offline full-track render!)
                         ov = self._tile_scheduler.overlay
                         if sess is not None and ov is not None and ov.base_pyramid is None and self._active_peak_filepath:
@@ -1173,10 +1369,24 @@ class RealtimeAudioHost:
                                 active_peaks_task = asyncio.create_task(_run_peaks())
                             elif peak_fp:
                                 # Long track (>60s) or tiled RX track:
-                                # Stage 1 (<90-350ms): Instant overview peaks across active cropped span + bus_peaks for IRIDE nodes!
-                                # Stage 2 (background): Full sequential multi-res pyramid cached to disk for crisp zooming.
+                                # - Multi-stem non-tiled (>1 file source): scan each stem's own overview peaks + summed master!
+                                # - Single-source or tiled RX: Stage 1 quick overview (<350ms) + Stage 2 background pyramid.
                                 async def _run_pyramid_peaks(fp=peak_fp, p=plan_obj, p_cols=cols, p_dur=dur_sec, p_g=g) -> None:
                                     sess = self._tile_scheduler.active_session
+                                    file_sources = [s.filepath for s in p.sources if s.filepath]
+                                    if sess is None and len(file_sources) > 1:
+                                        m_peaks, b_peaks = await asyncio.to_thread(
+                                            self._compute_multistem_quick_peaks, p, p_dur, p_cols
+                                        )
+                                        if (m_peaks or b_peaks) and self._load_generation == p_g:
+                                            await _send_json({
+                                                "type": "master_peaks",
+                                                "duration_sec": p_dur,
+                                                "master_peaks": m_peaks,
+                                                "bus_peaks": b_peaks,
+                                                "has_peak_pyramid": False,
+                                            })
+                                        return
                                     if sess is not None:
                                         src_s0 = sess.crop_start_sec
                                         rate = max(0.05, float(sess.playback_rate or 1.0))

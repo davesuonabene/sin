@@ -538,6 +538,7 @@ export class TimelineView {
                         ctrl.valEl.textContent = formatDb(clamped).replace(' dB', '');
                     }
                 }
+                this.markWaveDirty();
                 return;
             }
             this.lastChainSignatures.set(nid, nextSig);
@@ -666,11 +667,11 @@ export class TimelineView {
         this.emptyOverlayEl.classList.toggle('is-hidden', !isEmpty);
         this.minimapWrapEl.classList.toggle('is-hidden', isEmpty || this.zoom <= 1.01);
 
-        // Fetch crisp dynamic peak resolution matching actual viewport width & DPR
+        // Fetch crisp dynamic peak resolution across ALL lanes (including collapsed children so group/master buses always sum transparently!)
         const reqCols = this.computeDynamicPeakColumns();
         this.lastFetchedCssW = this.lanesScrollEl.clientWidth || 0;
         this.waveformCache.fetchMissingSamplePeaks(
-            this.hierarchy.visibleLanes,
+            this.hierarchy.allLanes,
             this.tileStore,
             this.viewStartSec,
             this.viewEndSec,
@@ -897,7 +898,17 @@ export class TimelineView {
             muteBtn.addEventListener('click', (e) => {
                 e.stopPropagation();
                 if (!trackNode) return;
-                trackNode.updateProperty('muted', !Boolean(trackNode.properties?.muted));
+                const nextMuted = !lane.muted;
+                trackNode.updateProperty('muted', nextMuted);
+                if (Array.isArray(trackNode.properties?.chain)) {
+                    const muteMod = trackNode.properties.chain.find((m: any) => m && String(m.id || '').toLowerCase() === 'mute');
+                    if (muteMod && Boolean(muteMod.enabled) !== nextMuted) {
+                        const nextChain = trackNode.properties.chain.map((m: any) =>
+                            m && String(m.id || '').toLowerCase() === 'mute' ? { ...m, enabled: nextMuted } : m
+                        );
+                        trackNode.updateProperty('chain', nextChain);
+                    }
+                }
                 this.refreshModel();
             });
             flags.appendChild(muteBtn);
@@ -1143,7 +1154,7 @@ export class TimelineView {
         this.syncToolbarControls();
         this.scheduleTiledViewportFetch(false);
         this.waveformCache.scheduleViewportFetch(
-            this.hierarchy.visibleLanes,
+            this.hierarchy.allLanes,
             this.tileStore,
             this.viewStartSec,
             this.viewEndSec,
@@ -1569,7 +1580,7 @@ export class TimelineView {
             ctx.fillStyle = 'rgba(15, 23, 42, 0.05)';
             ctx.fillRect(0, Math.floor(midY), cssW, 1);
 
-            // 1. Crisp, high-DPI continuous waveform envelope (with 4-tier dual-color baked/unbaked overlay)
+            // 1. Crisp, high-DPI continuous waveform envelope (transparent sum of contained lanes on buses + 4-tier dual-color overlay)
             const trackNode = graph?.getNodeById?.(lane.trackNodeId);
             const resolved = this.waveformCache.resolveTrackPeaks(
                 lane,
@@ -1578,7 +1589,8 @@ export class TimelineView {
                 this.timebase.durationSec,
                 this.viewStartSec,
                 this.viewEndSec,
-                renderCols
+                renderCols,
+                { hierarchy: this.hierarchy, graph }
             );
 
             if (resolved && resolved.peaks.length >= 2) {

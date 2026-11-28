@@ -470,6 +470,15 @@ function isChainMuted(chain: unknown): boolean {
     return chain.some(m => m && String(m.id || '').toLowerCase() === 'mute' && m.enabled !== false);
 }
 
+function parseGlobalTotalBars(rawValue: unknown, fallback = 4): number {
+    if (typeof rawValue === 'string') {
+        const s = rawValue.trim().toLowerCase();
+        if (s === 'auto' || s === 'free') return -1;
+    }
+    const n = Number(rawValue);
+    return Number.isFinite(n) ? n : fallback;
+}
+
 export function buildTimelineHierarchy(
     graph: any,
     options: TimelineBuildOptions = {}
@@ -477,7 +486,7 @@ export function buildTimelineHierarchy(
     const { nodes, nodeById, incoming, outgoing } = collectGraphNodesAndLinks(graph);
     const bpm = Math.max(20, Number(options.bpm ?? graph?.extra?.global_parameters?.bpm ?? 120) || 120);
     const globalBarsRaw = options.globalTotalBars ?? graph?.extra?.global_parameters?.total_bars ?? 4;
-    const globalTotalBars = Number.isFinite(Number(globalBarsRaw)) ? Number(globalBarsRaw) : 4;
+    const globalTotalBars = parseGlobalTotalBars(globalBarsRaw, 4);
     const secPerBeat = 60 / bpm;
     const secPerBar = secPerBeat * 4;
     const collapsedSet = options.collapsedTrackIds || new Set<number>();
@@ -1501,7 +1510,7 @@ export function resolveTimelineTimebase(
     requestedRulerMode: TimelineRulerMode
 ): TimelineTimebase {
     const bpm = Math.max(20, Math.min(300, Number(bpmRaw) || 120));
-    const globalTotalBars = Number.isFinite(Number(globalTotalBarsRaw)) ? Number(globalTotalBarsRaw) : 4;
+    const globalTotalBars = parseGlobalTotalBars(globalTotalBarsRaw, 4);
     const isFreeMode = globalTotalBars <= 0;
     const secPerBeat = 60 / bpm;
     const secPerBar = secPerBeat * 4;

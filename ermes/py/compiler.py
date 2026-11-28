@@ -619,7 +619,44 @@ def collect_graph_warnings(doc: Dict[str, Any]) -> List[str]:
     return warnings
 
 
-def graph_to_workspace(doc: Dict[str, Any]) -> Dict[str, Any]:
+def _resolve_workspace_filepath(raw_path: Any, project_root: Optional[Any]) -> Any:
+    if not raw_path or not isinstance(raw_path, str):
+        return raw_path
+    import os
+    from pathlib import Path
+
+    if os.path.isabs(raw_path):
+        return raw_path
+    if project_root:
+        root_path = Path(str(project_root)).resolve()
+        cand = (root_path / raw_path).resolve()
+        if cand.is_file():
+            return str(cand)
+        cand_in_files = (root_path / "files" / Path(raw_path).name).resolve()
+        if cand_in_files.is_file():
+            return str(cand_in_files)
+    alt = Path("assets") / raw_path
+    if alt.is_file():
+        return str(alt.resolve())
+    return raw_path
+
+
+def _probe_audio_duration_fast(filepath: Any) -> Optional[float]:
+    if not filepath or not isinstance(filepath, str):
+        return None
+    import os
+    if not os.path.isfile(filepath):
+        return None
+    try:
+        import soundfile as sf
+        info = sf.info(filepath)
+        dur = float(info.duration or 0.0)
+        return dur if dur > 0.0 else None
+    except Exception:
+        return None
+
+
+def graph_to_workspace(doc: Dict[str, Any], project_root: Optional[Any] = None) -> Dict[str, Any]:
     """Convert a canonical sin-graph into a LiteGraph workspace preset with auto-layout."""
     valid, errors = validate_graph(doc)
     if not valid:
@@ -630,6 +667,16 @@ def graph_to_workspace(doc: Dict[str, Any]) -> Dict[str, Any]:
     connections = doc.get("connections", [])
     attachments = doc.get("attachments", [])
     settings = doc.get("settings", {"bpm": 120, "total_bars": 4, "key": "C"})
+
+    raw_global_bars = settings.get("total_bars", 4) if isinstance(settings, dict) else 4
+    global_is_free = _is_auto_bars(raw_global_bars)
+    global_parameters: Dict[str, Any] = dict(settings) if isinstance(settings, dict) else {}
+    global_parameters["bpm"] = float(global_parameters.get("bpm") or 120.0)
+    if global_is_free:
+        global_parameters["total_bars"] = -1
+    elif raw_global_bars is None:
+        global_parameters["total_bars"] = 4
+    global_parameters.setdefault("key", "C")
 
     numeric_ids: Dict[str, int] = {node["id"]: idx + 1 for idx, node in enumerate(nodes)}
     nodes_by_id: Dict[str, Dict[str, Any]] = {node["id"]: node for node in nodes}
@@ -676,6 +723,50 @@ def graph_to_workspace(doc: Dict[str, Any]) -> Dict[str, Any]:
         props = copy.deepcopy(node.get("properties", {}))
         props.setdefault("node_name", node.get("name", DEFAULT_NODE_NAMES.get(ntype, "AudioNode")))
         props.setdefault("node_type", ntype)
+        if node.get("role") and "role" not in props:
+            props["role"] = node["role"]
+
+        if ntype == "track":
+            if _is_auto_bars(props.get("total_bars")):
+                props["total_bars"] = "global" if global_is_free else -1
+        elif ntype == "sample":
+            if props.get("filepath"):
+                props["filepath"] = _resolve_workspace_filepath(props["filepath"], project_root)
+            if props.get("asset_ref") is not None and props.get("library_item_id") is None:
+                props["library_item_id"] = props["asset_ref"]
+                props.setdefault("is_external", False)
+            if not props.get("duration_seconds") and props.get("filepath"):
+                probed_dur = _probe_audio_duration_fast(props["filepath"])
+                if probed_dur is not None:
+                    props["duration_seconds"] = probed_dur
+            if "repeat" not in props and props.get("sample_type") is not None:
+                props["repeat"] = str(props.get("sample_type")).lower() == "loop"
+            if "warp" not in props:
+                st_mode = str(props.get("stretch_mode") or "").lower()
+                if st_mode in ("off", "pitch_shift", "repitch", "varispeed"):
+                    props["warp"] = False
+                elif st_mode == "time_stretch":
+                    props["warp"] = True
+            if "chain" not in props and "gain" not in props:
+                # Preserve exact unity gain parity with canonical GAIA graphs (do not inject -6 dB sample headroom)
+                props["chain"] = [
+                    {
+                        "id": f"pre_gain_{num_id}",
+                        "type": "gain",
+                        "name": "Pre Gain",
+                        "enabled": True,
+                        "fixed": True,
+                        "params": {"gain": 1.0, "gain_db": 0.0},
+                    },
+                    {
+                        "id": f"post_gain_{num_id}",
+                        "type": "gain",
+                        "name": "Post Gain",
+                        "enabled": True,
+                        "fixed": True,
+                        "params": {"gain": 1.0, "gain_db": 0.0},
+                    },
+                ]
 
         if ntype in AUDIO_NODE_TYPES:
             _normalize_gain_into_chain(props, remove_top_gain=True)
@@ -747,7 +838,7 @@ def graph_to_workspace(doc: Dict[str, Any]) -> Dict[str, Any]:
             "groups": [],
             "config": {"links_ontop": True},
             "extra": {
-                "global_parameters": dict(settings),
+                "global_parameters": global_parameters,
                 "main_preview": {"node_id": output_num_id, "mode": "auto"},
             },
             "version": 0.4,

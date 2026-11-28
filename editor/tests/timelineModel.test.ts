@@ -569,3 +569,126 @@ test('FX chain helpers reorder, move/copy across nodes, and paste with fresh uni
     assert.notEqual(pasted.insertedModule.id, 'comp_a');
     assert.equal(pasted.insertedModule.params.threshold_db, -18);
 });
+
+test('TimelineWaveformCache transparently sums contained lanes per group bus and reacts to mute/solo/collapse', async () => {
+    clearAudioBufferCache();
+    const origFetch = globalThis.fetch;
+
+    // Distinct stem envelopes: Kick in first half, Vocals in second half, Bass silent
+    const makeHalfPeaks = (firstHalfAmp: number, secondHalfAmp: number, cols = 64): number[] => {
+        const out: number[] = [];
+        for (let i = 0; i < cols; i++) {
+            const amp = i < cols / 2 ? firstHalfAmp : secondHalfAmp;
+            out.push(-amp, amp);
+        }
+        return out;
+    };
+
+    const peaksByFile: Record<string, number[]> = {
+        '/stems/kick.wav': makeHalfPeaks(0.4, 0.0),
+        '/stems/snare.wav': makeHalfPeaks(0.2, 0.0),
+        '/stems/vocal.wav': makeHalfPeaks(0.0, 0.5),
+        '/stems/bass.wav': makeHalfPeaks(0.0, 0.0),
+    };
+
+    globalThis.fetch = (async (input: any) => {
+        const u = new URL(String(input), 'http://127.0.0.1:8000');
+        const fp = u.searchParams.get('filepath') || '';
+        const peaks = peaksByFile[fp] || makeHalfPeaks(0, 0);
+        return new Response(JSON.stringify({
+            peaks,
+            duration_seconds: 100,
+            start_sec: 0,
+            end_sec: 100,
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }) as any;
+
+    try {
+        const graph = makeGraph(
+            [
+                { id: 1, type: 'Audio/Sample', pos: [0, 0], properties: { node_name: 'Kick', filepath: '/stems/kick.wav', duration_seconds: 100 } },
+                { id: 2, type: 'Audio/Track', pos: [120, 0], properties: { node_name: 'Kick' } },
+                { id: 3, type: 'Audio/Sample', pos: [0, 80], properties: { node_name: 'Snare', filepath: '/stems/snare.wav', duration_seconds: 100 } },
+                { id: 4, type: 'Audio/Track', pos: [120, 80], properties: { node_name: 'Snare' } },
+                { id: 5, type: 'Audio/Sample', pos: [0, 160], properties: { node_name: 'Bass', filepath: '/stems/bass.wav', duration_seconds: 100 } },
+                { id: 6, type: 'Audio/Track', pos: [120, 160], properties: { node_name: 'Bass' } },
+                { id: 7, type: 'Audio/Sample', pos: [0, 240], properties: { node_name: 'Vocal', filepath: '/stems/vocal.wav', duration_seconds: 100 } },
+                { id: 8, type: 'Audio/Track', pos: [120, 240], properties: { node_name: 'Vocal' } },
+                { id: 20, type: 'Audio/Track', pos: [260, 40], properties: { node_name: 'Drums' } },
+                { id: 21, type: 'Audio/Track', pos: [260, 160], properties: { node_name: 'Melodics' } },
+                { id: 22, type: 'Audio/Track', pos: [260, 240], properties: { node_name: 'Vocals' } },
+                { id: 30, type: 'Audio/Track', pos: [420, 120], properties: { node_name: 'Master Output', role: 'master' } },
+            ],
+            [
+                [1, 1, 0, 2, 0, 'audio'],
+                [2, 2, 0, 20, 0, 'audio'],
+                [3, 3, 0, 4, 0, 'audio'],
+                [4, 4, 0, 20, 1, 'audio'],
+                [5, 5, 0, 6, 0, 'audio'],
+                [6, 6, 0, 21, 0, 'audio'],
+                [7, 7, 0, 8, 0, 'audio'],
+                [8, 8, 0, 22, 0, 'audio'],
+                [9, 20, 0, 30, 0, 'audio'],
+                [10, 21, 0, 30, 1, 'audio'],
+                [11, 22, 0, 30, 2, 'audio'],
+            ],
+            { total_bars: -1 }
+        );
+
+        // Collapse Drums to verify collapsed buses still fetch & sum their contained lanes
+        const hierarchy = buildTimelineHierarchy(graph, { collapsedTrackIds: new Set([20]), globalTotalBars: -1 });
+        const store = new TimelineTileOverlayStore();
+        const cache = new TimelineWaveformCache();
+
+        cache.fetchMissingSamplePeaks(hierarchy.allLanes, store, 0, 100, 64, 1);
+        await new Promise(r => setTimeout(r, 25));
+
+        const drumsLane = hierarchy.laneByTrackId.get(20)!;
+        const melodicsLane = hierarchy.laneByTrackId.get(21)!;
+        const vocalsLane = hierarchy.laneByTrackId.get(22)!;
+        const masterLane = hierarchy.laneByTrackId.get(30)!;
+
+        const drumsRes = cache.resolveTrackPeaks(drumsLane, graph.getNodeById(20), store, 100, 0, 100, 64, { hierarchy, graph })!;
+        const melodicsRes = cache.resolveTrackPeaks(melodicsLane, graph.getNodeById(21), store, 100, 0, 100, 64, { hierarchy, graph })!;
+        const vocalsRes = cache.resolveTrackPeaks(vocalsLane, graph.getNodeById(22), store, 100, 0, 100, 64, { hierarchy, graph })!;
+        const masterRes = cache.resolveTrackPeaks(masterLane, graph.getNodeById(30), store, 100, 0, 100, 64, { hierarchy, graph })!;
+
+        const firstHalfMax = (peaks: Float32Array) => peaks[5 * 2 + 1];
+        const secondHalfMax = (peaks: Float32Array) => peaks[50 * 2 + 1];
+
+        // Drums = Kick (0.4) + Snare (0.2) = 0.6 in first half, 0.0 in second half
+        assert.ok(Math.abs(firstHalfMax(drumsRes.peaks) - 0.6) < 0.02);
+        assert.ok(secondHalfMax(drumsRes.peaks) < 0.01);
+
+        // Melodics = Bass (silent) -> 0.0 everywhere (NOT Master!)
+        assert.ok(firstHalfMax(melodicsRes.peaks) < 0.01);
+        assert.ok(secondHalfMax(melodicsRes.peaks) < 0.01);
+
+        // Vocals = Vocal (0.5 in second half, 0.0 in first half)
+        assert.ok(firstHalfMax(vocalsRes.peaks) < 0.01);
+        assert.ok(Math.abs(secondHalfMax(vocalsRes.peaks) - 0.5) < 0.02);
+
+        // Master = Drums (0.6 first half) + Vocals (0.5 second half)
+        assert.ok(Math.abs(firstHalfMax(masterRes.peaks) - 0.6) < 0.02);
+        assert.ok(Math.abs(secondHalfMax(masterRes.peaks) - 0.5) < 0.02);
+
+        // Muting Kick removes Kick (0.4) from Drums & Master -> leaves Snare (0.2)
+        graph.getNodeById(2).properties.muted = true;
+        const hMuted = buildTimelineHierarchy(graph, { globalTotalBars: -1 });
+        const drumsMuted = cache.resolveTrackPeaks(hMuted.laneByTrackId.get(20)!, graph.getNodeById(20), store, 100, 0, 100, 64, { hierarchy: hMuted, graph })!;
+        const masterMuted = cache.resolveTrackPeaks(hMuted.laneByTrackId.get(30)!, graph.getNodeById(30), store, 100, 0, 100, 64, { hierarchy: hMuted, graph })!;
+        assert.ok(Math.abs(firstHalfMax(drumsMuted.peaks) - 0.2) < 0.02);
+        assert.ok(Math.abs(firstHalfMax(masterMuted.peaks) - 0.2) < 0.02);
+        assert.ok(Math.abs(secondHalfMax(masterMuted.peaks) - 0.5) < 0.02);
+
+        // Soloing Vocals makes Master reflect ONLY Vocals
+        graph.getNodeById(22).properties.solo = true;
+        const hSolo = buildTimelineHierarchy(graph, { globalTotalBars: -1 });
+        const masterSolo = cache.resolveTrackPeaks(hSolo.laneByTrackId.get(30)!, graph.getNodeById(30), store, 100, 0, 100, 64, { hierarchy: hSolo, graph })!;
+        assert.ok(firstHalfMax(masterSolo.peaks) < 0.01);
+        assert.ok(Math.abs(secondHalfMax(masterSolo.peaks) - 0.5) < 0.02);
+    } finally {
+        globalThis.fetch = origFetch;
+        clearAudioBufferCache();
+    }
+});
