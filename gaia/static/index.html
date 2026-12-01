@@ -350,14 +350,15 @@
                             <option value="">Checkpoints…</option>
                         </select>
                         <button id="editor-checkpoint-save" class="ui-btn ui-btn--bordered secondary micro-btn"
-                            type="button" title="Save checkpoint snapshot">+ CP</button>
+                            type="button" title="Save backup checkpoint">+ CP</button>
                         <button id="editor-checkpoint-restore"
-                            class="ui-btn ui-btn--icon ui-btn--bordered secondary micro-btn hidden" type="button"
-                            disabled title="Restore selected checkpoint" aria-label="Restore selected checkpoint">
+                            class="ui-btn ui-btn--bordered secondary micro-btn hidden" type="button"
+                            disabled title="Restore selected backup as active project" aria-label="Restore selected checkpoint">
                             <svg class="ui-svg-icon" viewBox="0 0 24 24" aria-hidden="true">
                                 <polyline points="1 4 1 10 7 10" />
                                 <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10" />
                             </svg>
+                            <span>Restore</span>
                         </button>
                         <button id="editor-checkpoint-delete"
                             class="ui-btn ui-btn--icon ui-btn--bordered ui-btn--danger secondary micro-btn hidden"

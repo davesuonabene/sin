@@ -614,6 +614,20 @@ export class TimelineView {
         });
     }
 
+    /**
+     * Resets viewport zoom & playhead to fit the full active song/recording cleanly
+     * (used when switching between Base and cropped Song Snapshots).
+     */
+    public resetZoomToFit(): void {
+        if (this.disposed) return;
+        this.zoom = 1;
+        this.viewStartSec = 0;
+        this.viewEndSec = 0;
+        this.playheadSec = 0;
+        this.waveformCache.clearPyramidViewportPeaks();
+        this.refreshModel();
+    }
+
     public refreshModel(): void {
         if (this.disposed) return;
         const graph = this.callbacks.getGraph();

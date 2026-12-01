@@ -66,8 +66,22 @@ export function getFilterableAssetItems(item: any): any[] {
     const visit = (entries: any[], parentVaultId: any) => {
         for (const content of entries) {
             if (!content || typeof content !== 'object') continue;
+            const cType = normalizeFacetValue(content.type);
+            if (cType === 'project') {
+                const { contents: childContents, ...projectLeaf } = content;
+                result.push({
+                    ...projectLeaf,
+                    _projectContents: Array.isArray(childContents) ? childContents : [],
+                    name: content.name || content.title || content.filename,
+                    vault_id: getAssetVaultIds(content).length ? content.vault_id : parentVaultId,
+                });
+                if (Array.isArray(childContents) && childContents.length > 0) {
+                    visit(childContents, content.vault_id ?? parentVaultId);
+                }
+                continue;
+            }
             const isChildContainer = isAssetOrganizer(content)
-                || ['collection', 'folder', 'project', 'sample_pack'].includes(normalizeFacetValue(content.type))
+                || ['collection', 'folder', 'sample_pack'].includes(cType)
                 || Boolean(content.attributes?.is_folder);
             if (isChildContainer) {
                 if (Array.isArray(content.contents) && content.contents.length > 0) {
@@ -94,18 +108,20 @@ function tagMatches(selectedTag: string, itemTag: string): boolean {
 
 /** Values within the type facet are ORed; every tag and separate facet must match. */
 export function assetMatchesFilters(item: any, selection: AssetFilterSelection): boolean {
-    const candidates = getFilterableAssetItems(item);
-    const hasSelection = Boolean(
-        [...(selection.vaultIds || [])].length
-        || [...(selection.types || [])].some(value => normalizeFacetValue(value))
-        || [...(selection.tags || [])].some(value => normalizeFacetValue(value))
-        || selection.onlyFavourites,
-    );
-    // An empty organizer can still be displayed when no asset filter is
-    // active, but it cannot satisfy a filter without a contained asset.
-    if (candidates.length === 0) return !hasSelection;
-
     if (isAssetOrganizer(item)) {
+        const candidates = getFilterableAssetItems(item);
+        const isRootProject = getAssetType(item) === 'project';
+        if (isRootProject) {
+            const { contents: _drop, ...selfLeaf } = item;
+            if (assetMatchesFilters(selfLeaf, selection)) return true;
+        }
+        const hasSelection = Boolean(
+            [...(selection.vaultIds || [])].length
+            || [...(selection.types || [])].some(value => normalizeFacetValue(value))
+            || [...(selection.tags || [])].some(value => normalizeFacetValue(value))
+            || selection.onlyFavourites,
+        );
+        if (candidates.length === 0) return !hasSelection;
         return candidates.some(candidate => assetMatchesFilters(candidate, selection));
     }
 
@@ -141,7 +157,16 @@ export function getCompatibleAssetFacets(
     const types = new Set<string>();
     const tags = new Map<string, string>();
 
-    items.flatMap(getFilterableAssetItems).forEach(item => {
+    const allFacetCandidates = items.flatMap(item => {
+        const leaves = getFilterableAssetItems(item);
+        if (isAssetOrganizer(item) && getAssetType(item) === 'project') {
+            const { contents: _drop, ...selfLeaf } = item;
+            return [selfLeaf, ...leaves];
+        }
+        return leaves;
+    });
+
+    allFacetCandidates.forEach(item => {
         if (assetMatchesFilters(item, { types: selection.types, tags: selection.tags, onlyFavourites: selection.onlyFavourites })) {
             getAssetVaultIds(item).forEach(vaultId => vaultIds.add(vaultId));
         }

@@ -139,7 +139,11 @@ export class TimelineWaveformCache {
                 // Refetch overview if missing OR viewport grew significantly wider than cached overview columns
                 const needOverview = !existing || (zoom <= 1.05 && existing.overview.columns < cols * 0.72);
                 const wantSpan = Math.max(0, wantEnd - wantStart);
-                const isActuallyZoomed = zoom > 1.05 && clipSrcDur > 5 && wantSpan > 0.01 && wantSpan < clipSrcDur * 0.92;
+                const cropSpanRatio = Math.max(0.0001, clip.cropEnd - clip.cropStart);
+                const isActuallyZoomed = (zoom > 1.05 || cropSpanRatio < 0.92)
+                    && clipSrcDur > 5
+                    && wantSpan > 0.01
+                    && wantSpan < clipSrcDur * 0.92;
                 const curZoom = existing?.zoomSlice;
                 const needZoomRefetch = Boolean(
                     existing

@@ -4,6 +4,8 @@ import json
 import hashlib
 import logging
 import re
+import threading
+import uuid
 from time import perf_counter
 from pathlib import Path
 from fastapi import FastAPI, APIRouter, Request, WebSocket
@@ -779,21 +781,25 @@ def load_current_stage():
     return {"stage": stage}
 
 
+_STAGE_SAVE_LOCK = threading.Lock()
+
+
 @api_router.put("/stage", tags=["Stage"])
 @api_router.post("/stage", tags=["Stage"])
 def save_current_stage(payload: StageSaveRequest):
-    """Atomically replace the sole auto-saved editor stage."""
+    """Atomically replace the sole auto-saved editor stage (serialized & race-safe)."""
     SAVES_DIR.mkdir(exist_ok=True)
-    temporary_path = STAGE_SAVE_PATH.with_suffix(".tmp")
-    try:
-        with temporary_path.open("w", encoding="utf-8") as handle:
-            json.dump(payload.stage, handle, ensure_ascii=False, separators=(",", ":"))
-        os.replace(temporary_path, STAGE_SAVE_PATH)
-    except (OSError, TypeError) as exc:
-        logger.exception("Could not save the current editor stage")
-        temporary_path.unlink(missing_ok=True)
-        from fastapi import HTTPException
-        raise HTTPException(status_code=500, detail="The current stage could not be saved") from exc
+    temporary_path = STAGE_SAVE_PATH.with_name(f".{STAGE_SAVE_PATH.name}.{uuid.uuid4().hex}.tmp")
+    with _STAGE_SAVE_LOCK:
+        try:
+            with temporary_path.open("w", encoding="utf-8") as handle:
+                json.dump(payload.stage, handle, ensure_ascii=False, separators=(",", ":"))
+            os.replace(temporary_path, STAGE_SAVE_PATH)
+        except (OSError, TypeError) as exc:
+            logger.exception("Could not save the current editor stage")
+            temporary_path.unlink(missing_ok=True)
+            from fastapi import HTTPException
+            raise HTTPException(status_code=500, detail="The current stage could not be saved") from exc
     return {"status": "saved"}
 
 
@@ -1417,6 +1423,22 @@ def get_library(vault_id: Optional[int] = None):
 
     raw_items = []
 
+    def _read_project_snapshot_count(abs_path: str | None) -> int:
+        if not abs_path:
+            return 0
+        manifest_path = os.path.join(abs_path, "project.json")
+        if not os.path.isfile(manifest_path):
+            return 0
+        try:
+            with open(manifest_path, "r", encoding="utf-8") as mf:
+                doc = json.load(mf)
+            snaps = doc.get("snapshots")
+            if not isinstance(snaps, list):
+                snaps = ((doc.get("editor_session") or {}).get("data") or {}).get("snapshots")
+            return len(snaps) if isinstance(snaps, list) else 0
+        except Exception:
+            return 0
+
     def prepare_and_filter_library(items_list: list[dict]) -> list[dict]:
         folder_types = {"collection", "sample_pack", "multitrack", "project", "folder"}
         organizer_types = {"collection", "sample_pack", "project", "folder"}
@@ -1467,6 +1489,8 @@ def get_library(vault_id: Optional[int] = None):
                         continue
                     if content.get("type") == "video":
                         continue
+                    if content.get("type") == "project" and content.get("project_kind") == "video":
+                        continue
                     relative_path = content.get("relative_path") or ""
                     content_abs = content.get("absolute_path")
                     if content_abs and (os.path.isabs(content_abs) or content.get("is_external") or os.path.exists(content_abs)):
@@ -1496,7 +1520,7 @@ def get_library(vault_id: Optional[int] = None):
                         if "/" in norm_rel:
                             folder = os.path.dirname(norm_rel)
 
-                    prepared_contents.append({
+                    prepared_entry = {
                         "id": content_id,
                         "child_id": child_id,
                         "reference_id": content.get("reference_id"),
@@ -1517,7 +1541,18 @@ def get_library(vault_id: Optional[int] = None):
                         "versions": content.get("versions"),
                         "version_group": content.get("version_group"),
                         "stream_url": content.get("stream_url") or (f"/api/library/stream/{content_id}" if content_id is not None else None),
-                    })
+                    }
+                    if content.get("type") == "project":
+                        prepared_entry["project_kind"] = content.get("project_kind")
+                        prepared_entry["editor_engine"] = content.get("editor_engine")
+                        prepared_entry["snapshot_count"] = (
+                            int(content["snapshot_count"])
+                            if content.get("snapshot_count") is not None
+                            else _read_project_snapshot_count(candidate)
+                        )
+                        if isinstance(content.get("contents"), list):
+                            prepared_entry["contents"] = content["contents"]
+                    prepared_contents.append(prepared_entry)
                 item["contents"] = prepared_contents
 
             key = str(item.get("id") or item.get("absolute_path") or len(final_files))
@@ -1627,8 +1662,11 @@ def get_library(vault_id: Optional[int] = None):
                 else:
                     children_by_parent.setdefault(pid, []).append(rec)
 
-            # Fetch project tables concurrently only for projects in this scope
-            project_ids = [r["id"] for r in roots if r["type"] == "project"]
+            # Fetch project tables concurrently for ALL projects in this scope (both root and nested inside folders)
+            project_ids = [
+                rec["id"] for rec in items_by_id.values()
+                if rec["type"] == "project" and rec.get("project_kind") != "video"
+            ]
             project_tables: dict[int, list[dict]] = {}
             if project_ids:
                 with ThreadPoolExecutor(max_workers=8) as executor:
@@ -1640,6 +1678,46 @@ def get_library(vault_id: Optional[int] = None):
                         res = fut.result()
                         if isinstance(res, list):
                             project_tables[pid] = res
+
+            def _build_project_contents(proj_id: int) -> list[dict[str, Any]]:
+                table_rows = project_tables.get(proj_id, [])
+                p_contents: list[dict[str, Any]] = []
+                seen_ids: set[int] = set()
+                for row in table_rows:
+                    target_item = row.get("item") or {}
+                    ref = row.get("reference") or {}
+                    ref_attrs = ref.get("attributes") or {}
+                    target_attrs = target_item.get("attributes") or {}
+                    tid = target_item.get("id")
+                    if tid in seen_ids:
+                        continue
+                    seen_ids.add(tid)
+                    tpath = target_item.get("absolute_path") or ""
+                    p_contents.append({
+                        "id": tid,
+                        "child_id": tid,
+                        "reference_id": ref.get("id"),
+                        "collection_id": proj_id,
+                        "filename": os.path.basename(tpath),
+                        "title": target_item.get("title") or os.path.basename(tpath),
+                        "absolute_path": tpath,
+                        "relative_path": target_item.get("relative_path") or os.path.basename(tpath),
+                        "folder": ref_attrs.get("folder") or target_attrs.get("folder") or None,
+                        "type": target_item.get("type", "sample"),
+                        "tags": ref.get("tags") or target_item.get("tags") or [],
+                        "key": target_item.get("key"),
+                        "bpm": target_item.get("bpm"),
+                        "duration_seconds": target_item.get("duration_seconds"),
+                        "favourite": bool(target_item.get("favourite") or target_attrs.get("favourite", False)),
+                        "is_external": bool(row.get("is_external", False)),
+                        "versions": row.get("versions"),
+                        "version_group": row.get("version_group"),
+                        "stream_url": f"/api/library/stream/{tid}" if tid is not None else None,
+                    })
+                for ch in _gather_descendants(proj_id):
+                    if ch["id"] not in seen_ids:
+                        p_contents.append(ch)
+                return p_contents
 
             def _gather_descendants(cid: int, prefix: str = "", visited: set[int] | None = None) -> list[dict[str, Any]]:
                 if visited is None:
@@ -1653,6 +1731,18 @@ def get_library(vault_id: Optional[int] = None):
                         ch_title = ch["title"] or ch["filename"] or ""
                         next_prefix = f"{prefix}/{ch_title}".strip("/") if prefix else ch_title
                         out.extend(_gather_descendants(ch_id, next_prefix, visited))
+                    elif ch_type == "project" and ch_id not in visited:
+                        visited.add(ch_id)
+                        if ch.get("project_kind") == "video":
+                            continue
+                        ch_copy = dict(ch)
+                        ch_copy["collection_id"] = cid
+                        ch_copy["snapshot_count"] = _read_project_snapshot_count(ch.get("absolute_path"))
+                        ch_copy["contents"] = _build_project_contents(ch_id)
+                        cur_folder = ch_copy.get("folder") or ""
+                        if prefix:
+                            ch_copy["folder"] = f"{prefix}/{cur_folder}".strip("/") if cur_folder else prefix
+                        out.append(ch_copy)
                     else:
                         ch_copy = dict(ch)
                         ch_copy["collection_id"] = cid
@@ -1666,47 +1756,14 @@ def get_library(vault_id: Optional[int] = None):
                 rid = root["id"]
                 rtype = root["type"]
                 contents: list[dict[str, Any]] = []
+                extra_fields: dict[str, Any] = {}
                 if rtype == "project":
-                    table_rows = project_tables.get(rid, [])
-                    seen_ids: set[int] = set()
-                    for row in table_rows:
-                        target_item = row.get("item") or {}
-                        ref = row.get("reference") or {}
-                        ref_attrs = ref.get("attributes") or {}
-                        target_attrs = target_item.get("attributes") or {}
-                        tid = target_item.get("id")
-                        if tid in seen_ids:
-                            continue
-                        seen_ids.add(tid)
-                        tpath = target_item.get("absolute_path") or ""
-                        contents.append({
-                            "id": tid,
-                            "child_id": tid,
-                            "reference_id": ref.get("id"),
-                            "collection_id": rid,
-                            "filename": os.path.basename(tpath),
-                            "title": target_item.get("title") or os.path.basename(tpath),
-                            "absolute_path": tpath,
-                            "relative_path": target_item.get("relative_path") or os.path.basename(tpath),
-                            "folder": ref_attrs.get("folder") or target_attrs.get("folder") or None,
-                            "type": target_item.get("type", "sample"),
-                            "tags": ref.get("tags") or target_item.get("tags") or [],
-                            "key": target_item.get("key"),
-                            "bpm": target_item.get("bpm"),
-                            "duration_seconds": target_item.get("duration_seconds"),
-                            "favourite": bool(target_item.get("favourite") or target_attrs.get("favourite", False)),
-                            "is_external": bool(row.get("is_external", False)),
-                            "versions": row.get("versions"),
-                            "version_group": row.get("version_group"),
-                            "stream_url": f"/api/library/stream/{tid}" if tid is not None else None,
-                        })
-                    for ch in _gather_descendants(rid):
-                        if ch["id"] not in seen_ids:
-                            contents.append(ch)
+                    contents = _build_project_contents(rid)
+                    extra_fields["snapshot_count"] = _read_project_snapshot_count(root.get("absolute_path"))
                 elif rtype in {"collection", "folder"}:
                     contents = _gather_descendants(rid)
 
-                raw_items.append({**root, "contents": contents})
+                raw_items.append({**root, **extra_fields, "contents": contents})
 
             files = prepare_and_filter_library(raw_items)
             logger.debug(f"[API /library] Fast catalog snapshot loaded {len(files)} root records.")
@@ -1855,19 +1912,24 @@ def get_library(vault_id: Optional[int] = None):
 
             # For collection items, query child items from items table if manifest_json is empty
             collection_ids = [row["id"] for row in rows if row["type"] in {"collection", "folder", "sample_pack"}]
+            collection_id_set = set(collection_ids)
             children_by_parent: dict[int, list[dict[str, Any]]] = {}
             if collection_ids:
                 placeholders = ",".join("?" for _ in collection_ids)
+                proj_cols = ", pi.project_kind, pi.editor_engine" if has_proj_engine else ""
+                proj_join = "LEFT JOIN project_items pi ON i.id = pi.id" if has_proj_engine else ""
                 child_rows = cursor.execute(f"""
                     SELECT i.id, i.parent_id, i.absolute_path, i.type, i.metadata_json,
                            ci.title as collection_title,
                            COALESCE(s.key, m.key, mt.key) as key,
                            COALESCE(s.bpm, m.bpm, mt.bpm) as bpm
+                           {proj_cols}
                     FROM items i
                     LEFT JOIN sample_items s ON i.id = s.id
                     LEFT JOIN midi_items m ON i.id = m.id
                     LEFT JOIN multitrack_items mt ON i.id = mt.id
                     LEFT JOIN collection_items ci ON i.id = ci.id
+                    {proj_join}
                     WHERE i.parent_id IN ({placeholders})
                 """, collection_ids).fetchall()
                 for cr in child_rows:
@@ -1877,7 +1939,8 @@ def get_library(vault_id: Optional[int] = None):
                     except Exception:
                         c_attrs = {}
                     cpath = cr["absolute_path"] or ""
-                    children_by_parent.setdefault(cid, []).append({
+                    c_type = cr["type"] or "sample"
+                    child_entry: dict[str, Any] = {
                         "id": cr["id"],
                         "child_id": cr["id"],
                         "collection_id": cid,
@@ -1886,13 +1949,19 @@ def get_library(vault_id: Optional[int] = None):
                         "absolute_path": cpath,
                         "relative_path": os.path.basename(cpath),
                         "folder": c_attrs.get("folder") or None,
-                        "type": cr["type"] or "sample",
+                        "type": c_type,
                         "tags": [t["name"] for t in tags_by_item.get(cr["id"], [])],
                         "key": cr["key"],
                         "bpm": cr["bpm"],
                         "favourite": bool(c_attrs.get("favourite", False)),
                         "stream_url": f"/api/library/stream/{cr['id']}",
-                    })
+                    }
+                    if c_type == "project":
+                        child_entry["project_kind"] = cr["project_kind"] if has_proj_engine else None
+                        child_entry["editor_engine"] = cr["editor_engine"] if has_proj_engine else None
+                        child_entry["snapshot_count"] = _read_project_snapshot_count(cpath)
+                        child_entry["contents"] = refs_by_project.get(cr["id"], [])
+                    children_by_parent.setdefault(cid, []).append(child_entry)
 
             def _gather_sql_descendants(cid: int, prefix: str = "", visited: set[int] | None = None) -> list[dict[str, Any]]:
                 if visited is None:
@@ -1921,6 +1990,8 @@ def get_library(vault_id: Optional[int] = None):
 
             for row in rows:
                 item_id = row["id"]
+                if row["parent_id"] is not None and (row["parent_id"] in collection_id_set or row["type"] in {"project", "multitrack"}):
+                    continue
                 tags = tags_by_item.get(item_id, [])
 
                 abs_path = row["absolute_path"] or ""
@@ -1974,6 +2045,7 @@ def get_library(vault_id: Optional[int] = None):
                     "favourite": favourite,
                     "project_kind": row["project_kind"] if has_proj_engine else None,
                     "editor_engine": row["editor_engine"] if has_proj_engine else None,
+                    "snapshot_count": _read_project_snapshot_count(abs_path) if row["type"] == "project" else None,
                     "attributes": attributes,
                 })
             conn.close()

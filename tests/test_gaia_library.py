@@ -107,6 +107,62 @@ class TestGaiaLibrary(GaiaTestCase):
         with self.assertRaisesRegex(HTTPException, "does not exist"):
             items_router.browse_import_source(str(source / "missing"))
 
+    def test_macos_volume_locations_lists_only_mounted_non_hidden_directories(self):
+        volumes = self.temp_path / "Volumes"
+        volumes.mkdir()
+        try:
+            (volumes / "Macintosh HD").symlink_to(self.temp_path)
+        except (OSError, NotImplementedError):
+            pass
+        (volumes / ".timemachine").mkdir()
+        (volumes / "UnmountedDir").mkdir()
+        ssd = volumes / "ThunderboltSSD"
+        audio = volumes / "AudioDrive"
+        ssd.mkdir()
+        audio.mkdir()
+        (volumes / "SomeFile").write_bytes(b"x")
+
+        mounted = {str(ssd), str(audio)}
+        with patch.object(items_router.os.path, "ismount", side_effect=lambda p: str(p) in mounted):
+            result = items_router._macos_volume_locations(volumes)
+        self.assertEqual(
+            result,
+            [("AudioDrive", audio, "drive"), ("ThunderboltSSD", ssd, "drive")],
+        )
+
+        with patch.object(items_router.os.path, "ismount", return_value=False):
+            self.assertEqual(items_router._macos_volume_locations(volumes), [])
+
+    @unittest.skipIf(items_router.os.name == "nt", "POSIX-only source browser branch")
+    def test_source_browser_locations_adds_macos_volumes_when_mounted(self):
+        ssd = self.temp_path / "ThunderboltSSD"
+        ssd.mkdir()
+
+        with (
+            patch.object(items_router, "_SOURCE_LOCATIONS_CACHE", None),
+            patch.object(items_router.sys, "platform", "darwin"),
+            patch.object(items_router, "_macos_volume_locations", return_value=[("ThunderboltSSD", ssd, "drive")]) as mock_vols,
+        ):
+            locations = items_router._source_browser_locations()
+        mock_vols.assert_called_once()
+        self.assertIn({"label": "ThunderboltSSD", "path": str(ssd.resolve()), "kind": "drive"}, locations)
+
+        with (
+            patch.object(items_router, "_SOURCE_LOCATIONS_CACHE", None),
+            patch.object(items_router.sys, "platform", "darwin"),
+            patch.object(items_router, "_macos_volume_locations", return_value=[]),
+        ):
+            empty_locations = items_router._source_browser_locations()
+        self.assertNotIn("ThunderboltSSD", [loc["label"] for loc in empty_locations])
+
+        with (
+            patch.object(items_router, "_SOURCE_LOCATIONS_CACHE", None),
+            patch.object(items_router.sys, "platform", "linux"),
+            patch.object(items_router, "_macos_volume_locations") as mock_linux_vols,
+        ):
+            items_router._source_browser_locations()
+        mock_linux_vols.assert_not_called()
+
     def test_vault_storage_uses_unique_name_only_slug(self):
         vault = vaults.create_vault(self.db, "Field Recordings", None)
         self.assertEqual(vault.storage_key, "field-recordings")

@@ -26,6 +26,8 @@ export class PropertiesWindow {
     private disposed: boolean = false;
     private isRandomMappingMode: boolean = false;
     private startRandomMappingHandler: (event: Event) => void;
+    private snapshotStateHandler: (event: Event) => void;
+    private lastSnapshotId: string | null | undefined = undefined;
     private sectionCleanups: Array<() => void> = [];
 
     constructor(container: HTMLElement, node: LGraphNode, onClose: () => void, initialTab?: string) {
@@ -61,6 +63,13 @@ export class PropertiesWindow {
                 void this.render();
             }
         };
+        this.snapshotStateHandler = (event: Event) => {
+            const nextSnapId = (event as CustomEvent).detail?.activeSnapshotId ?? null;
+            if (this.lastSnapshotId !== undefined && this.lastSnapshotId !== nextSnapId) {
+                void this.renderTabContent();
+            }
+            this.lastSnapshotId = nextSnapId;
+        };
         window.addEventListener('modifier-assignment-changed', this.modifierAssignmentHandler);
         window.addEventListener('node-properties-refreshed', this.nodePropertiesRefreshHandler);
         window.addEventListener('select-properties-tab', this.selectPropertiesTabHandler);
@@ -68,6 +77,7 @@ export class PropertiesWindow {
         window.addEventListener('arrangement-length-changed', this.arrangementGraphHandler);
         window.addEventListener('arrangement-source-changed', this.arrangementGraphHandler);
         window.addEventListener('start-random-mapping', this.startRandomMappingHandler);
+        window.addEventListener('snapshot-state-changed', this.snapshotStateHandler);
         this.onClose = () => {
             this.dispose();
             onClose();
@@ -169,6 +179,7 @@ export class PropertiesWindow {
         window.removeEventListener('arrangement-length-changed', this.arrangementGraphHandler);
         window.removeEventListener('arrangement-source-changed', this.arrangementGraphHandler);
         window.removeEventListener('start-random-mapping', this.startRandomMappingHandler);
+        window.removeEventListener('snapshot-state-changed', this.snapshotStateHandler);
         this.cleanupIfUnedited();
     }
 

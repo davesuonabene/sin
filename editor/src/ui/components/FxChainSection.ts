@@ -15,6 +15,7 @@ import {
 } from '../../dsp/processorRegistry.ts';
 import { getParameterWheelStep, registerParameterWheelControl, roundStepValue } from '../ParameterWheelMenu.ts';
 import { WidgetFactory } from '../WidgetFactory.ts';
+import { attachSnapshotDeltaIndicator } from '../snapshotDeltaUi.ts';
 import { createFxVisualWidget, type FxVisualHandle } from './fx/FxVisualWidgets.ts';
 import { renderIcon } from '../../../../packages/ui/src/icons.js';
 
@@ -90,9 +91,24 @@ function makeGainTrimBar(
             'chain',
             chain.map((m: any) => (m && typeof m === 'object' ? { ...m, params: { ...(m.params || {}) } } : m))
         );
+        syncTrimDelta?.();
         onTrimChanged?.();
     };
     renderValue();
+
+    let syncTrimDelta: (() => void) | null = null;
+    const attachTrimDelta = () => {
+        const trimLabelEl = box.querySelector('.float-label') as HTMLElement | null;
+        syncTrimDelta = trimLabelEl && module?.id
+            ? attachSnapshotDeltaIndicator({
+                containerEl: trimLabelEl,
+                highlightEl: box,
+                node,
+                fieldKey: `chain.${module.id}.gain_db`,
+            })
+            : null;
+    };
+    attachTrimDelta();
 
     let dragging = false;
     let startX = 0;
@@ -163,12 +179,14 @@ function makeGainTrimBar(
             const next = Number.isFinite(parsed) ? parsed : currentVal;
             if (next === currentVal) renderValue();
             else commit(next);
+            attachTrimDelta();
         };
         input.addEventListener('keydown', evt => {
             if (evt.key === 'Enter') finish();
             if (evt.key === 'Escape') {
                 box.innerHTML = `<span class="td-float-fill" aria-hidden="true"></span><span class="float-label">${label}</span><span class="float-val-text"></span>`;
                 renderValue();
+                attachTrimDelta();
             }
         });
         input.addEventListener('blur', finish, { once: true });
@@ -365,6 +383,26 @@ export class FxChainSection {
                 const nameEl = document.createElement('span');
                 nameEl.className = 'fx-module-name';
                 nameEl.textContent = mod.name || def.label;
+
+                if (mod?.id) {
+                    attachSnapshotDeltaIndicator({
+                        containerEl: nameEl,
+                        highlightEl: row,
+                        highlightClass: 'is-snap-bypass-overridden',
+                        node,
+                        moduleBypassId: String(mod.id),
+                    });
+                }
+
+                if (mod.id) {
+                    attachSnapshotDeltaIndicator({
+                        containerEl: nameEl,
+                        highlightEl: row,
+                        highlightClass: 'is-snap-bypass-overridden',
+                        node,
+                        moduleBypassId: String(mod.id),
+                    });
+                }
 
                 const actions = document.createElement('div');
                 actions.className = 'fx-module-actions';

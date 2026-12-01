@@ -80,6 +80,9 @@ import {
 import { applySignalFlowColors } from './graphColorEngine';
 import { TimelineView } from './timeline/TimelineView';
 import { computeScopedAncestorPath } from './timeline/timelineModel';
+import { SnapshotController } from './state/SnapshotController';
+import { SnapshotFooterManager } from './ui/SnapshotFooterManager';
+import { promptUnsavedChanges, setActiveSnapshotController } from './ui/snapshotDeltaUi';
 import { renderIcon } from '../../packages/ui/src/icons.js';
 
 const sinRealtime = new RealtimeAudioClient('/api/realtime/ws', { ownerId: 'sin-node-editor' });
@@ -165,6 +168,7 @@ const {
     playbackFooter,
     globalFooterLeft,
     globalPathBar,
+    footerSnapshotSlot,
     timelineToggleRowsBtn,
     masterPlayer,
     masterPlayBtn,
@@ -1905,10 +1909,12 @@ function serializeWorkspaceGraph(graph: LGraph) {
 
 function createWorkspacePreset(graph: LGraph) {
     writeGlobalFreezeToGraph(graph);
+    const snapState = snapshotController.exportStandaloneSnapshotState();
     return {
         version: WORKSPACE_PRESET_VERSION,
         savedAt: new Date().toISOString(),
         frozen: Boolean(isGlobalFreezeActive),
+        ...(snapState ? { snapshots_state: snapState } : {}),
         graph: serializeWorkspaceGraph(graph)
     };
 }
@@ -1940,6 +1946,7 @@ async function saveWorkspacePreset(name: string) {
 }
 
 export function getCurrentProjectName(): string {
+    if (snapshotController.isGaiaProject()) return snapshotController.getProjectTitle();
     if (currentWorkspaceName?.trim()) return currentWorkspaceName.trim();
     const selected = workspacePresetSelect?.value?.trim();
     if (selected) return selected;
@@ -1954,6 +1961,7 @@ async function loadWorkspacePreset(name: string) {
     const graph = (window as any).editorGraph as LGraph;
     const canvas = (window as any).editorCanvas as LGraphCanvas;
     if (!graph || !name) return;
+    if (!(await guardUnsavedChanges(`open "${name}"`))) return;
     try {
         cancelScheduledStageSave();
         if (stageSaveInFlight && stageSaveCompletion) await stageSaveCompletion;
@@ -1973,6 +1981,11 @@ async function loadWorkspacePreset(name: string) {
         closeAllParamWindows();
         activeParamNodeId = null;
         clearActiveWorkspaceManifest();
+        linkedGaiaProjectId = null;
+        linkedGaiaProjectTitle = null;
+        if (window.location.search.includes('gaia_project=')) {
+            window.history.replaceState(null, '', window.location.pathname);
+        }
         graph.configure(prepareWorkspaceGraph(preset.graph));
 
         // Restore project-dependent freeze state
@@ -1987,6 +2000,7 @@ async function loadWorkspacePreset(name: string) {
         rebuildTrackNodesFromGraph(graph);
         loadGlobalParametersFromGraph(graph);
         updateGraphNodeCollapsing();
+        snapshotController.loadStandaloneStage(graph, name, preset.snapshots_state ?? null);
 
         await withGraphEvaluationWindow(async () => {
             if (isFrozen) {
@@ -2042,14 +2056,21 @@ workspacePresetSelect.addEventListener('change', async () => {
     }
 });
 
-newStageBtn.addEventListener('click', () => {
+newStageBtn.addEventListener('click', async () => {
     const graph = (window as any).editorGraph as LGraph;
     const canvas = (window as any).editorCanvas as LGraphCanvas;
     if (!graph) return;
+    fileMenu.open = false;
+    if (!(await guardUnsavedChanges('start a new graph'))) return;
 
     closeAllParamWindows();
     activeParamNodeId = null;
     clearActiveWorkspaceManifest();
+    linkedGaiaProjectId = null;
+    linkedGaiaProjectTitle = null;
+    if (window.location.search.includes('gaia_project=')) {
+        window.history.replaceState(null, '', window.location.pathname);
+    }
     graph.clear();
     trackNodes.clear();
     setGlobalParameters(DEFAULT_GLOBAL_PARAMETERS, graph);
@@ -2058,8 +2079,10 @@ newStageBtn.addEventListener('click', () => {
     setGlobalSeedLocked(graph, false);
     syncGlobalSeedControlsUI(graph);
     updateGraphNodeCollapsing();
+    snapshotController.loadStandaloneStage(graph, 'Workspace', null);
+    timelineViewInstance?.resetZoomToFit();
+    renderGlobalPathBar?.();
     canvas?.setDirty(true, true);
-    fileMenu.open = false;
     currentWorkspaceName = null;
     window.dispatchEvent(new CustomEvent('project-name-changed', {
         detail: { projectName: 'project' }
@@ -2071,6 +2094,12 @@ newStageBtn.addEventListener('click', () => {
 });
 
 async function handleSaveWorkspace() {
+    if (snapshotController.isGaiaProject()) {
+        fileMenu.open = false;
+        const ok = await snapshotController.save();
+        setWorkspaceButtonMessage(saveWorkspaceBtn, ok ? 'Saved' : 'Save failed', 'Save');
+        return;
+    }
     const targetName = currentWorkspaceName?.trim() || workspacePresetSelect?.value?.trim();
     if (targetName) {
         await saveWorkspacePreset(targetName);
@@ -5750,9 +5779,75 @@ let lastStageSaveErrorMessage: string | null = null;
 const GAIA_API_BASE = 'http://127.0.0.1:8001';
 let linkedGaiaProjectId: number | null = null;
 let linkedGaiaProjectTitle: string | null = null;
-let linkedGaiaCanonicalGraph: any = null;
-let linkedGaiaSnapshots: any[] = [];
-let linkedGaiaActiveSnapshotId: string | null = null;
+
+const snapshotController = new SnapshotController({
+    getGraph: () => (window as any).editorGraph ?? null,
+    gaiaApiBase: GAIA_API_BASE,
+    onApplyEffectiveComplete: ({ resetTimelineZoom, snapshotChanged }) => {
+        const graph = (window as any).editorGraph as LGraph | undefined;
+        const canvas = (window as any).editorCanvas as LGraphCanvas | undefined;
+        if (snapshotChanged) {
+            clearActiveWorkspaceManifest();
+        }
+        if (resetTimelineZoom) {
+            timelineViewInstance?.resetZoomToFit();
+        } else {
+            timelineViewInstance?.scheduleModelRefresh();
+        }
+        renderGlobalPathBar?.();
+        canvas?.setDirty(true, true);
+        if (graph) {
+            // Re-sync settled realtime audio plan so playback & master waveform immediately reflect the active snapshot
+            pendingGlobalParamInvalidation = true;
+            scheduleSettledParameterUpdate(80);
+        }
+    },
+    onSaveStandalone: async () => {
+        const targetName = currentWorkspaceName?.trim() || workspacePresetSelect?.value?.trim();
+        if (targetName) {
+            await saveWorkspacePreset(targetName);
+        } else {
+            await saveCurrentStage();
+        }
+    },
+    onNotifyStatus: (message, isError) => {
+        runtimeLog(message, isError ? 'error' : 'common');
+    },
+});
+setActiveSnapshotController(snapshotController);
+(window as any).snapshotController = snapshotController;
+const snapshotFooterManager = footerSnapshotSlot
+    ? new SnapshotFooterManager(footerSnapshotSlot, snapshotController)
+    : null;
+(window as any).snapshotFooterManager = snapshotFooterManager;
+
+async function guardUnsavedChanges(nextActionLabel: string): Promise<boolean> {
+    if (!snapshotController.isDirty()) return true;
+    const choice = await promptUnsavedChanges(snapshotController.getProjectTitle(), nextActionLabel);
+    if (choice === 'cancel') return false;
+    if (choice === 'save') {
+        return await snapshotController.save();
+    }
+    return true;
+}
+
+window.addEventListener('keydown', (e: KeyboardEvent) => {
+    if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        if (snapshotController.isGaiaProject() || snapshotController.getSnapshots().length > 0) {
+            void snapshotController.save();
+        } else {
+            void handleSaveWorkspace();
+        }
+    }
+});
+
+window.addEventListener('beforeunload', (e: BeforeUnloadEvent) => {
+    if (snapshotController.isDirty()) {
+        e.preventDefault();
+        e.returnValue = '';
+    }
+});
 
 function setStageSaveState(state: StageSaveState, title?: string) {
     if (!stageSaveStatus) return;
@@ -5772,12 +5867,16 @@ function setStageSaveState(state: StageSaveState, title?: string) {
 function createCurrentStage(graph: LGraph) {
     writeGlobalFreezeToGraph(graph);
     const graphData = serializeWorkspaceGraph(graph);
+    const snapState = !snapshotController.isGaiaProject()
+        ? snapshotController.exportStandaloneSnapshotState()
+        : null;
     return {
         fingerprint: JSON.stringify(graphData),
         stage: {
             version: WORKSPACE_PRESET_VERSION,
             savedAt: new Date().toISOString(),
             frozen: Boolean(isGlobalFreezeActive),
+            ...(snapState ? { snapshots_state: snapState } : {}),
             graph: graphData
         }
     };
@@ -5792,7 +5891,12 @@ function cancelScheduledStageSave() {
 }
 
 function scheduleStageSave(delay = DEFAULT_STAGE_SAVE_DELAY_MS) {
-    if (!stageReady || stageHydrating || isGraphEvaluating()) return;
+    if (!stageReady || stageHydrating || isGraphEvaluating() || snapshotController.isApplyingSnapshot()) return;
+    // Linked GAIA projects use explicit Save / Revert (footer Save button or Cmd+S) to protect project.json
+    if (snapshotController.isGaiaProject()) {
+        setStageSaveState(snapshotController.isDirty() ? 'unsaved' : 'saved', `GAIA: ${snapshotController.getProjectTitle()}`);
+        return;
+    }
     const graph = (window as any).editorGraph as LGraph;
     if (!graph) return;
 
@@ -5842,30 +5946,13 @@ async function saveCurrentStage() {
     runtimeLog('Saving current stage started', 'debug');
     let saveFailed = false;
     try {
-        if (linkedGaiaProjectId !== null) {
-            const response = await fetch(`${GAIA_API_BASE}/projects/${linkedGaiaProjectId}/editor-session`, {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    engine: 'sin',
-                    data: {
-                        ...(linkedGaiaCanonicalGraph ? { graph: linkedGaiaCanonicalGraph } : {}),
-                        workspace: current.stage,
-                        snapshots: linkedGaiaSnapshots,
-                        active_snapshot_id: linkedGaiaActiveSnapshotId,
-                    }
-                })
-            });
-            if (!response.ok) {
-                const data = await response.json().catch(() => ({}));
-                throw new Error(data.detail || `Could not save GAIA project session (${response.status})`);
-            }
+        if (snapshotController.isGaiaProject()) {
+            const ok = await snapshotController.save();
+            if (!ok) throw new Error(snapshotController.getState().lastError || 'Could not save GAIA project session');
             lastSavedStageFingerprint = current.fingerprint;
             lastStageSaveErrorAt = 0;
             lastStageSaveErrorMessage = null;
-            const latest = createCurrentStage(graph).fingerprint;
-            const savedTitle = linkedGaiaProjectTitle ? `GAIA: ${linkedGaiaProjectTitle}` : `GAIA Project #${linkedGaiaProjectId}`;
-            setStageSaveState(latest === lastSavedStageFingerprint ? 'saved' : 'unsaved', savedTitle);
+            setStageSaveState('saved', `GAIA: ${snapshotController.getProjectTitle()}`);
             runtimeLog(`Saved GAIA project #${linkedGaiaProjectId} session (${Math.round(performance.now() - saveStartedAt)} ms)`, 'debug');
         } else {
             const response = await fetch('/api/stage', {
@@ -6067,6 +6154,127 @@ function hydrateGaiaWorkspaceFromSession(rawGraph: any, gaiaSession: any): any {
     return rawGraph;
 }
 
+let openGaiaProjectRequestId = 0;
+
+async function openGaiaProject(
+    projectId: number | string,
+    opts: { targetId?: string | null; skipUnsavedCheck?: boolean; graph?: LGraph; canvas?: LGraphCanvas } = {}
+): Promise<boolean> {
+    const graph = opts.graph || ((window as any).editorGraph as LGraph | undefined);
+    const canvas = opts.canvas || ((window as any).editorCanvas as LGraphCanvas | undefined);
+    if (!graph) return false;
+
+    if (!opts.skipUnsavedCheck) {
+        if (!(await guardUnsavedChanges(`open project #${projectId}`))) {
+            return false;
+        }
+    }
+
+    const reqId = ++openGaiaProjectRequestId;
+    const prevHydrating = stageHydrating;
+    stageHydrating = true;
+    setStageSaveState('loading', `Loading GAIA project #${projectId}`);
+    try {
+        cancelScheduledStageSave();
+        // Cancel any pending DSP invalidation from a previous project/snapshot so it never races the incoming load
+        if (dspInvalidateTimer) {
+            clearTimeout(dspInvalidateTimer);
+            dspInvalidateTimer = null;
+        }
+        pendingInvalidatedNodes.clear();
+        pendingGlobalParamInvalidation = false;
+        pendingHasHeavyOfflineCook = false;
+        runtimeLog(`Loading GAIA project #${projectId} editor session`, 'common');
+        const targetQuery = opts.targetId ? `?target_id=${encodeURIComponent(opts.targetId)}` : '';
+        const gaiaRes = await fetch(`${GAIA_API_BASE}/editor/sessions/${encodeURIComponent(String(projectId))}${targetQuery}`, {
+            cache: 'no-store',
+        });
+        if (reqId !== openGaiaProjectRequestId) return false;
+        const gaiaSession = await gaiaRes.json().catch(() => ({}));
+        if (reqId !== openGaiaProjectRequestId) return false;
+        if (!gaiaRes.ok) {
+            throw new Error(gaiaSession.detail || `Could not load GAIA project #${projectId}`);
+        }
+        if (gaiaSession.persistence !== 'project' || gaiaSession.editor_engine !== 'sin') {
+            throw new Error(`GAIA item #${projectId} is not a SIN-engine project`);
+        }
+
+        // Always build LiteGraph from canonical Base `graph` when present so canonical_id & Base parity stay exact
+        let workspace: any = null;
+        if (gaiaSession.session_data?.graph) {
+            const convertRes = await fetch('/api/graph/convert', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    graph: gaiaSession.session_data.graph,
+                    project_root: gaiaSession.project_root || undefined,
+                })
+            });
+            if (reqId !== openGaiaProjectRequestId) return false;
+            if (!convertRes.ok) {
+                throw new Error('Could not convert canonical GAIA graph to SIN workspace');
+            }
+            workspace = await convertRes.json();
+            if (reqId !== openGaiaProjectRequestId) return false;
+        } else if (gaiaSession.session_data?.workspace?.graph) {
+            workspace = gaiaSession.session_data.workspace;
+        }
+        if (!workspace?.graph) {
+            throw new Error('GAIA SIN session contains no graph workspace');
+        }
+
+        linkedGaiaProjectId = Number(gaiaSession.project_id || projectId);
+        linkedGaiaProjectTitle = gaiaSession.title || `Project #${linkedGaiaProjectId}`;
+        currentWorkspaceName = null;
+
+        const hydratedGraph = hydrateGaiaWorkspaceFromSession(workspace.graph, gaiaSession);
+        const preparedGraph = hydrateGaiaWorkspaceFromSession(prepareWorkspaceGraph(hydratedGraph), gaiaSession);
+        closeAllParamWindows();
+        activeParamNodeId = null;
+        clearActiveWorkspaceManifest();
+        graph.configure(preparedGraph);
+        loadGlobalFreezeFromGraph(workspace, graph);
+        rebuildTrackNodesFromGraph(graph);
+        loadGlobalParametersFromGraph(graph);
+        updateGraphNodeCollapsing();
+
+        snapshotController.loadGaiaSession(gaiaSession, graph);
+
+        const desiredSearch = `?gaia_project=${encodeURIComponent(String(linkedGaiaProjectId))}`;
+        if (window.location.search !== desiredSearch) {
+            window.history.replaceState(null, '', `${window.location.pathname}${desiredSearch}`);
+        }
+
+        renderGlobalPathBar?.();
+        timelineViewInstance?.resetZoomToFit();
+        canvas?.setDirty(true, true);
+        void preloadSubtreeAssets(graph);
+        lastSavedStageFingerprint = createCurrentStage(graph).fingerprint;
+        setStageSaveState('saved', `GAIA: ${linkedGaiaProjectTitle}`);
+        window.dispatchEvent(new CustomEvent('project-name-changed', {
+            detail: { projectName: linkedGaiaProjectTitle }
+        }));
+        runtimeLog(`Loaded GAIA project #${linkedGaiaProjectId} (${linkedGaiaProjectTitle})`, 'common');
+        return true;
+    } catch (error) {
+        console.error('Could not open GAIA project', error);
+        setStageSaveState('error', `Could not load GAIA project #${projectId}`);
+        runtimeLog(`Open GAIA project failed: ${error instanceof Error ? error.message : String(error)}`, 'error');
+        return false;
+    } finally {
+        if (reqId === openGaiaProjectRequestId) {
+            stageHydrating = prevHydrating;
+        }
+    }
+}
+
+window.addEventListener('open-gaia-project', (evt: Event) => {
+    const detail = (evt as CustomEvent)?.detail;
+    if (detail?.projectId != null) {
+        void openGaiaProject(detail.projectId);
+    }
+});
+
 async function restoreCurrentStage(graph: LGraph, canvas: LGraphCanvas): Promise<boolean> {
     setStageSaveState('loading');
     stageHydrating = true;
@@ -6077,63 +6285,17 @@ async function restoreCurrentStage(graph: LGraph, canvas: LGraphCanvas): Promise
         const gaiaProjectId = urlParams.get('gaia_project');
         const targetId = urlParams.get('target_id');
         if (gaiaProjectId) {
-            runtimeLog(`Loading GAIA project #${gaiaProjectId} editor session`, 'common');
-            const targetQuery = targetId ? `?target_id=${encodeURIComponent(targetId)}` : '';
-            const gaiaRes = await fetch(`${GAIA_API_BASE}/editor/sessions/${encodeURIComponent(gaiaProjectId)}${targetQuery}`);
-            const gaiaSession = await gaiaRes.json().catch(() => ({}));
-            if (!gaiaRes.ok) {
-                throw new Error(gaiaSession.detail || `Could not load GAIA project #${gaiaProjectId}`);
-            }
-            if (gaiaSession.persistence !== 'project' || gaiaSession.editor_engine !== 'sin') {
-                throw new Error(`GAIA item #${gaiaProjectId} is not a SIN-engine project`);
-            }
-
-            let workspace = gaiaSession.session_data?.workspace;
-            if (!workspace?.graph && gaiaSession.session_data?.graph) {
-                const convertRes = await fetch('/api/graph/convert', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        graph: gaiaSession.session_data.graph,
-                        project_root: gaiaSession.project_root || undefined,
-                    })
-                });
-                if (!convertRes.ok) {
-                    throw new Error('Could not convert canonical GAIA graph to SIN workspace');
-                }
-                workspace = await convertRes.json();
-            }
-            if (!workspace?.graph) {
-                throw new Error('GAIA SIN session contains no graph workspace');
-            }
-
-            linkedGaiaProjectId = Number(gaiaSession.project_id || gaiaProjectId);
-            linkedGaiaProjectTitle = gaiaSession.title || `Project #${linkedGaiaProjectId}`;
-            linkedGaiaCanonicalGraph = gaiaSession.session_data?.graph || null;
-            linkedGaiaSnapshots = Array.isArray(gaiaSession.session_data?.snapshots) ? gaiaSession.session_data.snapshots : [];
-            linkedGaiaActiveSnapshotId = gaiaSession.session_data?.active_snapshot_id ?? null;
-
-            const hydratedGraph = hydrateGaiaWorkspaceFromSession(workspace.graph, gaiaSession);
-            const preparedGraph = hydrateGaiaWorkspaceFromSession(prepareWorkspaceGraph(hydratedGraph), gaiaSession);
-            closeAllParamWindows();
-            activeParamNodeId = null;
-            graph.configure(preparedGraph);
-            loadGlobalFreezeFromGraph(workspace, graph);
-            rebuildTrackNodesFromGraph(graph);
-            loadGlobalParametersFromGraph(graph);
-            updateGraphNodeCollapsing();
-            renderGlobalPathBar?.();
-            timelineViewInstance?.scheduleModelRefresh();
-            canvas.setDirty(true, true);
-            void preloadSubtreeAssets(graph);
-            lastSavedStageFingerprint = createCurrentStage(graph).fingerprint;
-            setStageSaveState('saved', `GAIA: ${linkedGaiaProjectTitle}`);
-            runtimeLog(`Loaded GAIA project #${linkedGaiaProjectId} (${linkedGaiaProjectTitle})`, 'common');
-            return true;
+            return await openGaiaProject(gaiaProjectId, {
+                targetId,
+                skipUnsavedCheck: true,
+                graph,
+                canvas,
+            });
         }
 
         const response = await fetch('/api/stage');
         if (response.status === 404) {
+            snapshotController.loadStandaloneStage(graph, 'Workspace', null);
             lastSavedStageFingerprint = createCurrentStage(graph).fingerprint;
             setStageSaveState('saved', 'No saved work yet');
             runtimeLog(`No saved stage found (${Math.round(performance.now() - restoreStartedAt)} ms)`, 'common');
@@ -6155,6 +6317,7 @@ async function restoreCurrentStage(graph: LGraph, canvas: LGraphCanvas): Promise
         rebuildTrackNodesFromGraph(graph);
         loadGlobalParametersFromGraph(graph);
         updateGraphNodeCollapsing();
+        snapshotController.loadStandaloneStage(graph, 'Workspace', stage.snapshots_state ?? null);
         await withGraphEvaluationWindow(async () => {
             const libraryFiles = await syncGraphSampleMetadataFromLibrary(graph, true);
             await resolveAssignedAssetFilters(graph, undefined as any, {
@@ -6194,12 +6357,18 @@ function installStageAutosave(graph: LGraph, canvas: HTMLCanvasElement) {
     const previousNodeAdded = graphWithCallbacks.onNodeAdded;
     graphWithCallbacks.onNodeAdded = (node: any) => {
         previousNodeAdded?.call(graph, node);
+        if (stageReady && !stageHydrating && !snapshotController.isApplyingSnapshot()) {
+            snapshotController.syncTopologyFromLiteGraph(graph);
+        }
         scheduleStageSave();
     };
 
     const previousNodeRemoved = graphWithCallbacks.onNodeRemoved;
     graphWithCallbacks.onNodeRemoved = (node: any) => {
         previousNodeRemoved?.call(graph, node);
+        if (stageReady && !stageHydrating && !snapshotController.isApplyingSnapshot()) {
+            snapshotController.syncTopologyFromLiteGraph(graph);
+        }
         scheduleStageSave();
     };
 
@@ -6209,14 +6378,25 @@ function installStageAutosave(graph: LGraph, canvas: HTMLCanvasElement) {
 }
 
 window.addEventListener('node-property-changed', (evt: Event) => {
-    scheduleStageSave();
     const detail = (evt as CustomEvent)?.detail;
+    if (stageReady && !stageHydrating && !snapshotController.isApplyingSnapshot() && detail?.nodeId != null && detail?.key) {
+        const graph = (window as any).editorGraph as LGraph | undefined;
+        const node = graph?.getNodeById?.(detail.nodeId);
+        if (node) {
+            snapshotController.onLiteGraphNodePropertyChanged(node, String(detail.key));
+        }
+    }
+    scheduleStageSave();
     timelineViewInstance?.onNodePropertyUpdated(detail?.nodeId, detail?.key);
     if (detail?.key === 'node_name' || detail?.key === 'name' || detail?.key === 'color') {
         renderGlobalPathBar?.();
     }
 });
 window.addEventListener('graph-connections-changed', () => {
+    if (stageReady && !stageHydrating && !snapshotController.isApplyingSnapshot()) {
+        const graph = (window as any).editorGraph as LGraph | undefined;
+        if (graph) snapshotController.syncTopologyFromLiteGraph(graph);
+    }
     scheduleStageSave();
     timelineViewInstance?.scheduleModelRefresh();
     renderGlobalPathBar?.();
@@ -6238,28 +6418,12 @@ window.addEventListener('modifier-assignment-changed', () => {
 });
 window.addEventListener('pagehide', () => {
     if (!stageReady || stageHydrating) return;
+    // Linked GAIA projects use explicit Save / Revert (protected by beforeunload when dirty)
+    if (snapshotController.isGaiaProject()) return;
     const graph = (window as any).editorGraph as LGraph;
     if (!graph) return;
     const current = createCurrentStage(graph);
     if (current.fingerprint === lastSavedStageFingerprint) return;
-    if (linkedGaiaProjectId !== null) {
-        const gaiaBody = JSON.stringify({
-            engine: 'sin',
-            data: {
-                ...(linkedGaiaCanonicalGraph ? { graph: linkedGaiaCanonicalGraph } : {}),
-                workspace: current.stage,
-                snapshots: linkedGaiaSnapshots,
-                active_snapshot_id: linkedGaiaActiveSnapshotId,
-            }
-        });
-        void fetch(`${GAIA_API_BASE}/projects/${linkedGaiaProjectId}/editor-session`, {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: gaiaBody,
-            keepalive: true
-        });
-        return;
-    }
     const payload = JSON.stringify({ stage: current.stage });
     // Browsers impose a 64KB limit on sendBeacon. Only attempt beacon when within quota.
     if (payload.length <= 65536) {
@@ -8229,7 +8393,7 @@ window.addEventListener('sin-sample-scrub', (e: Event) => {
 });
 
 window.addEventListener('node-property-changed', (e: any) => {
-    if (isGraphEvaluating()) return;
+    if (isGraphEvaluating() || snapshotController.isApplyingSnapshot()) return;
     const changedNodeId = e.detail?.nodeId;
     const propertyKey = e.detail?.key;
     if (changedNodeId == null) return;

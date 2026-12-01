@@ -308,6 +308,7 @@ def _extract_processor_params(ntype: str, props: Dict[str, Any]) -> Dict[str, An
 # Properties the compiler reads that are not AudioNodeModel fields themselves.
 COMPILER_CONSUMED_PROPERTIES = frozenset({
     "node_name",
+    "canonical_id",
     "key_match_transpose",
     "gain",
     "seed_refresh",
@@ -721,6 +722,7 @@ def graph_to_workspace(doc: Dict[str, Any], project_root: Optional[Any] = None) 
         ) else []
 
         props = copy.deepcopy(node.get("properties", {}))
+        props["canonical_id"] = nid
         props.setdefault("node_name", node.get("name", DEFAULT_NODE_NAMES.get(ntype, "AudioNode")))
         props.setdefault("node_type", ntype)
         if node.get("role") and "role" not in props:

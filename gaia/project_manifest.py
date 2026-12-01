@@ -8,15 +8,46 @@ each linked asset.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
 from datetime import datetime, timezone
 from pathlib import Path
+import threading
 from typing import Any
 import uuid
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows fallback
+    fcntl = None  # type: ignore[assignment]
 
 from sqlalchemy.orm import Session
 
 from . import models, reference_service
+
+_MANIFEST_THREAD_LOCKS_GUARD = threading.Lock()
+_MANIFEST_THREAD_LOCKS: dict[str, threading.Lock] = {}
+
+
+@contextmanager
+def _project_manifest_lock(project_root: Path):
+    """Serialize read-modify-write operations on a project's `project.json` across threads & processes."""
+    key = str(project_root.resolve())
+    with _MANIFEST_THREAD_LOCKS_GUARD:
+        tlock = _MANIFEST_THREAD_LOCKS.setdefault(key, threading.Lock())
+    with tlock:
+        if fcntl is None:
+            yield
+            return
+        lock_dir = project_root / ".gaia"
+        lock_dir.mkdir(parents=True, exist_ok=True)
+        lock_path = lock_dir / ".manifest.lock"
+        with lock_path.open("a+b") as lock_file:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
 
 MANIFEST_SCHEMA = "gaia-project-state"
@@ -177,10 +208,11 @@ def read_project_manifest(project: models.ProjectItem) -> dict[str, Any]:
 
 
 def write_project_manifest(project: models.ProjectItem, document: dict[str, Any]) -> None:
-    """Atomically write the project document to project.json."""
+    """Atomically write the project document to project.json under a per-project lock."""
     project_root = Path(project.absolute_path).resolve()
     canonical_path = project_root / PROJECT_DOCUMENT_FILENAME
-    _atomic_write(canonical_path, document)
+    with _project_manifest_lock(project_root):
+        _atomic_write(canonical_path, document)
 
 
 def editor_state_document(project: models.ProjectItem, target_id: str | None = None) -> dict[str, Any] | None:
@@ -432,6 +464,32 @@ def sync_project_manifest(
     canonical_path = project_root / PROJECT_DOCUMENT_FILENAME
     legacy_path = project_root / "files" / MANIFEST_STAGE / MANIFEST_FILENAME
 
+    with _project_manifest_lock(project_root):
+        return _sync_project_manifest_locked(
+            db,
+            project,
+            project_root=project_root,
+            canonical_path=canonical_path,
+            legacy_path=legacy_path,
+            editor_state=editor_state,
+            editor_session=editor_session,
+            checkpoints=checkpoints,
+            commit=commit,
+        )
+
+
+def _sync_project_manifest_locked(
+    db: Session,
+    project: models.ProjectItem,
+    *,
+    project_root: Path,
+    canonical_path: Path,
+    legacy_path: Path,
+    editor_state: Any = _KEEP_EDITOR_STATE,
+    editor_session: Any = _KEEP_SESSION,
+    checkpoints: Any = _KEEP_CHECKPOINTS,
+    commit: bool = True,
+) -> dict[str, Any]:
     existing_doc = _read_document(manifest_path(project)) or {}
     existing_edits: dict[str, Any] = {}
     if existing_doc and isinstance(existing_doc.get("edits"), dict):

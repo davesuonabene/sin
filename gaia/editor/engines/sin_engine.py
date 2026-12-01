@@ -151,20 +151,47 @@ def _extract_layers_and_assets(
 
         pre_gain_db = 0.0
         volume = 1.0
-        muted = False
+        muted = bool((ch_node or {}).get("properties", {}).get("muted", False) or props.get("muted", False))
+        # Read Sample node input staging gain (pre_gain_src_* / post_gain_src_*)
+        for mod in list(props.get("chain") or []):
+            if not isinstance(mod, dict) or not mod.get("enabled", True):
+                continue
+            if str(mod.get("type") or "").lower() != "gain":
+                continue
+            params = mod.get("params") or {}
+            if params.get("gain_db") is not None:
+                pre_gain_db += float(params["gain_db"])
+            elif params.get("gain") is not None:
+                g = float(params["gain"])
+                pre_gain_db += (-60.0 if g <= 1e-4 else 20.0 * math.log10(g))
+
         chain = list((ch_node or {}).get("properties", {}).get("chain") or [])
         for mod in chain:
             if not isinstance(mod, dict):
                 continue
-            mid = mod.get("id")
+            mid = str(mod.get("id") or "").lower()
+            mtype = str(mod.get("type") or "").lower()
             params = mod.get("params") or {}
-            if mid == "pre":
-                g = float(params.get("gain", 1.0) or 1.0)
-                pre_gain_db = -60.0 if g <= 1e-4 else round(20.0 * math.log10(g), 2)
-            elif mid == "fader":
-                volume = max(0.0, min(1.0, float(params.get("gain", 1.0) if params.get("gain") is not None else 1.0)))
-            elif mid == "mute":
-                muted = bool(mod.get("enabled", False))
+            if mid == "mute":
+                if bool(mod.get("enabled", False)):
+                    muted = True
+                continue
+            if not mod.get("enabled", True) or mtype != "gain":
+                continue
+            if mid == "pre" or mid.startswith("pre_gain"):
+                if params.get("gain_db") is not None:
+                    pre_gain_db += float(params["gain_db"])
+                else:
+                    g = float(params.get("gain", 1.0) or 1.0)
+                    pre_gain_db += (-60.0 if g <= 1e-4 else 20.0 * math.log10(g))
+            elif mid == "fader" or mid == "post" or mid.startswith("post_gain"):
+                if params.get("gain") is not None:
+                    volume *= max(0.0, float(params["gain"]))
+                elif params.get("gain_db") is not None:
+                    db_v = float(params["gain_db"])
+                    volume *= (0.0 if db_v <= -35.9 else 10.0 ** (db_v / 20.0))
+        pre_gain_db = round(pre_gain_db, 2)
+        volume = round(max(0.0, min(4.0, volume)), 6)
 
         item_id = item.id if item else (int(asset_ref) if asset_ref is not None else None)
         if item_id is not None:

@@ -857,6 +857,27 @@ _SOURCE_LOCATIONS_CACHE: tuple[float, list[dict]] | None = None
 _SOURCE_LOCATIONS_TTL_SEC = 15.0
 
 
+def _macos_volume_locations(volumes_dir: Path = Path("/Volumes")) -> list[tuple[str, Path, str]]:
+    """Return mounted secondary volumes under /Volumes on macOS."""
+    entries: list[tuple[str, Path, str]] = []
+    try:
+        with os.scandir(volumes_dir) as it:
+            for entry in it:
+                name = entry.name
+                if name.startswith("."):
+                    continue
+                try:
+                    if not entry.is_dir(follow_symlinks=False) or not os.path.ismount(entry.path):
+                        continue
+                except OSError:
+                    continue
+                entries.append((name, Path(entry.path), "drive"))
+    except OSError:
+        return []
+    entries.sort(key=lambda item: item[0].casefold())
+    return entries
+
+
 def _source_browser_locations() -> list[dict]:
     """Return useful local shortcuts without invoking an operating-system picker."""
     global _SOURCE_LOCATIONS_CACHE
@@ -885,6 +906,8 @@ def _source_browser_locations() -> list[dict]:
             candidates.append((f"{home.drive} drive", Path(home.anchor), "drive"))
     else:
         candidates.append(("Computer", Path("/"), "drive"))
+        if sys.platform == "darwin":
+            candidates.extend(_macos_volume_locations())
 
     locations = []
     seen = set()

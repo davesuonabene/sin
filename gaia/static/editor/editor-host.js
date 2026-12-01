@@ -294,7 +294,7 @@ export function createEditorHost({ exportModal, transport }) {
         sessionLoadController = new AbortController();
         try {
             setStatus('Loading…');
-            const res = await fetch(url, { signal: sessionLoadController.signal });
+            const res = await fetch(url, { signal: sessionLoadController.signal, cache: 'no-store' });
             const session = await res.json().catch(() => ({}));
             if (gen !== sessionLoadGen) return;
             if (!res.ok) {
@@ -449,9 +449,17 @@ export function createEditorHost({ exportModal, transport }) {
     });
 
     checkpointSelect?.addEventListener('change', () => {
-        const hasVal = Boolean(checkpointSelect.value);
+        const cid = checkpointSelect.value;
+        const hasVal = Boolean(cid);
         if (checkpointRestoreBtn) checkpointRestoreBtn.disabled = !hasVal;
         if (checkpointDeleteBtn) checkpointDeleteBtn.disabled = !hasVal;
+        if (hasVal) {
+            const cp = (currentSession?.checkpoints || []).find(c => c.id === cid);
+            const label = cp?.label || cid;
+            setStatus(`Backup "${label}" selected — click Restore to replace the active project.`);
+        } else {
+            setStatus('');
+        }
     });
 
     checkpointSaveBtn?.addEventListener('click', async () => {
@@ -473,12 +481,9 @@ export function createEditorHost({ exportModal, transport }) {
             const data = await res.json().catch(() => ({}));
             if (!res.ok) throw new Error(data.detail || 'Could not save checkpoint');
             currentSession.checkpoints = [...(currentSession.checkpoints || []), data.checkpoint];
+            if (checkpointSelect) checkpointSelect.value = '';
             renderCheckpoints(currentSession.checkpoints);
-            if (checkpointSelect && data.checkpoint?.id) {
-                checkpointSelect.value = data.checkpoint.id;
-                checkpointSelect.dispatchEvent(new Event('change'));
-            }
-            setStatus(`Saved checkpoint "${data.checkpoint?.label || 'Checkpoint'}".`);
+            setStatus(`Saved backup checkpoint "${data.checkpoint?.label || 'Checkpoint'}".`);
         } catch (err) {
             setStatus(err.message || 'Checkpoint failed', true);
         }
@@ -488,7 +493,9 @@ export function createEditorHost({ exportModal, transport }) {
         const pid = currentSession?.project_id;
         const cid = checkpointSelect?.value;
         if (!pid || !cid) return;
-        if (!window.confirm('Restore project session to this checkpoint? Current unsaved changes will be replaced.')) return;
+        const cp = (currentSession?.checkpoints || []).find(c => c.id === cid);
+        const label = cp?.label || cid;
+        if (!window.confirm(`Replace the active project graph with backup "${label}"? Unsaved changes will be lost, while the backup itself remains saved.`)) return;
         try {
             setStatus('Restoring checkpoint…');
             const res = await fetch(`/projects/${pid}/checkpoints/${encodeURIComponent(cid)}/restore`, {
@@ -497,8 +504,9 @@ export function createEditorHost({ exportModal, transport }) {
             const data = await res.json().catch(() => ({}));
             if (!res.ok) throw new Error(data.detail || 'Could not restore checkpoint');
             dirty = false;
+            if (checkpointSelect) checkpointSelect.value = '';
             await reloadCurrentSession();
-            setStatus('Restored checkpoint.');
+            setStatus(`Restored "${label}" as the active project.`);
         } catch (err) {
             setStatus(err.message || 'Restore failed', true);
         }

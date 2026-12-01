@@ -457,6 +457,65 @@ class TestGaiaEditorArchitecture(GaiaTestCase):
         editor_router.delete_project_checkpoint(proj_id, cp["id"], self.db)
         self.assertFalse(cp_file.exists())
 
+    def test_sin_checkpoint_restore_replaces_active_project_graph_and_keeps_backup(self):
+        _, audio_item = self._register_external_audio("sin_ckpt_src.wav", seconds=0.5)
+        created = projects_router.create_projects_from_items(
+            schemas.ProjectFromItemsRequest(
+                item_ids=[audio_item.id],
+                mode="single",
+                name="SIN Checkpoint Proj",
+                project_kind="audio",
+                editor_engine="sin",
+                vault_id=self.vault.id,
+            ),
+            self.db,
+        )
+        proj_id = created[0].id
+        initial = editor_router.open_editor_session(proj_id, db=self.db)
+        base_graph = dict(initial["session_data"]["graph"])
+        base_graph["settings"] = dict(base_graph.get("settings") or {}, bpm=118.0)
+
+        editor_router.save_project_editor_session(
+            proj_id,
+            schemas.ProjectSessionSaveRequest(
+                engine="sin",
+                data={"graph": base_graph, "snapshots": [], "active_snapshot_id": None, "workspace": None},
+            ),
+            self.db,
+        )
+        cp = editor_router.create_project_checkpoint(
+            proj_id,
+            schemas.ProjectCheckpointCreateRequest(label="Backup 118 BPM"),
+            self.db,
+        )["checkpoint"]
+
+        # Mutate main active graph to 142 BPM
+        mutated_graph = dict(base_graph, settings=dict(base_graph["settings"], bpm=142.0))
+        editor_router.save_project_editor_session(
+            proj_id,
+            schemas.ProjectSessionSaveRequest(
+                engine="sin",
+                data={"graph": mutated_graph, "snapshots": [], "active_snapshot_id": None, "workspace": None},
+            ),
+            self.db,
+        )
+        self.assertEqual(
+            editor_router.open_editor_session(proj_id, db=self.db)["session_data"]["graph"]["settings"]["bpm"],
+            142.0,
+        )
+
+        # Explicit Restore replaces active project.json graph while preserving the backup entry
+        editor_router.restore_project_checkpoint(proj_id, cp["id"], self.db)
+        proj_row = crud.get_item(self.db, proj_id)
+        manifest = project_manifest.read_project_manifest(proj_row)
+        self.assertEqual(manifest["session"]["data"]["graph"]["settings"]["bpm"], 118.0)
+        self.assertEqual(manifest["graph"]["settings"]["bpm"], 118.0)
+        self.assertTrue(any(c["id"] == cp["id"] for c in manifest.get("checkpoints") or []))
+
+        # Opening project in SIN immediately serves the restored active project.json
+        reopened = editor_router.open_editor_session(proj_id, db=self.db)
+        self.assertEqual(reopened["session_data"]["graph"]["settings"]["bpm"], 118.0)
+
     def test_non_destructive_export_vault_and_external_folder(self):
         ext_wav, ext_item = self._register_external_audio("field_take.wav", seconds=0.5)
         vault_store_root = vaults.vault_store(self.vault).resolve()

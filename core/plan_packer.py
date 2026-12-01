@@ -682,6 +682,7 @@ def pack_canonical_graph(
         p_nid = parent_of.get(nid)
         parent_bid = plan.bus_id_map.get(p_nid, 0) if (nid != output_root_id and p_nid) else 0
         pre_db, vol, post_db, muted = _chain_to_bus_gains(props.get("chain"), props.get("gain"))
+        muted = bool(muted or props.get("muted", False))
         pan = float(props.get("pan") or 0.0)
         bs = BusSpec(
             bus_id=bid,
@@ -721,7 +722,11 @@ def pack_canonical_graph(
         parent_bid = plan.bus_id_map.get(parent_nid, 1)
         sample_stages = _pack_chain_stages(0, props.get("chain"))
         sample_pre, sample_vol, sample_post, sample_muted = _chain_to_bus_gains(props.get("chain"), props.get("gain"))
-        if sample_stages:
+        sample_muted = bool(sample_muted or props.get("muted", False))
+        # Always allocate a dedicated Sample BusSpec when the sample has FX stages OR its own gain chain/gain,
+        # preventing `bus_id_map[src_id]` from colliding with the downstream channel Track bus (`parent_bid`).
+        has_own_sample_bus = bool(sample_stages or props.get("chain") or props.get("gain") is not None)
+        if has_own_sample_bus:
             target_bid = next_bus_id
             next_bus_id += 1
             sample_bs = BusSpec(

@@ -435,6 +435,76 @@ class TestSinNativeEngine(unittest.TestCase):
         finally:
             host.shutdown()
 
+    def test_pack_canonical_graph_isolates_sample_chain_bus(self):
+        """Sample nodes with a chain must get their own BusSpec distinct from downstream Track."""
+        import os
+        import tempfile
+        import soundfile as sf
+        from core.plan_packer import pack_canonical_graph
+
+        sr = 48000
+        pcm = (0.25 * np.sin(2.0 * np.pi * 220.0 * np.arange(sr // 4) / sr)).astype(np.float32)
+        with tempfile.TemporaryDirectory() as tmp:
+            wav_path = os.path.join(tmp, "kick.wav")
+            sf.write(wav_path, pcm, sr)
+            graph = {
+                "format": "sin-graph",
+                "version": 1,
+                "output": "master",
+                "settings": {"bpm": 120.0, "total_bars": "auto"},
+                "nodes": [
+                    {
+                        "id": "src-1",
+                        "name": "Kick",
+                        "type": "sample",
+                        "properties": {
+                            "filepath": wav_path,
+                            "chain": [
+                                {"id": "pre_gain_src_1", "type": "gain", "enabled": True, "params": {"gain": 1.0, "gain_db": 0.0}},
+                                {"id": "post_gain_src_1", "type": "gain", "enabled": True, "params": {"gain": 2.0, "gain_db": 6.0}},
+                            ],
+                        },
+                    },
+                    {
+                        "id": "ch-1",
+                        "name": "Kick",
+                        "type": "track",
+                        "properties": {
+                            "muted": True,
+                            "chain": [
+                                {"id": "pre_gain_1", "type": "gain", "enabled": True, "params": {"gain": 1.0, "gain_db": 0.0}},
+                                {"id": "post_gain_1", "type": "gain", "enabled": True, "params": {"gain": 0.5, "gain_db": -6.0}},
+                            ],
+                        },
+                    },
+                    {
+                        "id": "master",
+                        "name": "Master",
+                        "type": "track",
+                        "role": "master",
+                        "properties": {"chain": []},
+                    },
+                ],
+                "connections": [
+                    {"from": "src-1", "to": "ch-1", "type": "audio"},
+                    {"from": "ch-1", "to": "master", "type": "audio"},
+                ],
+            }
+            plan = pack_canonical_graph(graph, sample_rate=sr)
+            buses_by_key = {b.node_key: b for b in plan.buses}
+            self.assertIn("src-1", buses_by_key)
+            self.assertIn("ch-1", buses_by_key)
+            self.assertNotEqual(buses_by_key["src-1"].bus_id, buses_by_key["ch-1"].bus_id)
+            self.assertEqual(buses_by_key["src-1"].parent_bus_id, buses_by_key["ch-1"].bus_id)
+            self.assertAlmostEqual(buses_by_key["src-1"].pre_gain_db, 0.0, places=2)
+            self.assertAlmostEqual(buses_by_key["src-1"].post_gain_db, 6.0, places=2)
+            self.assertAlmostEqual(buses_by_key["ch-1"].pre_gain_db, 0.0, places=2)
+            self.assertAlmostEqual(buses_by_key["ch-1"].post_gain_db, -6.0, places=2)
+            self.assertTrue(buses_by_key["ch-1"].muted)
+            self.assertEqual(len(plan.clips), 1)
+            self.assertEqual(plan.clips[0].target_bus_id, buses_by_key["src-1"].bus_id)
+            self.assertAlmostEqual(plan.clips[0].gain, 1.0, places=5)
+
 
 if __name__ == "__main__":
     unittest.main()

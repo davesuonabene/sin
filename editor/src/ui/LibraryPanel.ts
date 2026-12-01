@@ -12,6 +12,7 @@ import { drawNeonIcon, type NeonIcon } from '../nodes/NodeVisuals';
 import { clearLibraryCache, fetchLibrary as fetchCachedLibrary, submitLibraryMetadataProposal } from '../api';
 import { groupFileVersions, type GroupedFileVersion } from '../libraryVersioning';
 import { attachLibraryDragData, clearActiveLibraryDragData } from './dragPayload';
+import { showFloatingContextMenu } from './snapshotDeltaUi';
 import { enhanceSelect } from '../../../packages/ui/src/dropdown.js';
 
 type LibraryTypeVisual = {
@@ -619,6 +620,39 @@ export class LibraryPanel {
             .some(value => String(value || '').toLowerCase().includes(query));
     }
 
+    private attachProjectContextMenu(el: HTMLElement, projectItem: any, displayName: string): void {
+        if (!projectItem || projectItem.id == null) return;
+        el.addEventListener('contextmenu', (e: MouseEvent) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const projectId = Number(projectItem.id);
+            if (!Number.isFinite(projectId)) return;
+            showFloatingContextMenu(
+                e.clientX,
+                e.clientY,
+                [
+                    {
+                        label: 'Open Project',
+                        hint: 'Replace graph',
+                        onSelect: () => {
+                            window.dispatchEvent(new CustomEvent('open-gaia-project', {
+                                detail: { projectId, title: displayName },
+                            }));
+                        },
+                    },
+                    {
+                        label: 'Open in New Tab',
+                        hint: '↗',
+                        onSelect: () => {
+                            window.open(`/?gaia_project=${encodeURIComponent(String(projectId))}`, '_blank', 'noopener');
+                        },
+                    },
+                ],
+                displayName
+            );
+        });
+    }
+
     private getVisibleOrganizerContents(item: any, query: string): any[] {
         if (!isAssetOrganizer(item)) return [];
         const parentMatchesSearch = this.itemMatchesSearch(item, query);
@@ -773,9 +807,11 @@ export class LibraryPanel {
         parentOrganizerItem: any,
     ): HTMLElement {
         const content = versionedContent.record;
+        const isProject = getAssetType(content) === 'project';
+        const displayName = versionedContent.fileVersionDisplayName || content.title || content.name || content.filename;
         const contentRow = document.createElement('div');
-        contentRow.className = 'multitrack-stem-row pack-content-row';
-        contentRow.draggable = true;
+        contentRow.className = `multitrack-stem-row pack-content-row${isProject ? ' is-library-project-row' : ''}`;
+        contentRow.draggable = !isProject;
         const contentVisual = getLibraryTypeVisual(content);
 
         const contentMeta: string[] = [];
@@ -785,13 +821,17 @@ export class LibraryPanel {
 
         const isContentFav = Boolean(content.favourite ?? content.attributes?.favourite);
         const externalBadge = content.is_external ? '<span class="td-library-external-badge" title="External vault reference">↗ ext</span>' : '';
+        const snapCount = Number(content.snapshot_count || 0);
+        const projectBadge = isProject && snapCount > 0
+            ? `<span class="td-library-project-badge" title="${snapCount} saved snapshots">${snapCount} ${snapCount === 1 ? 'cut' : 'cuts'}</span>`
+            : '';
 
         contentRow.innerHTML = `
             <span class="library-type-icon library-type-icon--small" title="${contentVisual.label}" aria-label="${contentVisual.label}">
                 <img src="${getLibraryTypeIconDataUrl(contentVisual, 14)}" width="14" height="14" alt="" />
             </span>
-            <span class="stem-name" title="${content.absolute_path || content.relative_path}">${versionedContent.fileVersionDisplayName || content.filename || content.name || content.title}${metaInfo}${externalBadge}</span>
-            <span class="stem-duration">${content.duration_seconds ? content.duration_seconds + 's' : ''}</span>
+            <span class="stem-name" title="${isProject ? `${displayName} — Right-click to open in SIN` : (content.absolute_path || content.relative_path)}">${displayName}${metaInfo}${projectBadge}${externalBadge}</span>
+            <span class="stem-duration">${!isProject && content.duration_seconds ? content.duration_seconds + 's' : ''}</span>
             <button class="td-library-row-fav-btn${isContentFav ? ' active' : ''}" type="button" title="${isContentFav ? 'Remove from favourites' : 'Add to favourites'}" aria-label="Favourite">${isContentFav ? '★' : '☆'}</button>
         `;
 
@@ -808,6 +848,15 @@ export class LibraryPanel {
         const contentVersionSelector = this.createFileVersionSelector(versionedContent);
         if (contentVersionSelector) {
             contentRow.querySelector('.stem-name')?.after(contentVersionSelector);
+        }
+
+        if (isProject) {
+            this.attachProjectContextMenu(contentRow, content, displayName);
+            contentRow.onclick = (e) => {
+                e.stopPropagation();
+                // Single-click does not stream a project folder; right-click opens it
+            };
+            return contentRow;
         }
 
         contentRow.ondragstart = (e) => {
@@ -1023,19 +1072,27 @@ export class LibraryPanel {
 
             const isFav = Boolean(item.favourite ?? item.attributes?.favourite);
             const externalBadge = item.is_external ? '<span class="td-library-external-badge" title="External vault reference">↗ ext</span>' : '';
+            const isProjectRow = getAssetType(item) === 'project';
+            const rootSnapCount = Number(item.snapshot_count || 0);
+            const projectBadge = isProjectRow && rootSnapCount > 0
+                ? `<span class="td-library-project-badge" title="${rootSnapCount} saved snapshots">${rootSnapCount} ${rootSnapCount === 1 ? 'cut' : 'cuts'}</span>`
+                : '';
 
             const iconHtml = isOrganizer
-                ? `<span class="td-library-folder-toggle" aria-hidden="true">${isOrganizerExpanded ? '▾' : '▸'}</span>`
+                ? `<span class="td-library-folder-toggle" aria-hidden="true">${isOrganizerExpanded ? '▾' : '▸'}</span>${isProjectRow ? `<span class="library-type-icon" title="${typeVisual.label}" aria-label="${typeVisual.label}"><img src="${getLibraryTypeIconDataUrl(typeVisual, 15)}" width="15" height="15" alt="" /></span>` : ''}`
                 : `<span class="library-type-icon" title="${typeVisual.label}" aria-label="${typeVisual.label}">
                     <img src="${getLibraryTypeIconDataUrl(typeVisual, 16)}" width="16" height="16" alt="" />
                 </span>`;
 
             el.innerHTML = `
                 ${iconHtml}
-                <span class="item-label" title="${item.absolute_path}">${displayName}${metaStr} ${lengthBadge}${externalBadge}</span>
+                <span class="item-label" title="${isProjectRow ? `${displayName} — Right-click to open in SIN` : item.absolute_path}">${displayName}${metaStr}${projectBadge} ${lengthBadge}${externalBadge}</span>
                 ${multitrackToggle}
                 <button class="td-library-row-fav-btn${isFav ? ' active' : ''}" type="button" title="${isFav ? 'Remove from favourites' : 'Add to favourites'}" aria-label="Favourite">${isFav ? '★' : '☆'}</button>
             `;
+            if (isProjectRow) {
+                this.attachProjectContextMenu(el, item, displayName);
+            }
 
             const favBtn = el.querySelector('.td-library-row-fav-btn') as HTMLButtonElement | null;
             if (favBtn) {

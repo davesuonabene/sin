@@ -157,6 +157,8 @@ export function createAppShell(appElement: HTMLElement) {
             ${loopIcon}
         </button>
         <span class="sin-transport-sep" aria-hidden="true"></span>
+        <div id="sin-footer-snapshot-slot" class="sin-footer-snapshot-slot"></div>
+        <span class="sin-transport-sep" aria-hidden="true"></span>
         <div class="sin-footer-volume">
             <button id="master-mute-btn" class="sin-transport-icon-btn sin-transport-mute-btn" type="button" aria-label="Mute" title="Mute">
                 ${volumeIcon}
@@ -250,6 +252,7 @@ export function createAppShell(appElement: HTMLElement) {
         globalFooterBar,
         globalFooterLeft,
         globalPathBar,
+        footerSnapshotSlot: globalFooterTransport.querySelector('#sin-footer-snapshot-slot') as HTMLDivElement,
         timelineToggleRowsBtn,
         floatingToggleLibrary,
         headerToggleLibrary: floatingToggleLibrary,

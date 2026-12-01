@@ -25,6 +25,7 @@ import {
 import { resolveEffectivePoolSeed, resolvePoolItemByQuery } from '../../../ermes/ts/assetResolver.ts';
 import { hasAudioDragPayload, resolveDroppedAudioItems } from './dragPayload.ts';
 import { findChainModuleParam, parseChainParamFieldKey } from '../dsp/processorRegistry.ts';
+import { attachSnapshotDeltaIndicator } from './snapshotDeltaUi.ts';
 import { renderIcon } from '../../../packages/ui/src/icons.js';
 import { enhanceSelect } from '../../../packages/ui/src/dropdown.js';
 import { enhanceRangeSlider } from '../../../packages/ui/src/slider.js';
@@ -497,6 +498,13 @@ export class WidgetFactory {
         row.appendChild(labelEl);
         if (field.description) row.title = field.description;
 
+        const syncDeltaDot = attachSnapshotDeltaIndicator({
+            containerEl: labelEl,
+            highlightEl: row,
+            node,
+            fieldKey: field.key,
+        });
+
         const controlEl = document.createElement('div');
         controlEl.className = 'td-param-control';
         row.appendChild(controlEl);
@@ -508,6 +516,7 @@ export class WidgetFactory {
             }
             syncDynamicUI?.();
             onChange(key, val, previousValue);
+            syncDeltaDot();
         };
 
         const widget = this.createWidget(field, node, wrappedOnChange);
@@ -549,7 +558,7 @@ export class WidgetFactory {
 
             labelEl.addEventListener('click', (event) => {
                 const target = event.target as HTMLElement | null;
-                if (target?.closest('.ghost-binding-toggle')) return;
+                if (target?.closest('.ghost-binding-toggle') || target?.closest('.sin-snap-delta-dot')) return;
                 event.preventDefault();
                 event.stopPropagation();
                 const nextOpen = Boolean(drawerCtrl.element.hidden);
@@ -782,7 +791,7 @@ export class WidgetFactory {
 
             labelEl.addEventListener('click', (event) => {
                 const target = event.target as HTMLElement | null;
-                if (target?.closest('.ghost-binding-toggle')) return;
+                if (target?.closest('.ghost-binding-toggle') || target?.closest('.sin-snap-delta-dot')) return;
                 event.preventDefault();
                 event.stopPropagation();
                 const nextOpen = Boolean(drawerStack.hidden);
