@@ -114,7 +114,7 @@ class StemInfo(BaseModel):
     filename: str
     relative_path: str
     absolute_path: str
-    duration_seconds: float
+    duration_seconds: float = 0.0
     sample_rate: int = 44100
     channels: int = 2
     frames: int = 0
@@ -663,22 +663,41 @@ class VaultBase(BaseModel):
 
 class VaultCreate(VaultBase):
     path: Optional[str] = None
+    is_portable: bool = False
     mirrors: List[VaultMirrorCreate] = Field(default_factory=list)
 
 class VaultUpdate(BaseModel):
     name: str
     description: Optional[str] = None
     preview: Literal["quick", "lazy", "hidden"] = "quick"
+    is_portable: Optional[bool] = None
 
 
 class VaultMigrate(BaseModel):
     path: str
+
+
+class VaultAttach(BaseModel):
+    path: str
+    name: Optional[str] = None
+    preview: Literal["quick", "lazy", "hidden"] = "quick"
+
+
+class VaultRelocate(BaseModel):
+    path: str
+
 
 class Vault(VaultBase):
     id: int
     storage_key: str
     path: str
     root_path: str
+    is_portable: bool = False
+    vault_uid: Optional[str] = None
+    volume_label: Optional[str] = None
+    online: bool = True
+    portable_rev: int = 0
+    last_portable_sync_at: Optional[datetime] = None
     created_at: datetime
     mirrors: List[VaultMirrorSummary] = Field(default_factory=list)
 
@@ -771,6 +790,9 @@ class VaultSyncStatus(BaseModel):
     vault_id: int
     vault_name: str
     in_sync: bool
+    offline: bool = False
+    volume_label: Optional[str] = None
+    portable_synced: bool = False
     untracked: List[DiscoveredFile] = Field(default_factory=list)
     missing: List[MissingFile] = Field(default_factory=list)
     moved: List[MovedFileCandidate] = Field(default_factory=list)

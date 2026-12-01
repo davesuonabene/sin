@@ -152,6 +152,19 @@ def _resolve_relative_filepath(raw_path: Optional[str], project_root: Optional[P
     if not raw_path:
         return None
     raw_str = str(raw_path)
+    from core.portable_paths import parse_portable_uri, resolve_portable_path
+
+    kind, _, _ = parse_portable_uri(raw_str)
+    if kind in {"volume", "vault", "legacy_mac_volume"}:
+        resolved = resolve_portable_path(raw_str, project_root=project_root)
+        if resolved is not None and resolved.exists():
+            return str(resolved)
+    elif kind == "legacy_win_drive":
+        if os.path.isabs(raw_str) and os.path.exists(raw_str):
+            return raw_str
+        resolved = resolve_portable_path(raw_str, project_root=project_root)
+        if resolved is not None and resolved.exists():
+            return str(resolved)
     if os.path.isabs(raw_str):
         return raw_str
     if project_root:

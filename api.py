@@ -1073,23 +1073,34 @@ def _resolve_library_references(references: Optional[List[Dict[str, Any]]]) -> D
             "query_count": query_count,
             "duration_ms": round((perf_counter() - started_at) * 1000.0, 2),
         }
+    from core import portable_paths
+
     numeric_ids: list[int] = []
     exact_paths: list[str] = []
+    resolved_path_by_idx: dict[int, str] = {}
     gaia_requested: list[dict[str, Any]] = []
     for ref in requested:
         if _is_external_pool_item(ref) or _is_inline_pool_item(ref):
             continue
+        idx = len(gaia_requested)
         gaia_requested.append(ref)
         raw_id = ref.get("id")
         try:
             if raw_id is not None and str(raw_id).strip().isdigit():
                 numeric_ids.append(int(raw_id))
-                continue
         except (TypeError, ValueError):
             pass
         raw_path = ref.get("absolute_path") or ref.get("filepath") or ref.get("path")
         if raw_path:
-            exact_paths.extend([str(raw_path), os.path.abspath(str(raw_path))])
+            raw_str = str(raw_path).strip()
+            exact_paths.extend([raw_str, os.path.abspath(raw_str)])
+            resolved_p = portable_paths.resolve_portable_path(raw_str)
+            if resolved_p is not None:
+                res_str = str(resolved_p)
+                exact_paths.extend([res_str, os.path.abspath(res_str)])
+                resolved_path_by_idx[idx] = res_str
+            else:
+                resolved_path_by_idx[idx] = raw_str
 
     if not gaia_requested:
         return {"files": [], "missing": [], "diagnostics": diagnostics(0, 0)}
@@ -1154,12 +1165,18 @@ def _resolve_library_references(references: Optional[List[Dict[str, Any]]]) -> D
     ordered: list[dict[str, Any]] = []
     missing: list[dict[str, Any]] = []
     emitted: set[str] = set()
-    for ref in gaia_requested:
+    for idx, ref in enumerate(gaia_requested):
         raw_id = ref.get("id")
-        raw_path = ref.get("absolute_path") or ref.get("filepath") or ref.get("path")
-        record = by_id.get(str(raw_id)) if raw_id is not None else None
-        if record is None and raw_id is None and raw_path:
-            record = by_path.get(os.path.normcase(os.path.abspath(str(raw_path))))
+        cand_path = resolved_path_by_idx.get(idx)
+        path_record = by_path.get(os.path.normcase(os.path.abspath(cand_path))) if cand_path else None
+        id_record = by_id.get(str(raw_id)) if raw_id is not None else None
+        record = id_record
+        if cand_path:
+            if record is None:
+                record = path_record
+            elif path_record is not None and os.path.basename(record["absolute_path"]).casefold() != os.path.basename(cand_path).casefold():
+                # Cross-DB integer ID collision: prefer the exact path match when the ID points to a different file.
+                record = path_record
         if record is None:
             missing.append(ref)
             continue

@@ -321,3 +321,114 @@ test('Concurrent save() preserves mid-flight edits and queues follow-up saves cl
         globalThis.fetch = origFetch;
     }
 });
+
+test('Float32Array positions, dimensions, hide/show, and topology changes in Snapshot propagate to Base and survive save/revert', async () => {
+    const { liteGraph, gaiaSession } = makeLiveFixture();
+    // Use real Float32Array positions just like LiteGraph runtime
+    liteGraph._nodes.forEach((n: any) => {
+        n.pos = new Float32Array(n.pos);
+    });
+    // Legacy project has no saved positions initially; loading must seed without marking dirty
+    const ctrl = new SnapshotController({ getGraph: () => liteGraph });
+    ctrl.loadGaiaSession(gaiaSession, liteGraph);
+    assert.equal(ctrl.isDirty(), false);
+    assert.equal(ctrl.syncLayoutFromLiteGraph(liteGraph), false, 'No-op layout sync on legacy graph must not mark dirty');
+
+    // Switch to active snapshot (song-01) and perform layout, hide/show, resize, and topology edits
+    ctrl.selectSnapshot('song-01');
+    const srcNode: any = liteGraph._nodes[0];
+    const chNode: any = liteGraph._nodes[1];
+
+    // 1. Move node while zoomed out with _distanceCollapseOffset active -> saved position un-offsets cleanly
+    srcNode.pos[0] = 240.4;
+    srcNode.pos[1] = 180.6;
+    srcNode._distanceCollapseOffset = [20, 10];
+    // 2. Resize chNode & hide srcNode visualization
+    chNode.properties.visual_width = 310;
+    chNode.properties.visual_height = 112;
+    ctrl.onLiteGraphNodePropertyChanged(chNode, 'visual_width');
+    ctrl.onLiteGraphNodePropertyChanged(chNode, 'visual_height');
+    srcNode.properties.visualization_enabled = false;
+    ctrl.onLiteGraphNodePropertyChanged(srcNode, 'visualization_enabled');
+
+    // 3. Add a new bus node (OHs) using Float32Array pos and rewire connections
+    const ohsNode: any = {
+        id: 4,
+        type: 'Audio/Track',
+        title: 'OHs',
+        pos: new Float32Array([480.2, 260.8]),
+        properties: {
+            node_type: 'track',
+            node_name: 'OHs',
+            visualization_enabled: false,
+            visual_width: 220,
+            visual_height: 76,
+            chain: [],
+        },
+    };
+    liteGraph._nodes.push(ohsNode);
+    liteGraph.links[1] = { origin_id: 1, target_id: 4 };
+    liteGraph.links[3] = { origin_id: 4, target_id: 3 };
+    ctrl.syncTopologyFromLiteGraph(liteGraph);
+    ctrl.syncLayoutFromLiteGraph(liteGraph);
+    assert.equal(ctrl.isDirty(), true);
+
+    // Base graph must immediately reflect un-offset coords, dimensions, hide/show, and OHs topology
+    const baseSrc = ctrl.getBaseGraph().nodes.find((n: any) => n.id === 'src-1880');
+    const baseCh = ctrl.getBaseGraph().nodes.find((n: any) => n.id === 'ch-1880');
+    const baseOhs = ctrl.getBaseGraph().nodes.find((n: any) => n.id === 'n-4');
+    assert.deepEqual(baseSrc.position, [220, 171]);
+    assert.equal(baseSrc.properties.visualization_enabled, false);
+    assert.equal(baseCh.properties.visual_width, 310);
+    assert.equal(baseCh.properties.visual_height, 112);
+    assert.ok(baseOhs, 'OHs node added in snapshot must exist in shared Base');
+    assert.deepEqual(baseOhs.position, [480, 261]);
+    assert.equal(baseOhs.properties.visualization_enabled, false);
+
+    // UI keys must NEVER leak into snapshot overrides
+    const snap01 = ctrl.getSnapshots().find(s => s.id === 'song-01')!;
+    assert.equal('visualization_enabled' in (snap01.overrides['src-1880'] || {}), false);
+    assert.equal('visual_width' in (snap01.overrides['ch-1880'] || {}), false);
+
+    // Switching to song-02 and Base preserves shared topology & UI settings
+    ctrl.selectSnapshot('song-02');
+    assert.equal(srcNode.properties.visualization_enabled, false);
+    assert.equal(chNode.properties.visual_width, 310);
+    ctrl.selectSnapshot(null);
+    assert.equal(srcNode.properties.visualization_enabled, false);
+
+    // Save -> sends full positions, dimensions, hide/show in data.graph
+    const savedPayloads: any[] = [];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (_url: any, init?: any) => {
+        savedPayloads.push(JSON.parse(String(init?.body || '{}')).data);
+        return { ok: true, status: 200, json: async () => ({ ok: true }) } as any;
+    }) as typeof fetch;
+    try {
+        assert.equal(await ctrl.save(), true);
+        assert.equal(savedPayloads.length, 1);
+        const savedOhs = savedPayloads[0].graph.nodes.find((n: any) => n.id === 'n-4');
+        assert.deepEqual(savedOhs.position, [480, 261]);
+        assert.equal(savedOhs.properties.visualization_enabled, false);
+
+        // Now make further unsaved layout edits and verify revert() restores Float32Array pos & UI state
+        srcNode._distanceCollapseOffset = null;
+        srcNode.pos[0] = 999;
+        srcNode.pos[1] = 888;
+        srcNode.properties.visualization_enabled = true;
+        chNode.properties.visual_width = 500;
+        ctrl.onLiteGraphNodePropertyChanged(srcNode, 'visualization_enabled');
+        ctrl.onLiteGraphNodePropertyChanged(chNode, 'visual_width');
+        ctrl.syncLayoutFromLiteGraph(liteGraph);
+        assert.equal(ctrl.isDirty(), true);
+
+        assert.equal(ctrl.revert(), true);
+        assert.equal(ctrl.isDirty(), false);
+        assert.ok(srcNode.pos instanceof Float32Array);
+        assert.deepEqual([Math.round(srcNode.pos[0]), Math.round(srcNode.pos[1])], [220, 171]);
+        assert.equal(srcNode.properties.visualization_enabled, false);
+        assert.equal(chNode.properties.visual_width, 310);
+    } finally {
+        globalThis.fetch = origFetch;
+    }
+});

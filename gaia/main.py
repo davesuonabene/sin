@@ -1,13 +1,13 @@
 from contextlib import asynccontextmanager
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 import os
 
 from core.env_config import load_sin_env
-from . import import_jobs, models, database, profiles, vaults, project_manifest
+from . import import_jobs, models, database, portable_vaults, profiles, vaults, project_manifest
 from .routers import catalog as catalog_router, items, media_edits, tags, projects, sin_proposals, vaults as vault_router, playlists, editor, preamp_profiles
 
 load_sin_env()
@@ -17,6 +17,7 @@ database.migrate_sample_pack_profiles()
 database.migrate_project_links()
 models.Base.metadata.create_all(bind=database.engine)
 database.migrate_vault_locations()
+database.migrate_portable_vaults()
 database.migrate_item_residency()
 database.migrate_project_engines()
 database.migrate_performance_indexes()
@@ -27,6 +28,7 @@ with database.SessionLocal() as db:
     profiles.ensure_builtin_profile_bundles()
     project_manifest.migrate_v1_project_layouts(db)
     vaults.migrate_to_1to1_physical_vaults(db)
+    portable_vaults.startup_sync_portable_vaults(db)
 import_jobs.cleanup_stale_staging()
 import_jobs.cleanup_abandoned_import_rows()
 
@@ -45,6 +47,11 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan,
 )
+
+
+@app.exception_handler(portable_vaults.VaultOfflineError)
+async def _handle_vault_offline(_request: Request, exc: portable_vaults.VaultOfflineError):
+    return JSONResponse(status_code=409, content={"detail": str(exc), "code": "vault_offline"})
 
 # Fast response compression (skipping already-compressed payloads & SSE streams)
 app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=1)

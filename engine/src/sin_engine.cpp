@@ -25,6 +25,7 @@ struct BusStage {
     uint32_t stage_index = 0;
     std::unique_ptr<DspProcessor> processor;
     bool enabled = true;
+    float in_peak_env = 0.0f;
 };
 
 struct BusState {
@@ -258,6 +259,7 @@ struct SinEngine {
     std::array<std::atomic<uint32_t>, SIN_MAX_STAGE_METERS> tel_stage_bus_ids{};
     std::array<std::atomic<uint32_t>, SIN_MAX_STAGE_METERS> tel_stage_indices{};
     std::array<std::atomic<float>, SIN_MAX_STAGE_METERS>    tel_stage_meters{};
+    std::array<std::atomic<float>, SIN_MAX_STAGE_METERS>    tel_stage_in_peaks{};
     std::array<std::atomic<float>, SIN_MAX_SCOPE_SAMPLES> tel_scope{};
 
     // Background disk streaming thread (RT mode only; never locks audio thread)
@@ -719,11 +721,13 @@ struct SinEngine {
                 tel_bus_ids[i].store(plan->buses[i]->bus_id, std::memory_order_relaxed);
                 tel_bus_peaks[i].store(0.0f, std::memory_order_relaxed);
                 tel_bus_rms[i].store(0.0f, std::memory_order_relaxed);
-                for (const auto& st : plan->buses[i]->stages) {
+                for (auto& st : plan->buses[i]->stages) {
+                    st.in_peak_env = 0.0f;
                     if (paused_sc < SIN_MAX_STAGE_METERS) {
                         tel_stage_bus_ids[paused_sc].store(plan->buses[i]->bus_id, std::memory_order_relaxed);
                         tel_stage_indices[paused_sc].store(st.stage_index, std::memory_order_relaxed);
                         tel_stage_meters[paused_sc].store(0.0f, std::memory_order_relaxed);
+                        tel_stage_in_peaks[paused_sc].store(0.0f, std::memory_order_relaxed);
                         ++paused_sc;
                     }
                 }
@@ -976,15 +980,35 @@ struct SinEngine {
                         sample_rate, n, bpm, playhead_frame, offline_mode
                     };
                     for (auto& st : b.stages) {
+                        float raw_in_peak = 0.0f;
+                        for (uint32_t i = 0; i < n; ++i) {
+                            const float ap = std::max(std::abs(bl[i]), std::abs(br[i]));
+                            if (ap > raw_in_peak) raw_in_peak = ap;
+                        }
                         float stage_meter = 0.0f;
                         if (st.enabled && st.processor) {
                             st.processor->process(bl, br, bl, br, proc_ctx);
                             stage_meter = st.processor->get_meter();
+                            const float proc_in_peak = st.processor->get_input_peak();
+                            if (proc_in_peak >= 0.0f) {
+                                raw_in_peak = proc_in_peak;
+                            }
+                        }
+                        float in_peak_pub = raw_in_peak;
+                        if (!offline_mode) {
+                            const double dt_s = static_cast<double>(n) * inv_sr;
+                            const float decay_s = static_cast<float>(std::exp(-dt_s / 0.022));
+                            st.in_peak_env = std::max(raw_in_peak, st.in_peak_env * decay_s);
+                            if (st.in_peak_env < 1e-5f) st.in_peak_env = 0.0f;
+                            in_peak_pub = st.in_peak_env;
+                        } else {
+                            st.in_peak_env = raw_in_peak;
                         }
                         if (stage_tel_idx < SIN_MAX_STAGE_METERS) {
                             tel_stage_bus_ids[stage_tel_idx].store(b.bus_id, std::memory_order_relaxed);
                             tel_stage_indices[stage_tel_idx].store(st.stage_index, std::memory_order_relaxed);
                             tel_stage_meters[stage_tel_idx].store(stage_meter, std::memory_order_relaxed);
+                            tel_stage_in_peaks[stage_tel_idx].store(in_peak_pub, std::memory_order_relaxed);
                             ++stage_tel_idx;
                         }
                     }
@@ -1914,6 +1938,24 @@ SIN_API uint32_t sin_engine_read_stage_meters(
             out_meters[i].bus_id      = engine->tel_stage_bus_ids[i].load(std::memory_order_relaxed);
             out_meters[i].stage_index = engine->tel_stage_indices[i].load(std::memory_order_relaxed);
             out_meters[i].meter_value = engine->tel_stage_meters[i].load(std::memory_order_relaxed);
+        }
+        return n;
+    }
+    return sc;
+}
+
+SIN_API uint32_t sin_engine_read_stage_input_peaks(
+    const SinEngine* engine,
+    SinStageMeter* out_meters, uint32_t max_meters
+) {
+    if (!engine) return 0;
+    const uint32_t sc = engine->tel_stage_count.load(std::memory_order_relaxed);
+    if (out_meters && max_meters > 0) {
+        const uint32_t n = std::min<uint32_t>(sc, std::min<uint32_t>(max_meters, SIN_MAX_STAGE_METERS));
+        for (uint32_t i = 0; i < n; ++i) {
+            out_meters[i].bus_id      = engine->tel_stage_bus_ids[i].load(std::memory_order_relaxed);
+            out_meters[i].stage_index = engine->tel_stage_indices[i].load(std::memory_order_relaxed);
+            out_meters[i].meter_value = engine->tel_stage_in_peaks[i].load(std::memory_order_relaxed);
         }
         return n;
     }

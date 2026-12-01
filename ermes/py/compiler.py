@@ -9,6 +9,7 @@ render cleanly and beautifully in the browser canvas.
 from __future__ import annotations
 
 import copy
+import math
 import re
 from typing import Any, Dict, List, Optional, Tuple, Set
 from ermes.py.schemas import AudioNodeModel, FxModuleModel, NodeSlotModel
@@ -92,11 +93,38 @@ LITE_GRAPH_TYPE_MAP = {
 REVERSE_LITE_GRAPH_TYPE_MAP = {v: k for k, v in LITE_GRAPH_TYPE_MAP.items()}
 
 
+def _valid_position_pair(pos: Any) -> Optional[Tuple[int, int]]:
+    if not isinstance(pos, (list, tuple)) or len(pos) < 2:
+        return None
+    try:
+        x = float(pos[0])
+        y = float(pos[1])
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(x) and math.isfinite(y)):
+        return None
+    return int(round(x)), int(round(y))
+
+
 def compute_auto_layout_positions(doc: Dict[str, Any]) -> Dict[str, Tuple[int, int]]:
     """Compute non-overlapping 2D layout coordinates for a canonical sin-graph."""
     nodes = doc.get("nodes", [])
     connections = doc.get("connections", [])
     attachments = doc.get("attachments", [])
+
+    positions: Dict[str, Tuple[int, int]] = {}
+    all_have_positions = True
+    for node in nodes:
+        nid = node.get("id")
+        if not nid:
+            continue
+        explicit = _valid_position_pair(node.get("position"))
+        if explicit is not None:
+            positions[nid] = explicit
+        else:
+            all_have_positions = False
+    if all_have_positions:
+        return positions
 
     modifier_to_owner: Dict[str, str] = {}
     owner_to_modifiers: Dict[str, List[str]] = {}
@@ -162,9 +190,10 @@ def compute_auto_layout_positions(doc: Dict[str, Any]) -> Dict[str, Tuple[int, i
         else:
             node_y[nid] = start_y + len(node_y) * row_spacing
 
-    positions: Dict[str, Tuple[int, int]] = {}
     for node in audio_nodes:
         nid = node["id"]
+        if nid in positions:
+            continue
         col = node_col.get(nid, 1)
         x = source_x + (col - 1) * col_spacing
         y = node_y.get(nid, start_y)
@@ -172,6 +201,8 @@ def compute_auto_layout_positions(doc: Dict[str, Any]) -> Dict[str, Tuple[int, i
 
     # Place modifiers to the left of their owners
     for modifier_id, owner_id in modifier_to_owner.items():
+        if modifier_id in positions:
+            continue
         owner_pos = positions.get(owner_id, (source_x, start_y))
         modifiers = owner_to_modifiers.get(owner_id, [modifier_id])
         mod_idx = modifiers.index(modifier_id) if modifier_id in modifiers else 0
@@ -316,6 +347,30 @@ COMPILER_CONSUMED_PROPERTIES = frozenset({
     "library_item_id",
     "asset_modifier_id",
 }) | _PROCESSOR_PARAM_KEYS_BY_TYPE["preamp_denoise"] | _PROCESSOR_PARAM_KEYS_BY_TYPE["voice_isolator"]
+
+# UI/layout/export metadata stored on canonical nodes for cross-session editor fidelity.
+COMPILER_UI_PROPERTIES = frozenset({
+    "visualization_enabled",
+    "visual_width",
+    "visual_height",
+    "color",
+    "color_is_custom",
+    "user_color",
+    "shape",
+    "icon",
+    "render_enabled",
+    "freeze_refresh",
+    "scope_mode",
+    "scope_window",
+    "scope_gain",
+    "visualization_type",
+    "is_main_preview",
+    "export_directory",
+    "export_root",
+    "export_subfolder",
+    "export_pattern",
+    "export_overwrite_mode",
+})
 
 
 def _normalize_gain_into_chain(props: Dict[str, Any], remove_top_gain: bool = False) -> List[Dict[str, Any]]:
@@ -602,7 +657,7 @@ def collect_graph_warnings(doc: Dict[str, Any]) -> List[str]:
     if not isinstance(doc, dict) or doc.get("format") != "sin-graph":
         return warnings
 
-    accepted = (set(AudioNodeModel.model_fields) - {"children"}) | COMPILER_CONSUMED_PROPERTIES
+    accepted = (set(AudioNodeModel.model_fields) - {"children"}) | COMPILER_CONSUMED_PROPERTIES | COMPILER_UI_PROPERTIES
     for node in doc.get("nodes", []):
         if not isinstance(node, dict) or node.get("type", "track") not in AUDIO_NODE_TYPES:
             continue
@@ -625,15 +680,21 @@ def _resolve_workspace_filepath(raw_path: Any, project_root: Optional[Any]) -> A
         return raw_path
     import os
     from pathlib import Path
+    from core.portable_paths import parse_portable_uri, resolve_portable_path
 
+    root_p = Path(str(project_root)).resolve() if project_root else None
+    kind, _, _ = parse_portable_uri(raw_path)
+    if kind in {"volume", "vault", "legacy_mac_volume", "legacy_win_drive"}:
+        resolved = resolve_portable_path(raw_path, project_root=root_p)
+        if resolved is not None and resolved.exists():
+            return str(resolved)
     if os.path.isabs(raw_path):
         return raw_path
-    if project_root:
-        root_path = Path(str(project_root)).resolve()
-        cand = (root_path / raw_path).resolve()
+    if root_p:
+        cand = (root_p / raw_path).resolve()
         if cand.is_file():
             return str(cand)
-        cand_in_files = (root_path / "files" / Path(raw_path).name).resolve()
+        cand_in_files = (root_p / "files" / Path(raw_path).name).resolve()
         if cand_in_files.is_file():
             return str(cand_in_files)
     alt = Path("assets") / raw_path
@@ -700,7 +761,7 @@ def graph_to_workspace(doc: Dict[str, Any], project_root: Optional[Any] = None) 
     for idx, node in enumerate(nodes):
         nid = node["id"]
         num_id = numeric_ids[nid]
-        pos = node.get("position") or auto_positions.get(nid, (idx * 260, 180))
+        pos = _valid_position_pair(node.get("position")) or auto_positions.get(nid, (idx * 260, 180))
         ntype = node.get("type", "track")
         lite_type = LITE_GRAPH_TYPE_MAP.get(ntype, "Audio/Track")
 
@@ -800,12 +861,26 @@ def graph_to_workspace(doc: Dict[str, Any], project_root: Optional[Any] = None) 
             if mod_nid == nid and owner_nid in numeric_ids:
                 props["parentId"] = numeric_ids[owner_nid]
 
+        size = [44, 44]
+        if props.get("visualization_enabled") is not False:
+            vw = props.get("visual_width")
+            vh = props.get("visual_height")
+            if (
+                isinstance(vw, (int, float)) and isinstance(vh, (int, float))
+                and math.isfinite(vw) and math.isfinite(vh)
+                and vw > 0 and vh > 0
+            ):
+                size = [int(round(vw)), int(round(vh))]
+
+        raw_flags = node.get("flags") if isinstance(node.get("flags"), dict) else {}
+        flags = {"collapsed": False, "hidden": False, **raw_flags}
+
         lite_nodes.append({
             "id": num_id,
             "type": lite_type,
             "pos": list(pos),
-            "size": [44, 44],
-            "flags": {"collapsed": False, "hidden": False},
+            "size": size,
+            "flags": flags,
             "order": idx,
             "mode": 0,
             "inputs": inputs,

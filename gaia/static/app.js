@@ -174,8 +174,12 @@ function initializeGaiaLibrary() {
     const vaultPathLabel = document.getElementById('vault-path-label');
     const vaultPathInput = document.getElementById('vault-path-input');
     const vaultPathAction = document.getElementById('vault-path-action');
+    const vaultRelocateAction = document.getElementById('vault-relocate-action');
     const vaultPathHelp = document.getElementById('vault-path-help');
     const vaultPreviewSelect = document.getElementById('vault-preview-select');
+    const vaultPortableRow = document.getElementById('vault-portable-row');
+    const vaultPortableCheckbox = document.getElementById('vault-portable-checkbox');
+    const vaultMirrorsSection = document.getElementById('vault-mirrors-section');
     const vaultDialogResult = document.getElementById('vault-dialog-result');
     const vaultMirrorsList = document.getElementById('vault-mirrors-list');
     const vaultMirrorSourceInput = document.getElementById('vault-mirror-source-input');
@@ -302,9 +306,15 @@ function initializeGaiaLibrary() {
     const fileImportButton = document.getElementById('file-import');
     const fileRefreshButton = document.getElementById('file-refresh');
     const vaultMenuCreateButton = document.getElementById('vault-menu-create');
+    const vaultMenuAttachButton = document.getElementById('vault-menu-attach');
     const vaultMenuSyncButton = document.getElementById('vault-menu-sync');
     const vaultMenuOptionsButton = document.getElementById('vault-menu-options');
+    const vaultMenuDetachButton = document.getElementById('vault-menu-detach');
     const vaultMenuDeleteButton = document.getElementById('vault-menu-delete');
+    const vaultOfflineBanner = document.getElementById('vault-offline-banner');
+    const vaultOfflineBannerText = document.getElementById('vault-offline-banner-text');
+    const vaultOfflineRetryButton = document.getElementById('vault-offline-retry');
+    const vaultOfflineRelocateButton = document.getElementById('vault-offline-relocate');
     const vaultSyncPill = document.getElementById('vault-sync-pill');
     const vaultSyncPillText = document.getElementById('vault-sync-pill-text');
     const vaultSyncDialog = document.getElementById('vault-sync-dialog');
@@ -5231,16 +5241,27 @@ function initializeGaiaLibrary() {
         const showAll = state.selectedVaultId === null && state.selectedPlaylistId === null;
         if (sidebarVaultList) {
             sidebarVaultList.replaceChildren();
-            const addSidebarVault = (value, label, selected) => {
+            const addSidebarVault = (value, label, selected, vaultObj = null) => {
+                const isOffline = Boolean(vaultObj && vaultObj.online === false);
                 const item = document.createElement('button');
                 item.type = 'button';
-                item.className = `sidebar-nav-item${selected ? ' active' : ''}`;
+                item.className = `sidebar-nav-item${selected ? ' active' : ''}${isOffline ? ' is-vault-offline' : ''}`;
                 item.setAttribute('role', 'listitem');
                 item.setAttribute('aria-current', selected ? 'true' : 'false');
+                if (isOffline) {
+                    const vol = vaultObj?.volume_label ? ` (${vaultObj.volume_label})` : '';
+                    item.title = `Offline${vol} — read-only cached view`;
+                }
                 const text = document.createElement('span');
                 text.className = 'sidebar-nav-item-label';
                 text.textContent = label;
                 item.appendChild(text);
+                if (isOffline) {
+                    const badge = document.createElement('span');
+                    badge.className = 'vault-offline-badge';
+                    badge.textContent = 'Offline';
+                    item.appendChild(badge);
+                }
                 item.addEventListener('click', () => selectVaultOption(value));
                 sidebarVaultList.appendChild(item);
             };
@@ -5248,7 +5269,7 @@ function initializeGaiaLibrary() {
             addSidebarVault(null, 'Show all', showAll);
             state.vaults.forEach(vault => {
                 const isSelectedVault = state.selectedPlaylistId === null && vault.id === state.selectedVaultId;
-                addSidebarVault(vault.id, vault.name, isSelectedVault);
+                addSidebarVault(vault.id, vault.name, isSelectedVault, vault);
 
                 const mirrors = Array.isArray(vault.mirrors) ? vault.mirrors : [];
                 const topFolders = isSelectedVault
@@ -5345,35 +5366,75 @@ function initializeGaiaLibrary() {
         }
     }
 
+    function updateOfflineVaultUI() {
+        const activeVault = selectedVault();
+        const isOffline = Boolean(activeVault && activeVault.online === false);
+        if (vaultOfflineBanner) {
+            vaultOfflineBanner.classList.toggle('hidden', !isOffline);
+            if (isOffline && vaultOfflineBannerText) {
+                const vol = activeVault?.volume_label || activeVault?.path || 'its storage drive';
+                vaultOfflineBannerText.textContent = `Offline — Connect "${vol}" to edit, import, play, or sync "${activeVault.name}". Read-only cached catalog.`;
+            }
+        }
+        if (activeVaultName) {
+            activeVaultName.classList.toggle('is-vault-offline', isOffline);
+        }
+        if (createProjectButton) createProjectButton.disabled = isOffline;
+        if (openImportButton) openImportButton.disabled = isOffline;
+        if (fileNewProjectButton) fileNewProjectButton.disabled = isOffline;
+        if (fileImportButton) fileImportButton.disabled = isOffline;
+        if (vaultMenuSyncButton) vaultMenuSyncButton.disabled = isOffline;
+    }
+
     function renderVaultMenu() {
         const activeVault = selectedVault();
         const activePlaylist = selectedPlaylist();
         const showAll = state.selectedVaultId === null && state.selectedPlaylistId === null;
+        const isActiveOffline = Boolean(activeVault && activeVault.online === false);
         if (activeVaultName) {
             if (activePlaylist) activeVaultName.textContent = `Playlist: ${activePlaylist.name}`;
-            else activeVaultName.textContent = activeVault?.name || 'Show all';
+            else if (activeVault) {
+                activeVaultName.textContent = isActiveOffline ? `${activeVault.name} (Offline)` : activeVault.name;
+            } else {
+                activeVaultName.textContent = 'Show all';
+            }
         }
         if (vaultMenuDeleteButton) {
-            vaultMenuDeleteButton.disabled = !activeVault || state.vaults.length <= 1;
-            vaultMenuDeleteButton.title = state.vaults.length <= 1 ? 'The last vault cannot be deleted' : 'Delete active vault';
+            vaultMenuDeleteButton.disabled = !activeVault || state.vaults.length <= 1 || isActiveOffline;
+            vaultMenuDeleteButton.title = isActiveOffline
+                ? 'Connect the offline vault to delete, or use Detach from workspace'
+                : (state.vaults.length <= 1 ? 'The last vault cannot be deleted' : 'Delete active vault');
+        }
+        if (vaultMenuDetachButton) {
+            const canDetach = Boolean(activeVault && activeVault.is_portable && state.vaults.length > 1);
+            vaultMenuDetachButton.classList.toggle('hidden', !activeVault?.is_portable);
+            vaultMenuDetachButton.disabled = !canDetach;
         }
         if (vaultMenuOptionsButton) vaultMenuOptionsButton.disabled = !activeVault;
         if (playlistMenuRenameButton) playlistMenuRenameButton.disabled = !activePlaylist;
         if (playlistMenuDeleteButton) playlistMenuDeleteButton.disabled = !activePlaylist;
+        updateOfflineVaultUI();
 
         renderSidebar();
 
         if (!vaultMenuList) return;
         vaultMenuList.replaceChildren();
-        const addOption = (value, label, selected) => {
+        const addOption = (value, label, selected, vaultObj = null) => {
+            const isOffline = Boolean(vaultObj && vaultObj.online === false);
             const option = document.createElement('button');
             option.type = 'button';
-            option.className = `vault-menu-option sin-menu-item${selected ? ' active' : ''}`;
+            option.className = `vault-menu-option sin-menu-item${selected ? ' active' : ''}${isOffline ? ' is-vault-offline' : ''}`;
             option.setAttribute('role', 'option');
             option.setAttribute('aria-selected', String(selected));
             const text = document.createElement('span');
             text.textContent = label;
             option.append(text);
+            if (isOffline) {
+                const badge = document.createElement('span');
+                badge.className = 'vault-offline-badge';
+                badge.textContent = 'Offline';
+                option.append(badge);
+            }
             option.addEventListener('click', event => {
                 event.stopPropagation();
                 selectVaultOption(value);
@@ -5389,7 +5450,7 @@ function initializeGaiaLibrary() {
             divider.setAttribute('aria-hidden', 'true');
             vaultMenuList.appendChild(divider);
         }
-        state.vaults.forEach(vault => addOption(vault.id, vault.name, state.selectedPlaylistId === null && vault.id === state.selectedVaultId));
+        state.vaults.forEach(vault => addOption(vault.id, vault.name, state.selectedPlaylistId === null && vault.id === state.selectedVaultId, vault));
     }
 
     function renderVaultDialogMirrors() {
@@ -5435,30 +5496,68 @@ function initializeGaiaLibrary() {
         if (mode === 'rename' && !activeVault) return;
         vaultDialogMode = mode;
         state.stagedVaultMirrors = [];
+        const isAttach = mode === 'attach';
+        const isRename = mode === 'rename';
+        const isOfflineRename = isRename && activeVault?.online === false;
         if (vaultMirrorSourceInput) vaultMirrorSourceInput.value = '';
         if (vaultMirrorTargetInput) vaultMirrorTargetInput.value = '';
         if (vaultMirrorModeSelect) vaultMirrorModeSelect.value = 'reference_1to1';
-        if (vaultDialogEyebrow) vaultDialogEyebrow.textContent = mode === 'rename' ? 'Vault options' : 'New vault';
-        if (vaultDialogTitle) vaultDialogTitle.textContent = mode === 'rename' ? 'Vault options' : 'Create a vault';
-        if (vaultDialogSubmit) vaultDialogSubmit.textContent = mode === 'rename' ? 'Save changes' : 'Create vault';
+        if (vaultDialogEyebrow) {
+            vaultDialogEyebrow.textContent = isRename ? 'Vault options' : (isAttach ? 'Portable / Existing' : 'New vault');
+        }
+        if (vaultDialogTitle) {
+            vaultDialogTitle.textContent = isRename ? 'Vault options' : (isAttach ? 'Attach existing vault' : 'Create a vault');
+        }
+        if (vaultDialogSubmit) {
+            vaultDialogSubmit.textContent = isRename ? 'Save changes' : (isAttach ? 'Attach vault' : 'Create vault');
+            vaultDialogSubmit.disabled = isOfflineRename;
+        }
         if (vaultNameInput) {
-            vaultNameInput.value = mode === 'rename' ? activeVault.name : '';
-            vaultNameInput.select();
+            vaultNameInput.value = isRename ? activeVault.name : '';
+            vaultNameInput.required = !isAttach;
+            vaultNameInput.placeholder = isAttach ? 'Optional display name (defaults to folder name)' : '';
+            vaultNameInput.disabled = isOfflineRename;
+            if (isRename) vaultNameInput.select();
         }
         if (vaultPathInput) {
-            vaultPathInput.value = mode === 'rename' ? activeVault.path : '';
+            vaultPathInput.value = isRename ? activeVault.path : '';
             vaultPathInput.title = vaultPathInput.value || 'GAIA will use its standard asset folder';
+            vaultPathInput.placeholder = isAttach ? 'Choose existing vault folder…' : 'Default GAIA asset folder';
         }
-        if (vaultPathLabel) vaultPathLabel.textContent = mode === 'rename' ? 'Vault path' : 'Storage root';
-        if (vaultPathAction) vaultPathAction.textContent = mode === 'rename' ? 'Migrate' : 'Choose storage root';
+        if (vaultPathLabel) {
+            vaultPathLabel.textContent = isRename ? 'Vault path' : (isAttach ? 'Existing vault folder' : 'Storage root');
+        }
+        if (vaultPathAction) {
+            vaultPathAction.textContent = isRename ? 'Migrate' : (isAttach ? 'Choose vault folder' : 'Choose storage root');
+            vaultPathAction.disabled = isOfflineRename;
+        }
+        if (vaultRelocateAction) {
+            vaultRelocateAction.classList.toggle('hidden', !isRename);
+            vaultRelocateAction.disabled = false;
+        }
         if (vaultPathHelp) {
-            vaultPathHelp.textContent = mode === 'rename'
-                ? 'Migration moves the complete vault and updates every tracked managed path.'
-                : 'GAIA creates a storage-key folder for this vault inside the selected root. Leave it unchanged to use the standard asset folder.';
+            vaultPathHelp.textContent = isRename
+                ? 'Migrate moves the vault files to a new root; Relocate rebinds the path if you moved/renamed the folder externally.'
+                : (isAttach
+                    ? 'Attaches an existing vault folder (for example on a portable SSD) as a shared portable vault without copying files.'
+                    : 'GAIA creates a storage-key folder for this vault inside the selected root. Leave it unchanged to use the standard asset folder.');
         }
-        if (vaultPreviewSelect) vaultPreviewSelect.value = mode === 'rename' ? activeVault.preview : 'quick';
+        if (vaultPreviewSelect) {
+            vaultPreviewSelect.value = isRename ? activeVault.preview : 'quick';
+            vaultPreviewSelect.disabled = isOfflineRename;
+        }
+        if (vaultPortableRow) {
+            vaultPortableRow.classList.toggle('hidden', isAttach);
+        }
+        if (vaultPortableCheckbox) {
+            vaultPortableCheckbox.checked = isRename ? Boolean(activeVault.is_portable) : false;
+            vaultPortableCheckbox.disabled = isOfflineRename;
+        }
+        if (vaultMirrorsSection) {
+            vaultMirrorsSection.classList.toggle('hidden', isAttach);
+        }
         renderVaultDialogMirrors();
-        if (mode === 'rename' && activeVault?.id) {
+        if (isRename && activeVault?.id) {
             fetch(`/vaults/${activeVault.id}/mirrors`)
                 .then(res => res.ok ? res.json() : null)
                 .then(mirrors => {
@@ -5473,7 +5572,8 @@ function initializeGaiaLibrary() {
         vaultDialogResult?.classList.add('hidden');
         vaultDialogResult.textContent = '';
         vaultDialog?.showModal();
-        vaultNameInput?.focus();
+        if (isAttach) vaultPathAction?.focus();
+        else vaultNameInput?.focus();
     }
 
     function showVaultDialogError(message) {
@@ -5483,8 +5583,8 @@ function initializeGaiaLibrary() {
         vaultDialogResult.classList.remove('hidden');
     }
 
-    async function createVaultRecord(name, path = null, preview = 'quick', mirrors = null) {
-        const payload = { name, description: null, path: path || null, preview };
+    async function createVaultRecord(name, path = null, preview = 'quick', mirrors = null, isPortable = false) {
+        const payload = { name, description: null, path: path || null, preview, is_portable: Boolean(isPortable) };
         if (Array.isArray(mirrors) && mirrors.length) {
             payload.mirrors = mirrors;
         }
@@ -5501,16 +5601,23 @@ function initializeGaiaLibrary() {
     async function submitVaultDialog(event) {
         event.preventDefault();
         const name = vaultNameInput?.value.trim() || '';
-        if (!name) {
+        if (vaultDialogMode !== 'attach' && !name) {
             showVaultDialogError('Enter a vault name.');
             vaultNameInput?.focus();
             return;
         }
         const activeVault = selectedVault();
         if (vaultDialogMode === 'rename' && !activeVault) return;
+        if (vaultDialogMode === 'attach' && !(vaultPathInput?.value.trim())) {
+            showVaultDialogError('Choose the existing vault folder to attach.');
+            vaultPathAction?.focus();
+            return;
+        }
         if (vaultDialogSubmit) {
             vaultDialogSubmit.disabled = true;
-            vaultDialogSubmit.textContent = vaultDialogMode === 'rename' ? 'Saving…' : 'Creating…';
+            vaultDialogSubmit.textContent = vaultDialogMode === 'rename'
+                ? 'Saving…'
+                : (vaultDialogMode === 'attach' ? 'Attaching…' : 'Creating…');
         }
         try {
             if (vaultDialogMode === 'rename') {
@@ -5521,11 +5628,27 @@ function initializeGaiaLibrary() {
                         name,
                         description: activeVault.description || null,
                         preview: vaultPreviewSelect?.value || 'quick',
+                        is_portable: Boolean(vaultPortableCheckbox?.checked),
                     }),
                 });
                 const updated = await response.json().catch(() => ({}));
                 if (!response.ok) throw new Error(updated.detail || 'Could not rename vault');
                 state.vaults = state.vaults.map(vault => vault.id === updated.id ? updated : vault);
+            } else if (vaultDialogMode === 'attach') {
+                const response = await fetch('/vaults/attach', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        path: vaultPathInput.value.trim(),
+                        name: name || null,
+                        preview: vaultPreviewSelect?.value || 'quick',
+                    }),
+                });
+                const attached = await response.json().catch(() => ({}));
+                if (!response.ok) throw new Error(attached.detail || 'Could not attach vault');
+                state.vaults.push(attached);
+                state.selectedVaultId = attached.id;
+                state.importVaultId = attached.id;
             } else {
                 const pendingSource = vaultMirrorSourceInput?.value.trim();
                 const stagedMirrors = Array.isArray(state.stagedVaultMirrors) ? [...state.stagedVaultMirrors] : [];
@@ -5542,6 +5665,7 @@ function initializeGaiaLibrary() {
                     vaultPathInput?.value.trim() || null,
                     vaultPreviewSelect?.value || 'quick',
                     stagedMirrors,
+                    Boolean(vaultPortableCheckbox?.checked),
                 );
                 state.vaults.push(vault);
                 state.selectedVaultId = vault.id;
@@ -5558,8 +5682,74 @@ function initializeGaiaLibrary() {
         } finally {
             if (vaultDialogSubmit) {
                 vaultDialogSubmit.disabled = false;
-                vaultDialogSubmit.textContent = vaultDialogMode === 'rename' ? 'Save changes' : 'Create vault';
+                vaultDialogSubmit.textContent = vaultDialogMode === 'rename'
+                    ? 'Save changes'
+                    : (vaultDialogMode === 'attach' ? 'Attach vault' : 'Create vault');
             }
+        }
+    }
+
+    async function relocateActiveVault(path) {
+        const activeVault = selectedVault();
+        if (!activeVault || !path) return;
+        try {
+            const response = await fetch(`/vaults/${activeVault.id}/relocate`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ path }),
+            });
+            const updated = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(updated.detail || 'Could not relocate vault');
+            state.vaults = state.vaults.map(vault => vault.id === updated.id ? updated : vault);
+            if (vaultPathInput) {
+                vaultPathInput.value = updated.path;
+                vaultPathInput.title = updated.path;
+            }
+            if (vaultDialog?.open) vaultDialog.close();
+            renderVaults();
+            await loadLibrary({ force: true, resetNested: true });
+            scheduleVaultSyncCheck(updated.id, 120);
+        } catch (error) {
+            if (vaultDialog?.open) showVaultDialogError(error.message || 'Could not relocate vault');
+            else window.alert(error.message || 'Could not relocate vault');
+        }
+    }
+
+    async function retryPortableSync() {
+        const activeVault = selectedVault();
+        if (!activeVault) return;
+        try {
+            const response = await fetch(`/vaults/${activeVault.id}/portable-sync`, { method: 'POST' });
+            const updated = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(updated.detail || 'Vault is still offline');
+            state.vaults = state.vaults.map(vault => vault.id === updated.id ? updated : vault);
+            renderVaults();
+            await loadLibrary({ force: true, resetNested: true });
+            scheduleVaultSyncCheck(updated.id, 120);
+        } catch (error) {
+            window.alert(error.message || 'Vault is still offline');
+        }
+    }
+
+    async function detachActiveVault() {
+        const activeVault = selectedVault();
+        if (!activeVault || state.vaults.length <= 1) return;
+        if (!window.confirm(`Detach "${activeVault.name}" from this workspace?\n\nOnly local database entries are removed — files on disk will NOT be touched.`)) return;
+        try {
+            const response = await fetch(`/vaults/${activeVault.id}/detach`, { method: 'POST' });
+            const result = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(result.detail || 'Could not detach vault');
+            state.vaults = state.vaults.filter(vault => vault.id !== activeVault.id);
+            state.selectedVaultId = null;
+            if (state.importVaultId === activeVault.id) state.importVaultId = state.vaults[0]?.id ?? null;
+            reconcileFilterSelection();
+            renderVaults();
+            renderFilterUI();
+            renderAssets();
+            loadLibrary({ force: true, resetNested: true });
+        } catch (error) {
+            window.alert(error.message || 'Could not detach vault');
+            renderVaultMenu();
         }
     }
 
@@ -6294,13 +6484,30 @@ function initializeGaiaLibrary() {
         closeAppMenus();
         openVaultDialog('create');
     });
+    vaultMenuAttachButton?.addEventListener('click', () => {
+        closeAppMenus();
+        openVaultDialog('attach');
+    });
     vaultMenuOptionsButton?.addEventListener('click', () => {
         closeAppMenus();
         openVaultDialog('rename');
     });
+    vaultMenuDetachButton?.addEventListener('click', () => {
+        closeAppMenus();
+        detachActiveVault();
+    });
     vaultMenuDeleteButton?.addEventListener('click', () => {
         closeAppMenus();
         deleteActiveVault();
+    });
+    vaultRelocateAction?.addEventListener('click', () => {
+        openVaultPathPicker('relocate');
+    });
+    vaultOfflineRetryButton?.addEventListener('click', () => {
+        retryPortableSync();
+    });
+    vaultOfflineRelocateButton?.addEventListener('click', () => {
+        openVaultPathPicker('relocate');
     });
     vaultMenuSyncButton?.addEventListener('click', () => {
         closeAppMenus();
@@ -7205,6 +7412,7 @@ function initializeGaiaLibrary() {
         createImportVault,
         createImportJob,
         migrateActiveVault,
+        relocateActiveVault,
         inspectProjectImportSource,
         addProjectImportResults,
         finishProjectCreationImport,

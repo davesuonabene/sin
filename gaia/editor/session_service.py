@@ -139,11 +139,14 @@ def save_project_session(
     data: dict[str, Any],
 ) -> dict[str, Any]:
     """Strictly persist a project's session; non-projects and mismatched engines are rejected."""
+    from .. import portable_vaults
+
     item = crud.get_item(db, project_id)
     if not item:
         raise ValueError("Project not found")
     if not isinstance(item, models.ProjectItem):
         raise ValueError("Only projects can save an editor session; create a project first")
+    portable_vaults.ensure_vault_online(db, item.vault_id)
 
     project_engine = getattr(item, "editor_engine", None) or "sin"
     requested_engine = (engine_id or "").strip().lower()
@@ -164,6 +167,7 @@ def save_project_session(
         "data": merged,
     }
     project_manifest.write_project_session(db, item.id, new_envelope)
+    portable_vaults.sync_after_mutation(db, item.vault_id)
     return {
         "status": "saved",
         "project_id": item.id,

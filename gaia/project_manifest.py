@@ -249,6 +249,9 @@ def _timestamp(value: Any) -> str | None:
 
 
 def _path_descriptor(project: models.ProjectItem, item: models.Item) -> dict[str, str]:
+    from core import portable_paths
+    from . import vaults
+
     item_path = Path(item.absolute_path).resolve()
     project_root = Path(project.absolute_path).resolve()
     try:
@@ -257,6 +260,16 @@ def _path_descriptor(project: models.ProjectItem, item: models.Item) -> dict[str
             "relative_path": item_path.relative_to(project_root).as_posix(),
         }
     except ValueError:
+        proj_vault = getattr(project, "vault", None)
+        if proj_vault and getattr(proj_vault, "is_portable", False):
+            v_store = vaults.vault_store(proj_vault).resolve()
+            uri = portable_paths.to_portable_uri(item_path, vault_store=v_store)
+            if uri.startswith(("vault://", "volume://")):
+                return {
+                    "scope": "portable",
+                    "portable_path": uri,
+                    "absolute_path": uri,
+                }
         return {
             "scope": "library",
             "absolute_path": str(item_path),
@@ -601,13 +614,21 @@ def _sync_project_manifest_locked(
 
 def migrate_v1_project_layouts(db: Session) -> dict[str, Any]:
     """Migrate legacy project layouts to the canonical project.json and files/ layout."""
-    from . import vaults
+    from . import portable_vaults, vaults
 
     migrated_projects = 0
     moved_files_count = 0
     path_rewrites = []
 
+    offline_vault_ids = {
+        v.id
+        for v in db.query(models.Vault).all()
+        if getattr(v, "is_portable", False) and not portable_vaults.is_vault_online(v)
+    }
+
     for project in db.query(models.ProjectItem).all():
+        if project.vault_id in offline_vault_ids:
+            continue
         project_root = Path(project.absolute_path).resolve()
         if not project_root.is_dir():
             continue

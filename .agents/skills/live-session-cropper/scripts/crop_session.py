@@ -94,7 +94,7 @@ def compute_fast_envelope(
     bps = bps_map.get(subtype)
     chunk_info = find_wav_data_chunk(path) if bps else None
 
-    if bps and chunk_info is not None:
+    if bps and chunk_info is not None and hasattr(os, "pread"):
         data_off, data_sz = chunk_info
         frame_bytes = bps * ch
         max_valid_off = data_off + data_sz
@@ -184,7 +184,17 @@ def extract_project_stems(graph: dict, project_dir: pathlib.Path) -> list[dict[s
     nodes = {n["id"]: n for n in graph.get("nodes", [])}
     conns = graph.get("connections", [])
     src_to_ch = {c["from"]: c["to"] for c in conns if c.get("type", "audio") == "audio"}
-    ch_to_grp = {c["from"]: c["to"] for c in conns if c.get("type", "audio") == "audio"}
+    downstream = {c["from"]: c["to"] for c in conns if c.get("type", "audio") == "audio"}
+
+    def _resolve_group_bus(start_id: str | None) -> tuple[str, str]:
+        cur = start_id
+        seen: set[str] = set()
+        while cur and cur not in seen:
+            seen.add(cur)
+            if cur in ("grp-drums", "grp-melodics", "grp-vocals"):
+                return cur, cur.replace("grp-", "")
+            cur = downstream.get(cur)
+        return "", "melodics"
 
     stems: list[dict[str, Any]] = []
     for node in graph.get("nodes", []):
@@ -193,10 +203,7 @@ def extract_project_stems(graph: dict, project_dir: pathlib.Path) -> list[dict[s
         props = node.get("properties") or {}
         src_id = node["id"]
         ch_id = src_to_ch.get(src_id)
-        grp_id = ch_to_grp.get(ch_id, "") if ch_id else ""
-        grp_name = grp_id.replace("grp-", "") if grp_id.startswith("grp-") else "melodics"
-        if grp_name not in ("drums", "melodics", "vocals"):
-            grp_name = "melodics"
+        grp_id, grp_name = _resolve_group_bus(downstream.get(ch_id) if ch_id else None)
 
         fp = resolve_sample_path(str(props.get("filepath") or ""), project_dir)
         info = sf.info(str(fp))

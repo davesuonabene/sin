@@ -66,13 +66,19 @@ class DeletionContext:
     deleted_item_ids: set[int] = field(default_factory=set)
 
     def _vault_store(self, vault_id: int) -> Path:
+        from . import portable_vaults
+
         vault = vaults.get_vault(self.db, vault_id)
         if not vault:
             raise DeletionError("Owning vault not found")
+        portable_vaults.ensure_vault_online(self.db, vault)
         return vaults.vault_store(vault).resolve()
 
     def stage_item(self, item: models.Item) -> StagedSnapshot | None:
         """Move a managed item aside until the database transaction commits."""
+        from . import portable_vaults
+
+        portable_vaults.ensure_vault_online(self.db, item.vault_id)
         if getattr(item, "storage_mode", "managed") == "external_reference":
             # External references own database state, never the referenced bytes.
             return None
@@ -385,7 +391,27 @@ def delete_entries(
 
     context = DeletionContext(db)
     deleted_with_order: list[tuple[int, dict]] = []
+    affected_vault_ids: set[int] = set()
     try:
+        for target in sorted(
+            unique_targets.values(),
+            key=lambda value: (value.priority, value.request_index),
+        ):
+            if getattr(target.locator, "kind", None) == "item":
+                it = db.query(models.Item).filter(models.Item.id == target.locator.item_id).first()
+                if it and it.vault_id is not None:
+                    affected_vault_ids.add(int(it.vault_id))
+            elif getattr(target.locator, "kind", None) == "reference":
+                pr = db.query(models.Item).filter(models.Item.id == target.locator.project_id).first()
+                if pr and pr.vault_id is not None:
+                    affected_vault_ids.add(int(pr.vault_id))
+            elif getattr(target.locator, "kind", None) == "content":
+                col = db.query(models.Item).filter(models.Item.id == target.locator.collection_id).first()
+                if col and col.vault_id is not None:
+                    affected_vault_ids.add(int(col.vault_id))
+        from . import portable_vaults
+        for vid in affected_vault_ids:
+            portable_vaults.ensure_vault_online(db, vid)
         for target in sorted(
             unique_targets.values(),
             key=lambda value: (value.priority, value.request_index),
@@ -404,6 +430,7 @@ def delete_entries(
             project_service.sync_project_manifest(db, project_id)
         except (ValueError, OSError) as exc:
             warnings.append(f"Project {project_id} manifest could not be refreshed: {exc}")
+    portable_vaults.sync_after_mutation(db, affected_vault_ids)
 
     return {
         "status": "success",

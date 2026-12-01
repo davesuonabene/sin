@@ -2,7 +2,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response
 from sqlalchemy.orm import Session
 from typing import List
 
-from .. import database, mirrors, models, reconciler, schemas, vaults
+from .. import database, mirrors, models, portable_vaults, reconciler, schemas, vaults
 
 router = APIRouter(prefix="/vaults", tags=["vaults"])
 
@@ -25,6 +25,19 @@ def create_vault(request: schemas.VaultCreate, db: Session = Depends(database.ge
             request.path,
             request.preview,
             mirrors_list=request.mirrors,
+            is_portable=request.is_portable,
+        )
+    except (ValueError, OSError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+@router.post("/attach", response_model=schemas.Vault)
+def attach_vault(request: schemas.VaultAttach, db: Session = Depends(database.get_db)):
+    try:
+        return vaults.attach_vault(
+            db,
+            request.path,
+            name=request.name,
+            preview=request.preview,
         )
     except (ValueError, OSError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -38,7 +51,10 @@ def update_vault(vault_id: int, request: schemas.VaultUpdate, db: Session = Depe
             request.name.strip(),
             request.description,
             request.preview,
+            is_portable=request.is_portable,
         )
+    except portable_vaults.VaultOfflineError:
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -47,8 +63,51 @@ def update_vault(vault_id: int, request: schemas.VaultUpdate, db: Session = Depe
 def migrate_vault(vault_id: int, request: schemas.VaultMigrate, db: Session = Depends(database.get_db)):
     try:
         return vaults.migrate_vault(db, vault_id, request.path)
+    except portable_vaults.VaultOfflineError:
+        raise
     except (ValueError, OSError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/{vault_id}/relocate", response_model=schemas.Vault)
+def relocate_vault(vault_id: int, request: schemas.VaultRelocate, db: Session = Depends(database.get_db)):
+    try:
+        return vaults.relocate_vault(db, vault_id, request.path)
+    except (ValueError, OSError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/{vault_id}/detach", status_code=status.HTTP_204_NO_CONTENT)
+def detach_vault(vault_id: int, db: Session = Depends(database.get_db)):
+    try:
+        vaults.detach_vault(db, vault_id)
+    except (ValueError, OSError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/{vault_id}/portable-sync", response_model=schemas.Vault)
+def portable_sync_vault(vault_id: int, db: Session = Depends(database.get_db)):
+    from core import portable_paths
+    portable_paths.invalidate_volume_cache()
+    vault = db.query(models.Vault).filter(models.Vault.id == vault_id).first()
+    if not vault:
+        raise HTTPException(status_code=404, detail="Vault not found")
+    if getattr(vault, "is_portable", False):
+        if not portable_vaults.is_vault_online(vault):
+            portable_vaults.try_auto_relocate_vault(db, vault)
+        if not portable_vaults.is_vault_online(vault):
+            raise portable_vaults.VaultOfflineError(
+                f"Portable vault '{vault.name}' is offline — connect '{vault.volume_label or vault.path}' or relocate its path."
+            )
+        store = vaults.vault_store(vault).resolve()
+        doc = portable_vaults.read_vault_manifest(store)
+        if doc and int(doc.get("rev") or 0) > int(vault.portable_rev or 0):
+            portable_vaults.sync_from_portable_manifest(db, vault, reset_local=True)
+        else:
+            portable_vaults.export_portable_vault_manifest(db, vault.id, bump_rev=False)
+        db.refresh(vault)
+    return vaults._populate(vault)
 
 
 @router.post("/{vault_id}/place-items")
@@ -59,6 +118,8 @@ def place_items_in_vault(
 ):
     try:
         return vaults.place_items_in_vault(db, vault_id, req.item_ids, req.mode, source_context_ids=req.source_context_ids)
+    except portable_vaults.VaultOfflineError:
+        raise
     except (ValueError, OSError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -76,6 +137,8 @@ def delete_vault(
             delete_contents=delete_contents,
             background_tasks=background_tasks,
         )
+    except portable_vaults.VaultOfflineError:
+        raise
     except (ValueError, OSError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return Response(status_code=status.HTTP_204_NO_CONTENT)
@@ -99,6 +162,8 @@ def reconcile_all_vaults_endpoint(
 ):
     try:
         return reconciler.reconcile_all_vaults(db, request)
+    except portable_vaults.VaultOfflineError:
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -123,6 +188,8 @@ def reconcile_vault_endpoint(
         return reconciler.reconcile_all_vaults(db, request)
     try:
         return reconciler.reconcile_vault(db, vault_id, request)
+    except portable_vaults.VaultOfflineError:
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -142,6 +209,8 @@ def create_vault_mirror(
 ):
     try:
         return mirrors.create_mirror(db, vault_id, request)
+    except portable_vaults.VaultOfflineError:
+        raise
     except (ValueError, OSError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -155,6 +224,8 @@ def update_vault_mirror(
 ):
     try:
         return mirrors.update_mirror(db, vault_id, mirror_id, request)
+    except portable_vaults.VaultOfflineError:
+        raise
     except (ValueError, OSError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -168,6 +239,8 @@ def delete_vault_mirror(
 ):
     try:
         return mirrors.delete_mirror(db, vault_id, mirror_id, untrack_uncollected=untrack_uncollected)
+    except portable_vaults.VaultOfflineError:
+        raise
     except (ValueError, OSError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -190,6 +263,8 @@ def sync_vault_mirror(
         raise HTTPException(status_code=404, detail="Mirror not found")
     try:
         return mirrors.sync_mirror(db, mirror)
+    except portable_vaults.VaultOfflineError:
+        raise
     except (ValueError, OSError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

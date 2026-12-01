@@ -292,6 +292,13 @@ def _bind_functions(lib: ctypes.CDLL) -> None:
         ]
         lib.sin_engine_read_stage_meters.restype = ctypes.c_uint32
 
+    if hasattr(lib, "sin_engine_read_stage_input_peaks"):
+        lib.sin_engine_read_stage_input_peaks.argtypes = [
+            c_void_p,
+            ctypes.POINTER(_SinStageMeter), ctypes.c_uint32,
+        ]
+        lib.sin_engine_read_stage_input_peaks.restype = ctypes.c_uint32
+
 
 def load_native_library(reload_if_missing: bool = False) -> Optional[ctypes.CDLL]:
     global _LIB_CACHE, _LIB_LOAD_ATTEMPTED
@@ -753,12 +760,13 @@ class SinAudioEngine:
                 float(end_sec),
             )
 
-    def read_stage_meters(self) -> Dict[str, Dict[int, float]]:
-        if not self._handle or not hasattr(self._lib, "sin_engine_read_stage_meters"):
+    def _read_stage_table(self, fn_name: str, decimals: int) -> Dict[str, Dict[int, float]]:
+        if not self._handle or not hasattr(self._lib, fn_name):
             return {}
         arr = (_SinStageMeter * SIN_MAX_STAGE_METERS)()
+        fn = getattr(self._lib, fn_name)
         sc = min(
-            int(self._lib.sin_engine_read_stage_meters(self._handle, arr, SIN_MAX_STAGE_METERS)),
+            int(fn(self._handle, arr, SIN_MAX_STAGE_METERS)),
             SIN_MAX_STAGE_METERS,
         )
         out: Dict[str, Dict[int, float]] = {}
@@ -766,18 +774,26 @@ class SinAudioEngine:
             bid = int(arr[i].bus_id)
             key = self._bus_key_map.get(bid, str(bid))
             sidx = int(arr[i].stage_index)
-            val = round(float(arr[i].meter_value), 3)
+            val = round(float(arr[i].meter_value), decimals)
             out.setdefault(key, {})[sidx] = val
         return out
+
+    def read_stage_meters(self) -> Dict[str, Dict[int, float]]:
+        return self._read_stage_table("sin_engine_read_stage_meters", 3)
+
+    def read_stage_input_peaks(self) -> Dict[str, Dict[int, float]]:
+        return self._read_stage_table("sin_engine_read_stage_input_peaks", 4)
 
     def read_telemetry(self, include_scope: bool = False) -> Dict[str, object]:
         hdr = _SinTelemetry()
         bus_peaks_arr = (_SinBusPeak * 256)()
         bus_rms_arr = (_SinBusRms * 256)()
         stage_arr = (_SinStageMeter * SIN_MAX_STAGE_METERS)()
+        stage_in_arr = (_SinStageMeter * SIN_MAX_STAGE_METERS)()
         scope_arr = (ctypes.c_float * 128)() if include_scope else None
         rms_count = 0
         stage_count = 0
+        stage_in_count = 0
         if self._handle:
             self._lib.sin_engine_read_telemetry(
                 self._handle,
@@ -792,6 +808,11 @@ class SinAudioEngine:
             if hasattr(self._lib, "sin_engine_read_stage_meters"):
                 stage_count = min(
                     int(self._lib.sin_engine_read_stage_meters(self._handle, stage_arr, SIN_MAX_STAGE_METERS)),
+                    SIN_MAX_STAGE_METERS,
+                )
+            if hasattr(self._lib, "sin_engine_read_stage_input_peaks"):
+                stage_in_count = min(
+                    int(self._lib.sin_engine_read_stage_input_peaks(self._handle, stage_in_arr, SIN_MAX_STAGE_METERS)),
                     SIN_MAX_STAGE_METERS,
                 )
         peaks_by_key: Dict[str, float] = {}
@@ -819,6 +840,14 @@ class SinAudioEngine:
             val = round(float(stage_arr[i].meter_value), 3)
             stage_meters_by_key.setdefault(key, {})[sidx] = val
 
+        stage_in_peaks_by_key: Dict[str, Dict[int, float]] = {}
+        for i in range(stage_in_count):
+            bid = int(stage_in_arr[i].bus_id)
+            key = self._bus_key_map.get(bid, str(bid))
+            sidx = int(stage_in_arr[i].stage_index)
+            val = round(float(stage_in_arr[i].meter_value), 4)
+            stage_in_peaks_by_key.setdefault(key, {})[sidx] = val
+
         payload: Dict[str, object] = {
             "playhead_sec": round(float(hdr.playhead_seconds), 4),
             "duration_sec": round(float(hdr.duration_seconds), 4),
@@ -834,6 +863,7 @@ class SinAudioEngine:
             "bus_peaks": peaks_by_key,
             "bus_rms": rms_by_key,
             "stage_meters": stage_meters_by_key,
+            "stage_in_peaks": stage_in_peaks_by_key,
         }
         if include_scope and scope_arr is not None:
             payload["scope"] = [round(float(scope_arr[i]), 4) for i in range(128)]

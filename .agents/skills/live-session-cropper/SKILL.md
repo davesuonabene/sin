@@ -11,7 +11,7 @@ Use this skill to analyze long continuous live multitrack recordings in GAIA/SIN
 
 1. **Conservative Retention (`>= 30s`)**: Keep every musical segment of at least `30.0` seconds so short intros, transitions, and interludes are never silently dropped.
 2. **Split Only on True Full-Band Stops (`>= 15s` Gap)**: Bridge internal breakdowns, drum stops, or brief vocal pauses shorter than `15.0` seconds. Never artificially chop an unbroken live jam mid-groove.
-3. **High-Precision Edge Refinement (`0.1s`)**: After coarse `1.0s` strided `os.pread` scanning, refine each segment's start and end with `0.1s` RMS scanning (`±4.0s` window) to anchor cuts to the exact first and last musical transient.
+3. **High-Precision Edge Refinement (`0.1s`)**: After coarse `1.0s` strided scanning (`os.pread` on POSIX, `soundfile.SoundFile` fallback on Windows) with transitive sub-bus group resolution (`OHs -> grp-drums`), refine each segment's start and end with `0.1s` RMS scanning (`±4.0s` window) to anchor cuts to the exact first and last musical transient.
 4. **Generous Non-Overlapping Padding (`3.0s` Pre-Roll / `5.0s` Tail)**:
    - Subtract `3.0s` before the refined onset to preserve count-ins, pickups, and breath.
    - Add `5.0s` after the refined offset to preserve room reverb decay and applause tails.
@@ -24,7 +24,7 @@ Use this skill to analyze long continuous live multitrack recordings in GAIA/SIN
 
 ## CLI Workflow
 
-Run from the workspace root (`/Users/dave/Documents/GitHub/sin`) with `PYTHONPATH=.`:
+Run from the workspace root with `PYTHONPATH=.`:
 
 ```bash
 # 1. Dry-run analysis & inspect detected song boundaries (no DB/file writes)
@@ -42,4 +42,4 @@ PYTHONPATH=. .venv/bin/python .agents/skills/live-session-cropper/scripts/crop_s
 
 ## Handoff to `live-premix`
 
-After cropping is finalized (or as Stage 1 of a combined workflow), run the **`live-premix`** skill (`.agents/skills/live-premix/SKILL.md`) on the same `--project-id` targets to calibrate spectrum-measured Clean-up EQ, two-stage Gain Staging, peak-taming channel dynamics, stereo panning, Group Bus glue, and adaptive per-song snapshot overrides.
+After cropping is finalized (or as Stage 1 of a combined workflow), run the **`live-premix` v4.0** skill ([SKILL.md](file:///c:/web-projects/sin/.agents/skills/live-premix/SKILL.md)) on the same `--project-id` targets to build or extend the generalized selectable-jam Pre-Mix (`promote_reference_mix.py` / `premix_project.py`).

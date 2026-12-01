@@ -33,9 +33,11 @@ def list_checkpoints(db: Session, project_id: int) -> list[dict[str, Any]]:
 
 
 def create_checkpoint(db: Session, project_id: int, label: str | None = None) -> dict[str, Any]:
+    from .. import portable_vaults
     from . import session_service
 
     project = _get_project(db, project_id)
+    portable_vaults.ensure_vault_online(db, project.vault_id)
     current_session = session_service.get_or_init_project_session_envelope(db, project)
 
     checkpoint_id = f"chk-{uuid.uuid4().hex[:8]}"
@@ -87,7 +89,10 @@ def create_checkpoint(db: Session, project_id: int, label: str | None = None) ->
 
 
 def restore_checkpoint(db: Session, project_id: int, checkpoint_id: str) -> dict[str, Any]:
+    from .. import portable_vaults
+
     project = _get_project(db, project_id)
+    portable_vaults.ensure_vault_online(db, project.vault_id)
     checkpoints = list_checkpoints(db, project.id)
     entry = next((c for c in checkpoints if c.get("id") == checkpoint_id), None)
     if not entry:
@@ -117,7 +122,10 @@ def restore_checkpoint(db: Session, project_id: int, checkpoint_id: str) -> dict
 
 
 def delete_checkpoint(db: Session, project_id: int, checkpoint_id: str) -> list[dict[str, Any]]:
+    from .. import portable_vaults
+
     project = _get_project(db, project_id)
+    portable_vaults.ensure_vault_online(db, project.vault_id)
     checkpoints = list_checkpoints(db, project.id)
     entry = next((c for c in checkpoints if c.get("id") == checkpoint_id), None)
     if not entry:

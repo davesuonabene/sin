@@ -7,7 +7,7 @@
 import manifest from '../../../dsp_modules/manifest.json' with { type: 'json' };
 import { type FieldSchema } from '../fields/FieldSchema.ts';
 
-export type ProcessorParamKind = 'db' | 'hz' | 'ms' | 'ratio' | 'percent' | 'bool' | 'enum' | 'float';
+export type ProcessorParamKind = 'db' | 'hz' | 'ms' | 'ratio' | 'percent' | 'bool' | 'enum' | 'float' | 'pan';
 export type ProcessorParamScale = 'linear' | 'log';
 
 export interface ProcessorParamOption {

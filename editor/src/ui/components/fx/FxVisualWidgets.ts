@@ -17,9 +17,28 @@ import {
 export interface FxVisualHandle {
     element: HTMLElement;
     syncFromParams(): void;
-    updateMeter(meterValue: number): void;
+    updateMeter(meterValue: number, inputPeak?: number): void;
     refreshWaveform?(): void;
     destroy(): void;
+}
+
+export function readStageMeterDetail(
+    detail: unknown,
+    nodeId: string | number,
+    stageIndex: number
+): { meterValue: number; inputPeak: number | undefined } {
+    if (!detail || typeof detail !== 'object') {
+        return { meterValue: 0, inputPeak: undefined };
+    }
+    const raw = detail as Record<string, any>;
+    const meters = (raw.meters && typeof raw.meters === 'object') ? raw.meters : raw;
+    const inPeaks = (raw.inPeaks && typeof raw.inPeaks === 'object') ? raw.inPeaks : undefined;
+    const nodeKey = String(nodeId);
+    const nodeMeters = meters ? meters[nodeKey] : undefined;
+    const nodeInPeaks = inPeaks ? inPeaks[nodeKey] : undefined;
+    const meterValue = nodeMeters && nodeMeters[stageIndex] !== undefined ? Number(nodeMeters[stageIndex]) : 0;
+    const inputPeak = nodeInPeaks && nodeInPeaks[stageIndex] !== undefined ? Number(nodeInPeaks[stageIndex]) : undefined;
+    return { meterValue, inputPeak };
 }
 
 export interface FxVisualContext {
@@ -60,7 +79,8 @@ function makeParamPill(
     overrides?: PillOverrides
 ): { element: HTMLElement; sync: () => void } {
     const pill = document.createElement('div');
-    pill.className = 'fx-vis-param-pill';
+    const isBipolar = param.kind === 'pan' || (param.min < 0 && param.max > 0);
+    pill.className = isBipolar ? 'fx-vis-param-pill is-bipolar' : 'fx-vis-param-pill';
     pill.title = `${param.label} (drag horizontally, scroll, or double-click to type)`;
 
     const fill = document.createElement('span');
@@ -72,6 +92,10 @@ function makeParamPill(
     pill.append(fill, lbl, valEl);
 
     const defaultFormatVal = (v: number): string => {
+        if (param.kind === 'pan') {
+            if (Math.abs(v) < 0.005) return 'C';
+            return v < 0 ? `${v.toFixed(2)} L` : `+${v.toFixed(2)} R`;
+        }
         if (param.unit === '%') return `${Math.round(v)}%`;
         if (param.unit === 'Hz') return v >= 1000 ? `${(v / 1000).toFixed(2)}k` : `${Math.round(v)}`;
         if (param.unit === ':1') return `${v.toFixed(1)}:1`;
@@ -111,7 +135,14 @@ function makeParamPill(
         lbl.textContent = overrides?.label ? overrides.label() : param.label;
         const cur = readChainParamValue(ctx.module, param);
         valEl.textContent = overrides?.formatValue ? overrides.formatValue(cur) : defaultFormatVal(cur);
-        fill.style.width = `${toNorm(cur) * 100}%`;
+        const normPct = toNorm(cur) * 100;
+        if (param.kind === 'pan') {
+            fill.style.left = `${Math.min(50, normPct)}%`;
+            fill.style.width = `${Math.abs(normPct - 50)}%`;
+        } else {
+            fill.style.left = '0%';
+            fill.style.width = `${normPct}%`;
+        }
     };
     sync();
 
@@ -1172,7 +1203,7 @@ const SCOPE_PAUSED_MAX_WINDOW_SEC = 1.6;
  * Extracts a single-sided (rectified peak [0..inf]) zoomed column envelope from
  * already-calculated IRIDE peaks or AudioBuffer. Zero synthesis in JS.
  */
-function sampleUnipolarIrideColumns(
+export function sampleUnipolarIrideColumns(
     src: IrideWaveSource,
     outPeak: Float32Array,
     endTimeSec: number | null,
@@ -1192,8 +1223,11 @@ function sampleUnipolarIrideColumns(
             spanSec = Math.min(liveWindowSec, dur);
             startTime = endTimeSec - spanSec;
         } else {
-            // Zoomed static view while paused: focus on up to 1.6s starting at first active audio
-            spanSec = Math.min(SCOPE_PAUSED_MAX_WINDOW_SEC, dur);
+            // Zoomed static view while paused: focus on up to 1.6s starting at first active audio,
+            // but ensure coarse long-track overviews span enough columns to avoid collapsing into 1-2 bins.
+            const minResolvedCols = Math.min(srcCols, 96);
+            const minSpanForResolution = (minResolvedCols / srcCols) * dur;
+            spanSec = Math.min(dur, Math.max(SCOPE_PAUSED_MAX_WINDOW_SEC, minSpanForResolution));
             let firstActiveCol = 0;
             if (dur > spanSec) {
                 for (let c = 0; c < srcCols; c++) {
@@ -1203,12 +1237,18 @@ function sampleUnipolarIrideColumns(
                     }
                 }
             }
-            startTime = (firstActiveCol / srcCols) * dur;
+            startTime = Math.max(0, Math.min(Math.max(0, dur - spanSec), (firstActiveCol / srcCols) * dur));
         }
 
         for (let i = 0; i < N; i++) {
             const t = startTime + (i / (N - 1)) * spanSec;
-            const norm = (((t % dur) + dur) % dur) / dur;
+            if (t < 0) {
+                outPeak[i] = 0;
+                continue;
+            }
+            const norm = endTimeSec !== null
+                ? (t % dur) / dur
+                : Math.max(0, Math.min(1, t / dur));
             const pos = norm * (srcCols - 1);
             const c0 = Math.floor(pos);
             const c1 = Math.min(srcCols - 1, c0 + 1);
@@ -1243,14 +1283,19 @@ function sampleUnipolarIrideColumns(
                     }
                 }
             }
-            startTime = firstSample / sr;
+            startTime = Math.max(0, Math.min(Math.max(0, bufDur - spanSec), firstSample / sr));
         }
 
         const samplesPerCol = Math.max(1, Math.floor((spanSec / N) * sr));
         const stride = Math.max(1, Math.floor(samplesPerCol / 24));
 
         for (let i = 0; i < N; i++) {
-            const tCol = (((startTime + (i / N) * spanSec) % bufDur) + bufDur) % bufDur;
+            const tRaw = startTime + (i / N) * spanSec;
+            if (tRaw < 0) {
+                outPeak[i] = 0;
+                continue;
+            }
+            const tCol = (tRaw % bufDur);
             const sStart = Math.floor(tCol * sr);
             let pk = 0;
             for (let k = 0; k < samplesPerCol; k += stride) {
@@ -1301,6 +1346,9 @@ function createDynamicsScopeVisual(ctx: FxVisualContext, cfg: DynamicsScopeConfi
     const reducedY = new Float32Array(SCOPE_COLS);
     let ringHead = 0;
     let currentMeterDb = 0;
+    let currentInputPeak = 0;
+    let hasStageInputPeak = false;
+    let lastPlayTime = -1;
     let latestTelemetry: SignalTelemetry = defaultTransportClock.getTelemetry();
     let destroyed = false;
 
@@ -1378,12 +1426,19 @@ function createDynamicsScopeVisual(ctx: FxVisualContext, cfg: DynamicsScopeConfi
         const threshLin = dbToLin(threshDb);
         const threshY = ampToY(threshLin);
 
-        // Sample single-sided zoomed IRIDE wave
+        // Sample single-sided zoomed IRIDE wave (use live ring buffer when playing with stage telemetry or coarse overview)
         const src = resolveIrideWaveSource(ctx.node, latestTelemetry);
         const driveLin = cfg.getDriveGainLin();
         const totalInGain = (src.isPreFx ? getPreGainLin() : 1.0) * driveLin;
         const isPlaying = Boolean(latestTelemetry?.isPlaying);
-        const hasIrideWave = sampleUnipolarIrideColumns(
+        const srcPeakCols = src.peaks ? Math.floor(src.peaks.length / 2) : 0;
+        const peaksPerSec = (srcPeakCols > 0 && src.duration > 0) ? (srcPeakCols / src.duration) : 0;
+        const hasDenseLiveWave = Boolean(
+            (src.buffer && src.buffer.length > 0) ||
+            (peaksPerSec * SCOPE_LIVE_WINDOW_SEC >= 24)
+        );
+        const useLiveRing = isPlaying && (hasStageInputPeak || !hasDenseLiveWave);
+        const hasIrideWave = !useLiveRing && sampleUnipolarIrideColumns(
             src,
             colPeak,
             isPlaying ? latestTelemetry.time : null,
@@ -1393,16 +1448,9 @@ function createDynamicsScopeVisual(ctx: FxVisualContext, cfg: DynamicsScopeConfi
 
         let anySignal = false;
         for (let i = 0; i < SCOPE_COLS; i++) {
-            let pk: number;
-            if (hasIrideWave) {
-                pk = colPeak[i];
-                if (!src.isPreFx && isPlaying) {
-                    const grAtCol = grHistory[(ringHead + i) % SCOPE_COLS];
-                    if (grAtCol < -0.1) pk *= dbToLin(-grAtCol);
-                }
-            } else {
-                pk = ringPeak[(ringHead + i) % SCOPE_COLS] * driveLin;
-            }
+            const pk = hasIrideWave
+                ? colPeak[i]
+                : (ringPeak[(ringHead + i) % SCOPE_COLS] * driveLin);
             if (pk > 0.001) anySignal = true;
             drawY[i] = ampToY(pk);
             if (cfg.computeReducedAmp) {
@@ -1612,10 +1660,19 @@ function createDynamicsScopeVisual(ctx: FxVisualContext, cfg: DynamicsScopeConfi
         latestTelemetry = telemetry;
         if (telemetry.isPlaying) {
             wasPlaying = true;
+            if (lastPlayTime >= 0 && Math.abs(telemetry.time - lastPlayTime) > 0.35) {
+                ringPeak.fill(0);
+                grHistory.fill(0);
+            }
+            lastPlayTime = telemetry.time;
             const nodeIdKey = String(ctx.node?.id ?? '');
-            const busLvl = telemetry.busLevels?.get(nodeIdKey);
-            let livePeak = busLvl ? busLvl.peak : 0;
-            if (livePeak <= 0 && telemetry.realtimeScope && telemetry.realtimeScope.length > 0) {
+            const busLvl = nodeIdKey ? telemetry.busLevels?.get(nodeIdKey) : undefined;
+            let livePeak = 0;
+            if (hasStageInputPeak) {
+                livePeak = currentInputPeak;
+            } else if (busLvl) {
+                livePeak = busLvl.peak;
+            } else if (!ctx.node && telemetry.realtimeScope && telemetry.realtimeScope.length > 0) {
                 for (let i = 0; i < telemetry.realtimeScope.length; i++) {
                     const a = Math.abs(telemetry.realtimeScope[i]);
                     if (a > livePeak) livePeak = a;
@@ -1627,8 +1684,13 @@ function createDynamicsScopeVisual(ctx: FxVisualContext, cfg: DynamicsScopeConfi
             draw();
         } else if (wasPlaying) {
             wasPlaying = false;
+            lastPlayTime = -1;
             currentMeterDb = 0;
+            currentInputPeak = 0;
+            hasStageInputPeak = false;
+            ringPeak.fill(0);
             grHistory.fill(0);
+            ringHead = 0;
             draw();
         }
     });
@@ -1643,8 +1705,12 @@ function createDynamicsScopeVisual(ctx: FxVisualContext, cfg: DynamicsScopeConfi
             strip.sync();
             draw();
         },
-        updateMeter(val: number) {
+        updateMeter(val: number, inputPeak?: number) {
             currentMeterDb = val;
+            if (typeof inputPeak === 'number' && Number.isFinite(inputPeak)) {
+                hasStageInputPeak = true;
+                currentInputPeak = Math.max(0, inputPeak);
+            }
             if (!latestTelemetry.isPlaying && Math.abs(val) > 0.05) {
                 draw();
             }

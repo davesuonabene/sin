@@ -216,10 +216,28 @@ class CompressorProcessor(DspProcessor):
 
         att_c = math.exp(-1.0 / max(1.0, (attack_ms * 0.001) * sr))
         rel_c = math.exp(-1.0 / max(1.0, (release_ms * 0.001) * sr))
+        dc_r = math.exp(-2.0 * math.pi * 10.0 / sr)
         slope = 1.0 - (1.0 / ratio)
         half_knee = 0.5 * knee
 
-        det_lin = np.max(np.abs(buf), axis=0)
+        try:
+            from scipy.signal import lfilter
+            det_buf = lfilter([1.0, -1.0], [1.0, -dc_r], buf, axis=-1)
+        except Exception:
+            det_buf = np.empty_like(buf, dtype=np.float32)
+            for ch in range(buf.shape[0]):
+                x1 = 0.0
+                y1 = 0.0
+                row = buf[ch]
+                out_row = det_buf[ch]
+                for i in range(n):
+                    xi = float(row[i])
+                    yi = xi - x1 + dc_r * y1
+                    x1 = xi
+                    y1 = yi
+                    out_row[i] = yi
+
+        det_lin = np.max(np.abs(det_buf), axis=0)
         det_db = np.where(det_lin > 1e-6, 20.0 * np.log10(np.maximum(1e-6, det_lin)), -120.0)
 
         env = np.empty(n, dtype=np.float32)
@@ -348,7 +366,7 @@ class LimiterProcessor(DspProcessor):
 
 
 class UtilityProcessor(DspProcessor):
-    """Lightweight stereo channel routing / Mid-Side / polarity / pad fallback (`type_id = "utility"`)."""
+    """Lightweight stereo channel routing / Mid-Side / polarity / pan fallback (`type_id = "utility"`)."""
 
     type_id: str = "utility"
 
@@ -366,8 +384,15 @@ class UtilityProcessor(DspProcessor):
         mode = max(0, min(6, int(round(float(params.get("mode", 0))))))
         inv_l = float(params.get("invert_l", 0.0)) >= 0.5
         inv_r = float(params.get("invert_r", 0.0)) >= 0.5
-        pad_db = max(-36.0, min(0.0, float(params.get("pad_db", 0.0))))
-        pad_lin = 1.0 if pad_db == 0.0 else _db_to_lin(pad_db)
+        pan = max(-1.0, min(1.0, float(params.get("pan", 0.0))))
+        if abs(pan) < 1e-6:
+            pan_l = 1.0
+            pan_r = 1.0
+        else:
+            angle = (pan * 0.5 + 0.5) * (math.pi * 0.5)
+            sqrt2 = math.sqrt(2.0)
+            pan_l = min(1.0, math.cos(angle) * sqrt2)
+            pan_r = min(1.0, math.sin(angle) * sqrt2)
 
         l = -buf[0] if inv_l else buf[0]
         r_src = buf[1] if buf.shape[0] > 1 else buf[0]
@@ -389,14 +414,14 @@ class UtilityProcessor(DspProcessor):
             yl, yr = s, -s
 
         if was_1d or buf.shape[0] == 1:
-            out = (yl * pad_lin).astype(np.float32, copy=False)
+            out = (yl * pan_l).astype(np.float32, copy=False)
             return out if was_1d else out[np.newaxis, :]
 
         out = np.empty_like(buf, dtype=np.float32)
-        out[0] = yl * pad_lin
-        out[1] = yr * pad_lin
+        out[0] = yl * pan_l
+        out[1] = yr * pan_r
         if buf.shape[0] > 2:
-            out[2:] = buf[2:] * pad_lin
+            out[2:] = buf[2:]
         return out
 
 

@@ -92,7 +92,14 @@ export class LibraryPanel {
     private filterStatus: HTMLDivElement;
     private listContainer: HTMLDivElement;
     private items: any[] = [];
-    private vaults: Array<{ id: number; name: string; description?: string }> = [];
+    private vaults: Array<{
+        id: number;
+        name: string;
+        description?: string;
+        is_portable?: boolean;
+        online?: boolean;
+        volume_label?: string;
+    }> = [];
     private selectedVaultId: number | null = null;
     private selectedTypes: Set<string> = new Set();
     private selectedTags: Set<string> = new Set();
@@ -402,13 +409,19 @@ export class LibraryPanel {
         this.vaults.forEach(vault => {
             const chip = document.createElement('button');
             const isSelected = vault.id === this.selectedVaultId;
+            const isOffline = vault.online === false;
             chip.type = 'button';
-            chip.className = `td-filter-chip ${isSelected ? 'active' : ''}`;
-            chip.textContent = vault.name;
+            chip.className = `td-filter-chip${isSelected ? ' active' : ''}${isOffline ? ' is-offline' : ''}`;
+            chip.textContent = isOffline ? `${vault.name} (Offline)` : vault.name;
             chip.dataset.vaultId = String(vault.id);
-            chip.title = isSelected
-                ? 'Show assets from all vaults'
-                : vault.description || `Show assets from ${vault.name}`;
+            if (isOffline) {
+                const vol = vault.volume_label ? ` (${vault.volume_label})` : '';
+                chip.title = `Offline — connect ${vault.volume_label || 'storage drive'}${vol} to access`;
+            } else {
+                chip.title = isSelected
+                    ? 'Show assets from all vaults'
+                    : vault.description || `Show assets from ${vault.name}`;
+            }
             chip.setAttribute('aria-pressed', String(isSelected));
             chip.onclick = event => {
                 event.stopPropagation();

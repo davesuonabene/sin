@@ -8,7 +8,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from core.realtime_host import RealtimeAudioHost
-from .. import catalog, crud, database, graph_builder, models, project_service, schemas, vaults
+from .. import catalog, crud, database, graph_builder, models, portable_vaults, project_service, schemas, vaults
 from ..editor import checkpoints, registry, session_service
 from ..editor.engines import simple_media, sin_engine
 
@@ -54,6 +54,8 @@ router = APIRouter(tags=["editor"])
 
 
 def _bad_request(exc: Exception):
+    if isinstance(exc, portable_vaults.VaultOfflineError):
+        raise exc
     raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
@@ -153,11 +155,13 @@ def add_item_to_project_graph(
     project = db.query(models.ProjectItem).filter(models.ProjectItem.id == project_id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
+    portable_vaults.ensure_vault_online(db, project.vault_id)
     if getattr(project, "editor_engine", "sin") != "sin":
         raise HTTPException(status_code=400, detail="Only SIN projects can load samples into a node graph")
     sample_item = crud.get_item(db, req.item_id)
     if not sample_item:
         raise HTTPException(status_code=404, detail="Item not found")
+    portable_vaults.ensure_vault_online(db, sample_item.vault_id)
     try:
         graph_builder.add_sample_to_project_graph(
             db,
@@ -171,6 +175,7 @@ def add_item_to_project_graph(
             cuts=req.cuts,
             layers=req.layers,
         )
+        portable_vaults.sync_after_mutation(db, project.vault_id)
         return session_service.open_session(db, project_id)
     except ValueError as exc:
         _bad_request(exc)
@@ -185,10 +190,12 @@ def remove_project_graph_channel(
     project = db.query(models.ProjectItem).filter(models.ProjectItem.id == project_id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
+    portable_vaults.ensure_vault_online(db, project.vault_id)
     if getattr(project, "editor_engine", "sin") != "sin":
         raise HTTPException(status_code=400, detail="Only SIN projects support graph channel removal")
     try:
         graph_builder.remove_channel_from_project_graph(db, project, node_id)
+        portable_vaults.sync_after_mutation(db, project.vault_id)
         return session_service.open_session(db, project_id)
     except ValueError as exc:
         _bad_request(exc)
@@ -202,10 +209,12 @@ def reset_project_sin_graph(
     project = db.query(models.ProjectItem).filter(models.ProjectItem.id == project_id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
+    portable_vaults.ensure_vault_online(db, project.vault_id)
     if getattr(project, "editor_engine", "sin") != "sin":
         raise HTTPException(status_code=400, detail="Only SIN projects support resetting the SIN graph")
     try:
         sin_engine.sin_engine.reset_project_graph(db, project)
+        portable_vaults.sync_after_mutation(db, project.vault_id)
         return session_service.open_session(db, project_id)
     except ValueError as exc:
         _bad_request(exc)
@@ -220,12 +229,14 @@ def save_project_sin_snapshot(
     project = db.query(models.ProjectItem).filter(models.ProjectItem.id == project_id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
+    portable_vaults.ensure_vault_online(db, project.vault_id)
     if getattr(project, "editor_engine", "sin") != "sin":
         raise HTTPException(status_code=400, detail="SIN snapshots are only supported on SIN projects")
     snapshot = request.get("snapshot") if isinstance(request, dict) else None
     make_active = bool(request.get("make_active", False)) if isinstance(request, dict) else False
     try:
         data = sin_engine.sin_engine.save_snapshot(db, project, snapshot, make_active=make_active)
+        portable_vaults.sync_after_mutation(db, project.vault_id)
         return {
             "status": "ok",
             "snapshots": data.get("snapshots", []),
@@ -244,10 +255,12 @@ def delete_project_sin_snapshot(
     project = db.query(models.ProjectItem).filter(models.ProjectItem.id == project_id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
+    portable_vaults.ensure_vault_online(db, project.vault_id)
     if getattr(project, "editor_engine", "sin") != "sin":
         raise HTTPException(status_code=400, detail="SIN snapshots are only supported on SIN projects")
     try:
         data = sin_engine.sin_engine.delete_snapshot(db, project, snapshot_id)
+        portable_vaults.sync_after_mutation(db, project.vault_id)
         return {
             "status": "ok",
             "snapshots": data.get("snapshots", []),

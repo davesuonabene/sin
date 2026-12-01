@@ -2232,6 +2232,20 @@ export abstract class BaseNode extends LGraphNode {
         this.updateButtonLayout();
     }
 
+    getCanonicalPosition(): [number, number] {
+        const rawX = Number(this.pos?.[0] ?? 0);
+        const rawY = Number(this.pos?.[1] ?? 0);
+        const x = Number.isFinite(rawX) ? rawX : 0;
+        const y = Number.isFinite(rawY) ? rawY : 0;
+        if (this._distanceCollapseOffset) {
+            return [
+                Math.round(x - this._distanceCollapseOffset[0]),
+                Math.round(y - this._distanceCollapseOffset[1]),
+            ];
+        }
+        return [Math.round(x), Math.round(y)];
+    }
+
     onSerialize(o: any): void {
         if (this._distanceCollapseOffset && this.pos && this.pos.length >= 2) {
             o.pos = [

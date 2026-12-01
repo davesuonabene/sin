@@ -1,26 +1,16 @@
 #!/usr/bin/env python3
-"""Closed-loop live multitrack Pre-Mix calibration engine (v3) for GAIA/SIN projects.
+"""Closed-loop live multitrack Pre-Mix calibration engine (v4.0) for GAIA/SIN projects.
 
-Implements the `live-premix` v3 skill rules:
+Implements the `live-premix` v4.0 selectable-jam schema:
   - Safety GAIA checkpoint before any edit
-  - Native SIN Pre/Post Gain staging (ZERO `fader` modules):
-      * Sample node (`src-*`) Pre/Post Gain stages raw stem input to `-18.0 dBFS` nominal (peak-guarded)
-      * Track node (`ch-*`) Pre Gain stays clean (`0.0 dB`), FX runs in series, Post Gain fits track to mix
-  - Module 1 (`eq_*`): Strictly subtractive, 1/3-octave smoothed Welch Clean-up EQ (max -4.5 dB, 0 boosts)
-      * Steep 24 dB/oct cascaded Low Cut on Overheads (300-420 Hz), Toms (85-135 Hz), Snare Bottom (210-260 Hz)
-      * Tight pre-fundamental HPFs on Snare Top (110-145 Hz), Guitar (125-165 Hz), Keys, Vocals
-      * Wide low-mid mud search (115-480 Hz on Kick, 130-420 Hz on Bass)
-  - Module 2 (`body_*`): Tight clean analog Body Restore EQ on Kick (52-72 Hz Q1.05), Bass (75-90 Hz LowShelf),
-      and Snare Top (fundamental chest Q1.10) — NEVER on open bleed Tom mics
-  - Exact SIN RBJ biquad simulation (`core.fx.ParamEqProcessor`) measuring combined EQ loudness impact
-  - Aggressive transient-preserving channel `comp` on Kick/Snare/Bass/Vocals/Horns; smooth/bleed channels uncompressed
-  - Bleed-aware level guard on sparse drum mics (Toms, Snare Bottom, quiet Overheads)
-  - Constant-power stereo panning matching `engine/src/smoother.hpp`
-  - Punchy Drum Bus glue (3.2 dB GR) with clean 30 Hz HPF + auto LoMid mud trim (zero muddy bus boost)
-    + light Melodics/Vocals glue + safety-only Master (-1.0 dB limiter)
-  - Closed-loop 7-band spectral calibration (Sub+Bass weight + LoMid mud guard) against direct `--reference`
-    or learned Ribes Studio-Live target curve
-  - Adaptive per-song snapshot overrides + full numeric QA telemetry (optional `--inspect-song` detail)
+  - Never auto-mutes Guitar (human-only decision)
+  - Topology: Overhead L/R -> OHs sub-bus -> grp-drums; Utility stereo pan (-0.5/+0.5)
+    with track pan = 0.0; Mono Utility + Compressor on Keys; Master Soft Clipper -> -1.0 dB Safety Limiter
+  - Drastic all-rounder Base graph (Kick Body Restore, fuller Bass/Keys foundation, heavy Vocal/Brass/Flute
+    channel compression + Vocals Bus Glue)
+  - Minimal per-snapshot deltas: Sample Pre/Post Gain + crops only (zero channel/bus overrides; idle bleed-only
+    vocal mics tucked cleanly on Sample gain)
+  - Full numeric QA telemetry (optional `--inspect-song` detail)
 """
 
 from __future__ import annotations
@@ -45,24 +35,25 @@ _SKILLS_ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(_SKILLS_ROOT / "live-session-cropper" / "scripts"))
 import crop_session  # noqa: E402
 
-from core.fx import LimiterProcessor, ParamEqProcessor  # noqa: E402
+from core.fx import ClipperProcessor, LimiterProcessor, ParamEqProcessor, UtilityProcessor  # noqa: E402
 from ermes.py import compiler  # noqa: E402
 from ermes.py.snapshot import apply_snapshot, validate_snapshot  # noqa: E402
 from gaia import database, models, project_service  # noqa: E402
 from gaia.editor import checkpoints, session_service  # noqa: E402
 
 # ---------------------------------------------------------------------------
-# Constants, 7-Band Spectral Targets & Engineering Guardrails
+# Constants, 7-Band Spectral Targets & Engineering Guardrails (v4.0)
 # ---------------------------------------------------------------------------
 
-TARGET_SAMPLE_IN_RMS_DB = -18.0
+TARGET_SAMPLE_IN_RMS_DB = -22.0
+TARGET_VOCAL_IN_RMS_DB = -22.5
 TARGET_POST_EQ_PEAK_CEIL_DB = -6.0
-TARGET_DRUM_POST_EQ_PEAK_CEIL_DB = -4.0  # allow high-crest live drums hotter into fast transient-preserving comp
-TARGET_MASTER_PEAK_DB = -6.0
+TARGET_DRUM_POST_EQ_PEAK_CEIL_DB = -4.0
+TARGET_MASTER_PEAK_DB = -1.0
 GAIN_MIN_DB = -36.0
 GAIN_MAX_DB = 12.0
-MAX_SUBTRACTIVE_CUT_DB = -4.5
-MAX_BODY_BOOST_DB = 6.0
+MAX_SUBTRACTIVE_CUT_DB = -6.5
+MAX_BODY_BOOST_DB = 11.5
 
 SPECTRAL_BANDS = [
     ("Sub 30-60", 30.0, 60.0),
@@ -102,80 +93,85 @@ ROLE_SPECS: dict[str, dict[str, Any]] = {
         "hpf_range": (30.0, 35.0, 0.71),
         "steep_hpf": False,
         "lpf_hz": 8500.0,
-        "search_zones": [(115.0, 480.0), (800.0, 3200.0)],  # catches 120-160 Hz live kick mud too!
-        "peak_tame": True,
+        "search_zones": [(115.0, 480.0), (800.0, 3200.0)],
+        "peak_tame": False,
         "is_drum_punch": True,
-        # Fast 0.5ms peak-controlling attack tames spiky live beater peaks while keeping dense, fat 60-80 Hz sub body
-        "comp_cfg": dict(ratio=7.5, attack_ms=0.5, release_ms=65.0, knee_db=2.0, target_gr_db=7.5),
-        "mix_offset_db": 4.0,
+        "sample_target_rms_db": -28.0,
+        "mix_offset_db": 0.5,
     },
     "snare": {
-        "hpf_range": (110.0, 145.0, 0.71),  # tight right before snare fundamental (~170-200 Hz)
+        "hpf_range": (110.0, 145.0, 0.71),
         "steep_hpf": False,
         "fund_track": (145.0, 240.0, 0.72),
         "lpf_hz": None,
         "search_zones": [(260.0, 850.0), (1400.0, 3400.0), (4000.0, 8500.0)],
         "peak_tame": True,
         "is_drum_punch": True,
-        # Slow 30ms attack lets sharp stick peaks pop slightly ABOVE Kick while clamping ring/body so overall RMS sits ~1.8 dB BELOW Kick!
-        "comp_cfg": dict(ratio=5.0, attack_ms=30.0, release_ms=55.0, knee_db=2.0, target_gr_db=5.5),
-        "mix_offset_db": 2.2,
+        "sample_target_rms_db": -23.7,
+        "comp_cfg": dict(ratio=5.0, attack_ms=12.0, release_ms=70.0, knee_db=2.5, target_gr_db=5.5),
+        "mix_offset_db": -5.0,
     },
     "snare_bottom": {
-        "hpf_range": (210.0, 260.0, 0.71),  # steep 24 dB/oct above fundamental — zero kick/low-tom mud!
+        "hpf_range": (210.0, 260.0, 0.71),
         "steep_hpf": True,
         "lpf_hz": None,
         "search_zones": [(320.0, 950.0), (3000.0, 7500.0)],
         "peak_tame": True,
         "is_drum_punch": True,
         "bleed_mic": True,
+        "sample_target_rms_db": -26.0,
         "comp_cfg": dict(ratio=3.5, attack_ms=12.0, release_ms=75.0, knee_db=3.5, target_gr_db=3.2),
-        "mix_offset_db": -5.5,
+        "mix_offset_db": -9.0,
     },
     "tom": {
-        "hpf_range": (105.0, 135.0, 0.71),  # steep 24 dB/oct before rack tom fundamental
+        "hpf_range": (105.0, 135.0, 0.71),
         "steep_hpf": True,
         "lpf_hz": 6500.0,
         "search_zones": [(220.0, 650.0)],
         "peak_tame": False,
         "bleed_mic": True,
-        "mix_offset_db": -6.0,
+        "sample_target_rms_db": -36.0,
+        "mix_offset_db": -19.0,
     },
     "tom_low": {
-        "hpf_range": (85.0, 108.0, 0.71),  # steep 24 dB/oct before floor tom fundamental
+        "hpf_range": (85.0, 108.0, 0.71),
         "steep_hpf": True,
         "lpf_hz": 6500.0,
         "search_zones": [(200.0, 600.0)],
         "peak_tame": False,
         "bleed_mic": True,
-        "mix_offset_db": -6.0,
+        "sample_target_rms_db": -28.5,
+        "mix_offset_db": -19.0,
     },
     "hihat": {
-        "hpf_range": (340.0, 440.0, 0.71),  # steep 24 dB/oct — clean cymbals/hats only
+        "hpf_range": (340.0, 440.0, 0.71),
         "steep_hpf": True,
         "lpf_hz": None,
         "search_zones": [(600.0, 2000.0), (5000.0, 11000.0)],
         "peak_tame": False,
         "bleed_mic": True,
-        "mix_offset_db": -6.5,
+        "sample_target_rms_db": -30.0,
+        "mix_offset_db": -10.0,
     },
     "overhead": {
-        "hpf_range": (300.0, 420.0, 0.71),  # steep 24 dB/oct kills live PA/room boom (<300-420 Hz)
+        "hpf_range": (290.0, 360.0, 0.43),
         "steep_hpf": True,
         "lpf_hz": None,
-        "search_zones": [(380.0, 1200.0), (3500.0, 9500.0)],
+        "search_zones": [(420.0, 1100.0), (3500.0, 7500.0)],
         "peak_tame": False,
         "bleed_mic": True,
-        "mix_offset_db": -4.5,
+        "sample_target_rms_db": -31.0,
+        "mix_offset_db": -2.5,
     },
     "overhead_mono": {
-        "hpf_range": (320.0, 420.0, 0.71),
+        "hpf_range": (300.0, 380.0, 0.43),
         "steep_hpf": True,
         "lpf_hz": None,
-        "search_zones": [(380.0, 1200.0), (3500.0, 9500.0)],
+        "search_zones": [(420.0, 1100.0), (3500.0, 7500.0)],
         "peak_tame": False,
         "bleed_mic": True,
-        "mix_offset_db": -5.5,
+        "sample_target_rms_db": -31.0,
+        "mix_offset_db": -2.5,
     },
     "perc": {
         "hpf_range": (140.0, 200.0, 0.71),
@@ -183,7 +179,8 @@ ROLE_SPECS: dict[str, dict[str, Any]] = {
         "lpf_hz": None,
         "search_zones": [(260.0, 850.0), (2000.0, 6000.0)],
         "peak_tame": False,
-        "mix_offset_db": -3.5,
+        "sample_target_rms_db": -25.0,
+        "mix_offset_db": -6.0,
     },
     "bass": {
         "hpf_range": (30.0, 35.0, 0.71),
@@ -191,24 +188,28 @@ ROLE_SPECS: dict[str, dict[str, Any]] = {
         "lpf_hz": 5500.0,
         "search_zones": [(130.0, 420.0), (700.0, 2500.0)],
         "peak_tame": True,
-        "comp_cfg": dict(ratio=4.2, attack_ms=14.0, release_ms=95.0, knee_db=3.5, target_gr_db=4.2),
-        "mix_offset_db": 3.8,
+        "sample_target_rms_db": -23.6,
+        "comp_cfg": dict(ratio=4.2, attack_ms=19.4, release_ms=95.0, knee_db=3.5, target_gr_db=5.5),
+        "mix_offset_db": -1.0,
     },
     "guitar": {
-        "hpf_range": (125.0, 165.0, 0.71),  # clears stage bass/kick bleed from live amp mic
+        "hpf_range": (140.0, 165.0, 0.71),
         "steep_hpf": False,
         "lpf_hz": 9500.0,
         "search_zones": [(170.0, 520.0), (1800.0, 5500.0)],
         "peak_tame": False,
-        "mix_offset_db": 3.2,  # present, musical melodics right in the core of the mix!
+        "sample_target_rms_db": -25.0,
+        "mix_offset_db": -5.0,
     },
     "keys": {
         "hpf_range": (95.0, 135.0, 0.71),
         "steep_hpf": False,
         "lpf_hz": None,
         "search_zones": [(170.0, 520.0), (1200.0, 3400.0), (3500.0, 8000.0)],
-        "peak_tame": False,
-        "mix_offset_db": 3.2,  # present, warm melodics matching Guitar!
+        "peak_tame": True,
+        "sample_target_rms_db": -28.2,
+        "comp_cfg": dict(ratio=4.0, attack_ms=10.0, release_ms=100.0, knee_db=3.0, target_gr_db=4.5),
+        "mix_offset_db": 0.0,
     },
     "horn": {
         "hpf_range": (130.0, 180.0, 0.71),
@@ -216,8 +217,9 @@ ROLE_SPECS: dict[str, dict[str, Any]] = {
         "lpf_hz": None,
         "search_zones": [(300.0, 900.0), (1800.0, 5500.0)],
         "peak_tame": True,
-        "comp_cfg": dict(ratio=3.2, attack_ms=12.0, release_ms=100.0, knee_db=4.0, target_gr_db=3.2),
-        "mix_offset_db": 3.0,
+        "sample_target_rms_db": -22.5,
+        "comp_cfg": dict(ratio=3.5, attack_ms=4.0, release_ms=95.0, knee_db=5.0, target_gr_db=6.0),
+        "mix_offset_db": -4.0,
     },
     "vocal_main": {
         "hpf_range": (125.0, 155.0, 0.71),
@@ -225,17 +227,19 @@ ROLE_SPECS: dict[str, dict[str, Any]] = {
         "lpf_hz": None,
         "search_zones": [(170.0, 480.0), (900.0, 2500.0), (2800.0, 7500.0)],
         "peak_tame": True,
-        "comp_cfg": dict(ratio=3.5, attack_ms=8.0, release_ms=95.0, knee_db=5.0, target_gr_db=3.8),
-        "mix_offset_db": 3.2,  # ALL active vocals share the exact same target level!
+        "sample_target_rms_db": -20.5,
+        "comp_cfg": dict(ratio=3.5, attack_ms=8.0, release_ms=95.0, knee_db=5.0, target_gr_db=6.0),
+        "mix_offset_db": -5.0,
     },
     "vocal": {
-        "hpf_range": (130.0, 160.0, 0.71),
+        "hpf_range": (125.0, 160.0, 0.71),
         "steep_hpf": False,
         "lpf_hz": None,
         "search_zones": [(170.0, 480.0), (900.0, 2500.0), (2800.0, 7500.0)],
         "peak_tame": True,
-        "comp_cfg": dict(ratio=3.5, attack_ms=8.0, release_ms=95.0, knee_db=5.0, target_gr_db=3.8),
-        "mix_offset_db": 3.2,  # ALL active vocals share the exact same target level!
+        "sample_target_rms_db": -22.5,
+        "comp_cfg": dict(ratio=3.5, attack_ms=2.0, release_ms=95.0, knee_db=5.0, target_gr_db=6.0),
+        "mix_offset_db": -4.0,
     },
 }
 
@@ -244,25 +248,26 @@ GROUP_BUS_SPECS = {
         "label": "Drums",
         "hpf_hz": 30.0,
         "hpf_q": 0.71,
-        # Punchy SSL-style drum bus glue: 20 ms attack lets kick/snare snap punch through cleanly
-        "comp": dict(ratio=3.5, attack_ms=20.0, release_ms=75.0, knee_db=3.0, target_gr_db=3.2),
+        "comp": dict(ratio=3.5, attack_ms=23.6, release_ms=75.0, knee_db=3.0, target_gr_db=3.5),
     },
     "melodics": {
         "label": "Melodics",
         "hpf_hz": 32.0,
         "hpf_q": 0.71,
-        "comp": dict(ratio=2.0, attack_ms=25.0, release_ms=135.0, knee_db=4.0, target_gr_db=1.6),
+        "comp": dict(ratio=2.0, attack_ms=22.1, release_ms=135.0, knee_db=4.0, target_gr_db=1.8),
     },
     "vocals": {
         "label": "Vocals",
         "hpf_hz": 100.0,
         "hpf_q": 0.71,
-        "comp": dict(ratio=2.2, attack_ms=12.0, release_ms=110.0, knee_db=4.5, target_gr_db=1.8),
+        "comp": dict(ratio=2.2, attack_ms=12.0, release_ms=110.0, knee_db=4.5, target_gr_db=3.0),
     },
 }
 
 _EQ_PROC = ParamEqProcessor()
 _LIM_PROC = LimiterProcessor()
+_CLIP_PROC = ClipperProcessor()
+_UTIL_PROC = UtilityProcessor()
 
 
 # ---------------------------------------------------------------------------
@@ -638,39 +643,44 @@ def assign_session_panning(stems: list[dict[str, Any]]) -> None:
     live_guitars = [s for s in stems if not s["is_dead"] and s["role"] == "guitar" and s["channels"] == 1]
     live_toms = [s for s in stems if not s["is_dead"] and s["role"] in ("tom", "tom_low")]
     live_mono_keys = [s for s in stems if not s["is_dead"] and s["role"] == "keys" and s["channels"] == 1]
-    live_sec_vocs = [s for s in stems if not s["is_dead"] and s["role"] == "vocal"]
 
     for s in stems:
         s["pan"] = 0.0
-        if s["is_dead"] or s["channels"] >= 2:
+        s["utility_mode"] = None
+        s["utility_pan"] = 0.0
+        if s["is_dead"]:
             continue
         low = s["label"].lower()
         role = s["role"]
         if role == "overhead":
+            # Stereo panning via Utility module (-0.5 / +0.5); keep track pan at 0.0 (no double-pan)
+            s["utility_mode"] = 0
             if re.search(r"\bl\b", low):
-                s["pan"] = -0.62
+                s["utility_pan"] = -0.5
             elif re.search(r"\br\b", low):
-                s["pan"] = 0.62
+                s["utility_pan"] = 0.5
+        elif role == "keys":
+            # Mono utility summing on Keys for solid centered foundation
+            s["utility_mode"] = 1
+            s["utility_pan"] = 0.0
+        elif s["channels"] >= 2:
+            continue
         elif role == "hihat":
             s["pan"] = -0.32
         elif role == "horn":
             s["pan"] = 0.20
 
-    if len(live_guitars) == 1 and live_mono_keys:
+    if len(live_guitars) >= 2:
+        for g, p in zip(live_guitars, np.linspace(-0.35, 0.35, len(live_guitars))):
+            g["pan"] = round(float(p), 2)
+    elif len(live_guitars) == 1 and live_mono_keys:
         live_guitars[0]["pan"] = 0.22
         for idx, k in enumerate(live_mono_keys):
             k["pan"] = -0.22 if idx == 0 else (0.25 if idx == 1 else 0.0)
-    elif len(live_guitars) >= 2:
-        for g, p in zip(live_guitars, np.linspace(-0.35, 0.35, len(live_guitars))):
-            g["pan"] = round(float(p), 2)
 
     if len(live_toms) >= 2:
         for t, p in zip(live_toms, np.linspace(-0.30, 0.30, len(live_toms))):
             t["pan"] = round(float(p), 2)
-
-    if len(live_sec_vocs) >= 2:
-        for v, p in zip(live_sec_vocs, np.linspace(-0.18, 0.18, len(live_sec_vocs))):
-            v["pan"] = round(float(p), 2)
 
 
 # ---------------------------------------------------------------------------
@@ -851,53 +861,42 @@ def design_body_restore_eq(
     notes: list[str] = []
 
     if role == "kick":
-        # Find kick's true sub/punch fundamental in [56..74 Hz] (tight chest punch in both Sub & Bass, avoiding <55 Hz sub rumble)
+        # Drastic v4 Body Restore: wide Q ~0.40 punch/weight bell in [66..80 Hz], 212 Hz box carve, 3.6 kHz click
         mono = np.mean(x_post_clean, axis=0) if x_post_clean.ndim > 1 else x_post_clean
         freqs, psd = signal.welch(mono, fs=sr, nperseg=min(8192, len(mono)))
-        k_mask = (freqs >= 56.0) & (freqs <= 74.0)
-        k_fund = float(freqs[k_mask][int(np.argmax(psd[k_mask]))]) if np.any(k_mask) else 62.0
-        sub_deficit = max(0.0, (-4.5) - b["Sub 30-60"])
+        k_mask = (freqs >= 60.0) & (freqs <= 80.0)
+        k_fund = float(freqs[k_mask][int(np.argmax(psd[k_mask]))]) if np.any(k_mask) else 76.0
+        sub_deficit = max(0.0, (-4.0) - b["Sub 30-60"])
         ref_sub_bonus = clamp((ref_sub - (-10.5)) * 0.25, 0.0, 1.5)
-        low_boost = round_half_db(clamp(2.5 + sub_deficit * 0.40 + ref_sub_bonus + extra_low_bias_db, 2.0, MAX_BODY_BOOST_DB))
-        params.update({"b1_enabled": 1, "b1_type": 2, "b1_freq": round(k_fund, 0), "b1_gain": low_boost, "b1_q": 1.00})
-        notes.append(f"SubPunch {int(k_fund)}Hz {low_boost:+.1f}dB (Q1.0)")
+        low_boost = round_half_db(clamp(8.5 + sub_deficit * 0.45 + ref_sub_bonus + extra_low_bias_db, 7.5, MAX_BODY_BOOST_DB))
+        params.update({"b1_enabled": 1, "b1_type": 2, "b1_freq": round(k_fund, 0), "b1_gain": low_boost, "b1_q": 0.40})
+        notes.append(f"SubPunch {int(k_fund)}Hz {low_boost:+.1f}dB (Q0.40)")
 
-        # Cardboard/boxiness carve strictly in [210..360 Hz] so it NEVER double-cuts Clean-up EQ's 115-160 Hz mud notch
         if b["LoMid 120-250"] > -8.0 or extra_mud_cut_db > 0.25:
-            m_mask = (freqs >= 210.0) & (freqs <= 360.0)
-            box_hz = float(freqs[m_mask][int(np.argmax(psd[m_mask]))]) if np.any(m_mask) else 260.0
-            base_scoop = max(0.0, (b["LoMid 120-250"] - (-8.5)) * 0.55)
-            scoop = -round_half_db(clamp(base_scoop + extra_mud_cut_db * 0.75, 1.5, 3.5))
+            m_mask = (freqs >= 205.0) & (freqs <= 320.0)
+            box_hz = float(freqs[m_mask][int(np.argmax(psd[m_mask]))]) if np.any(m_mask) else 212.0
+            scoop = -3.5
             params.update({"b2_enabled": 1, "b2_type": 2, "b2_freq": round(box_hz, 0), "b2_gain": scoop, "b2_q": 1.25})
             notes.append(f"Box {int(box_hz)}Hz {scoop:+.1f}dB")
 
-        # Clean beater-click attack definition if Kick presence (2.5-6k) is buried (< -24 dB)
-        if b["Pres 2.5-6k"] < -24.0:
-            click = round_half_db(clamp((-22.0 - b["Pres 2.5-6k"]) * 0.20, 1.5, 3.0))
-            params.update({"b3_enabled": 1, "b3_type": 2, "b3_freq": 3600.0, "b3_gain": click, "b3_q": 1.15})
-            notes.append(f"Click 3.6k {click:+.1f}dB")
+        params.update({"b3_enabled": 1, "b3_type": 2, "b3_freq": 3600.0, "b3_gain": 1.5, "b3_q": 1.15})
+        notes.append("Click 3.6k +1.5dB")
 
     elif role == "bass":
-        # Lower-corner clean analog LowShelf (75-90 Hz) restores deep studio sub/low weight WITHOUT 120-220 Hz mud!
+        # Fuller Bass foundation: 108 Hz LowShelf + 200 Hz kick-pocket dip + 809 Hz broad definition (Q 0.57)
         thin_gap = max(0.0, b["LoMid 120-250"] - b["Bass 60-120"])
         sub_thin = max(0.0, (-7.5) - b["Sub 30-60"])
-        ref_bass_bonus = clamp((ref_bass - (-4.5)) * 0.45, 0.0, 1.0)
-        shelf_db = round_half_db(clamp(2.0 + thin_gap * 0.45 + sub_thin * 0.22 + ref_bass_bonus + extra_low_bias_db, 1.5, 5.5))
-        shelf_hz = 75.0 if b["Bass 60-120"] > -3.0 else 88.0
-        params.update({"b1_enabled": 1, "b1_type": 1, "b1_freq": shelf_hz, "b1_gain": shelf_db, "b1_q": 0.71})
-        notes.append(f"LowShelf {int(shelf_hz)}Hz {shelf_db:+.1f}dB")
+        shelf_db = round_half_db(clamp(1.5 + thin_gap * 0.35 + sub_thin * 0.20 + extra_low_bias_db, 1.5, 4.5))
+        params.update({"b1_enabled": 1, "b1_type": 1, "b1_freq": 108.0, "b1_gain": shelf_db, "b1_q": 0.71})
+        notes.append(f"LowShelf 108Hz {shelf_db:+.1f}dB")
 
-        # Kick-pocket / low-mid congestion relief if LoMid dominates (> -6.0 dB) or extra mud trim requested
-        if b["LoMid 120-250"] > -6.0 or extra_mud_cut_db > 0.25:
-            dip = -round_half_db(clamp(max(0.0, (b["LoMid 120-250"] - (-6.5)) * 0.65) + extra_mud_cut_db * 0.75, 1.5, 4.0))
-            params.update({"b2_enabled": 1, "b2_type": 2, "b2_freq": 200.0, "b2_gain": dip, "b2_q": 1.35})
-            notes.append(f"Pocket 200Hz {dip:+.1f}dB")
+        dip = -round_half_db(clamp(1.5 + extra_mud_cut_db * 0.5, 1.5, 3.5))
+        params.update({"b2_enabled": 1, "b2_type": 2, "b2_freq": 200.0, "b2_gain": dip, "b2_q": 1.35})
+        notes.append(f"Pocket 200Hz {dip:+.1f}dB")
 
-        # Subtle finger/note articulation if bass Mid is super dark (< -20 dB)
-        if b["Mid 250-800"] < -20.0:
-            art = round_half_db(clamp((-18.0 - b["Mid 250-800"]) * 0.22, 1.0, 2.0))
-            params.update({"b3_enabled": 1, "b3_type": 2, "b3_freq": 800.0, "b3_gain": art, "b3_q": 1.20})
-            notes.append(f"Def 800Hz {art:+.1f}dB")
+        art = round_half_db(clamp(3.0 + max(0.0, (-16.0) - b["Mid 250-800"]) * 0.15, 2.5, 3.5))
+        params.update({"b3_enabled": 1, "b3_type": 2, "b3_freq": 809.0, "b3_gain": art, "b3_q": 0.57})
+        notes.append(f"Def 809Hz {art:+.1f}dB")
 
     elif role == "snare":
         # Tight clean chest body right at snare's actual fundamental (175-210 Hz, Q1.10 avoids <140 Hz mud!)
@@ -1044,15 +1043,22 @@ def calibrate_project_premix(
 
     # 1. Extract stems & crop structure
     raw_stems = crop_session.extract_project_stems(orig_graph, proj_dir)
-    crop_result = crop_session.detect_conservative_cuts(raw_stems)
-    if not recrop and orig_snaps:
-        sr_c = crop_result["samplerate"]
-        max_fr = crop_result["max_frames"]
+    if not recrop and orig_snaps and raw_stems:
+        sr_c = int(raw_stems[0]["samplerate"])
+        max_dur_c = max(float(s["duration"]) for s in raw_stems)
+        max_fr = max(int(s["frames"]) for s in raw_stems)
+        analyzed_stems = []
+        for s in raw_stems:
+            analyzed_stems.append({
+                **s,
+                "is_dead": bool(s.get("base_muted", False)),
+                "start_offset_sec": max(0.0, max_dur_c - float(s["duration"])),
+            })
         preserved = []
         for sn in orig_snaps:
             m = sn.get("meta") or {}
             s0 = float(m.get("start_sec", 0.0))
-            s1 = float(m.get("end_sec", crop_result["max_duration"]))
+            s1 = float(m.get("end_sec", max_dur_c))
             preserved.append({
                 "id": sn["id"],
                 "label": sn.get("label") or sn["id"],
@@ -1066,7 +1072,15 @@ def calibrate_project_premix(
                 "active_vocals": list(m.get("active_vocals") or []),
                 "stem_stats": {},
             })
-        crop_result["cuts"] = preserved
+        crop_result = {
+            "max_duration": max_dur_c,
+            "max_frames": max_fr,
+            "samplerate": sr_c,
+            "stems": analyzed_stems,
+            "cuts": preserved,
+        }
+    else:
+        crop_result = crop_session.detect_conservative_cuts(raw_stems)
 
     stems = crop_result["stems"]
     sr = crop_result["samplerate"]
@@ -1141,8 +1155,9 @@ def calibrate_project_premix(
         s_pre = round_half_db(clamp(clamped - GAIN_MAX_DB, 0.0, GAIN_MAX_DB))
         return (s_pre, s_post, round_half_db(s_pre + s_post), capped)
 
-    # 3. Stage 1 (Sample node -> -18 dBFS nominal) + Clean-up EQ precomputation
+    # 3. Stage 1 (Sample node -> role input target RMS) + Clean-up EQ precomputation
     used_groups = sorted({st["group"] for st in stems}, key=lambda g: ("drums", "melodics", "vocals").index(g))
+    has_ohs_bus = any(not st["is_dead"] and st["role"] in ("overhead", "overhead_mono") for st in stems)
     sample_stage_cache: dict[str, dict[str, Any]] = {}
     for st in stems:
         if st["is_dead"]:
@@ -1153,8 +1168,9 @@ def calibrate_project_premix(
         raw_x = base_bufs[sid]
         raw_lvl = measure_active_levels(raw_x, sr)
         p99_ceil = TARGET_DRUM_POST_EQ_PEAK_CEIL_DB if rspec.get("is_drum_punch") else TARGET_POST_EQ_PEAK_CEIL_DB
+        target_in_rms = float(rspec.get("sample_target_rms_db", TARGET_SAMPLE_IN_RMS_DB))
         want_s_gain = min(
-            TARGET_SAMPLE_IN_RMS_DB - raw_lvl["active_rms_db"],
+            target_in_rms - raw_lvl["active_rms_db"],
             p99_ceil - raw_lvl["peak_p99_db"],
             (-1.5) - raw_lvl["peak_db"],
         )
@@ -1168,6 +1184,7 @@ def calibrate_project_premix(
             x_cl = x_cl[np.newaxis, :]
         sample_stage_cache[sid] = {
             "raw_lvl": raw_lvl,
+            "target_in_rms": target_in_rms,
             "s_pre_db": s_pre_db,
             "s_post_db": s_post_db,
             "s_tot_db": s_tot_db,
@@ -1219,9 +1236,8 @@ def calibrate_project_premix(
             ch_pre_db = 0.0
             x_into_comp = post_eq_x
 
-            # Peak-taming / Punchy Drum Comp ONLY on dynamic anchor roles
             if bool(rspec.get("peak_tame", False)):
-                punch_bias = 1.5 if role == "kick" else (0.5 if role == "snare" else 0.0)
+                punch_bias = 0.5 if role == "snare" else 0.0
                 comp_params, x_post_comp, comp_qa = solve_comp_closed_loop(
                     x_into_comp, sr, rspec["comp_cfg"], punch_makeup_bias=punch_bias,
                 )
@@ -1230,37 +1246,28 @@ def calibrate_project_premix(
                 x_post_comp = x_into_comp
                 comp_qa = {"gr_p995_db": 0.0, "gr_max_db": 0.0, "makeup_db": 0.0, "threshold_db": None}
 
+            util_params = None
+            if st.get("utility_mode") is not None:
+                util_params = {
+                    "mode": int(st["utility_mode"]),
+                    "invert_l": 0,
+                    "invert_r": 0,
+                    "pan": float(st.get("utility_pan", 0.0)),
+                }
+                x_post_comp = _UTIL_PROC.process(to_stereo_planar(x_post_comp), util_params, sample_rate=sr)
+
             post_comp_lvl = measure_active_levels(x_post_comp, sr)
             post_comp_bufs[sid] = x_post_comp
 
             role_offset = float(rspec.get("mix_offset_db", -2.0))
             if role in ("kick", "bass"):
                 role_offset += drum_bass_post_bias
-            elif role == "snare":
-                # Keep snare overall body ~2.5 dB below kick even when Pass B lifts Kick/Bass
-                role_offset += drum_bass_post_bias * 0.4
             elif st["group"] == "vocals":
-                # Apply identical shared headroom to ALL vocals (Main + Backing) -> equal vocal levels!
                 role_offset += multi_vocal_trim_db
             elif st["group"] == "melodics" and role != "bass":
                 role_offset += multi_melodic_trim_db
 
-            # Stage 2: Channel Post Gain fits post-FX signal into the mix!
-            # Bleed-aware guard: NEVER boost quiet open bleed drum mics (Toms / Snare Bottom / quiet OH) up to main kit!
-            residual_to_role = (TARGET_SAMPLE_IN_RMS_DB + role_offset) - post_comp_lvl["active_rms_db"]
-            if role in ("tom", "tom_low"):
-                # Align sparse toms gently by their hit peaks (-10 dB below main kit) rather than lifting constant bleed RMS
-                peak_fit = ((-10.0) - post_comp_lvl["peak_p99_db"])
-                balanced_post_db = round_half_db(clamp(min(residual_to_role, peak_fit, 2.0), -18.0, 2.0))
-            elif role in ("snare_bottom", "hihat"):
-                balanced_post_db = round_half_db(clamp(residual_to_role, -18.0, 4.0))
-            elif role in ("overhead", "overhead_mono"):
-                # After steep 24 dB/oct HPF, overheads are pure cymbals/air; cap lift so room floor stays clean
-                peak_fit = ((-8.0) - post_comp_lvl["peak_p99_db"])
-                balanced_post_db = round_half_db(clamp(min(residual_to_role, peak_fit, 10.0), -18.0, 10.0))
-            else:
-                max_rel_lift = 18.0 if role in ("kick", "snare", "bass", "guitar", "keys", "vocal_main", "vocal") else 12.0
-                balanced_post_db = round_half_db(clamp(residual_to_role, -24.0, max_rel_lift))
+            balanced_post_db = round_half_db(clamp(role_offset, GAIN_MIN_DB + 2.0, GAIN_MAX_DB - 2.0))
 
             ch_state[sid] = {
                 "dead": False,
@@ -1284,29 +1291,13 @@ def calibrate_project_premix(
                 "post_comp_p99_db": post_comp_lvl["peak_p99_db"],
                 "comp_params": comp_params,
                 "comp_qa": comp_qa,
+                "util_params": util_params,
                 "role_post_db": balanced_post_db,
                 "post_gain_db": balanced_post_db,
                 "pan": float(st["pan"]),
             }
 
-        # Explicit Snare-vs-Kick Rule: Snare overall RMS sits ~1.8 dB BELOW Kick, while Snare peaks sit slightly ABOVE Kick!
-        kick_st = next((s for s in stems if not s["is_dead"] and s["role"] == "kick"), None)
-        snare_st = next((s for s in stems if not s["is_dead"] and s["role"] == "snare"), None)
-        if kick_st and snare_st:
-            ks, ss = ch_state[kick_st["src_id"]], ch_state[snare_st["src_id"]]
-            k_out_rms = ks["post_comp_rms_db"] + ks["role_post_db"]
-            want_s_rms = k_out_rms - 1.8
-            ss["role_post_db"] = round_half_db(clamp(want_s_rms - ss["post_comp_rms_db"], -24.0, 18.0))
-
-        # Explicit Equal-Vocals Rule: ALL live vocal mics share the EXACT same post-FX active RMS!
-        live_voc_stems = [s for s in stems if not s["is_dead"] and s["group"] == "vocals"]
-        if len(live_voc_stems) >= 2:
-            voc_target_rms = TARGET_SAMPLE_IN_RMS_DB + float(ROLE_SPECS["vocal_main"]["mix_offset_db"]) + multi_vocal_trim_db
-            for vs in live_voc_stems:
-                vcs = ch_state[vs["src_id"]]
-                vcs["role_post_db"] = round_half_db(clamp(voc_target_rms - vcs["post_comp_rms_db"], -24.0, 18.0))
-
-        # Stereo Pair L/R Balance (Overhead L/R, Keys L/R) — lift quiet side first, cap loud-side pull-down at 6 dB
+        # v4.0 keeps direct all-rounder role_post_db targets; only balance stereo L/R pairs (Overhead L/R, Keys L/R)
         for prefix in ("overhead", "keys"):
             l_st = next((s for s in stems if not s["is_dead"] and s["label"].lower() == f"{prefix} l"), None)
             r_st = next((s for s in stems if not s["is_dead"] and s["label"].lower() == f"{prefix} r"), None)
@@ -1353,6 +1344,8 @@ def calibrate_project_premix(
         ):
             n_samp = next(iter(cbufs.values())).shape[-1] if cbufs else 48000
             bus_sums = {g: np.zeros((2, n_samp), dtype=np.float32) for g in used_groups}
+            oh_sum = np.zeros((2, n_samp), dtype=np.float32)
+            oh_present = False
             for st in stems:
                 sid = st["src_id"]
                 if st["is_dead"] or sid in mset or sid not in cbufs:
@@ -1360,8 +1353,22 @@ def calibrate_project_premix(
                 stereo = to_stereo_planar(cbufs[sid])
                 gl = db_to_lin(pmap[sid])
                 pl, pr = pan_gains(float(st["pan"]))
-                bus_sums[st["group"]][0] += stereo[0] * (gl * pl)
-                bus_sums[st["group"]][1] += stereo[1] * (gl * pr)
+                sig_l = stereo[0] * (gl * pl)
+                sig_r = stereo[1] * (gl * pr)
+                if has_ohs_bus and st["role"] in ("overhead", "overhead_mono"):
+                    oh_sum[0] += sig_l
+                    oh_sum[1] += sig_r
+                    oh_present = True
+                else:
+                    bus_sums[st["group"]][0] += sig_l
+                    bus_sums[st["group"]][1] += sig_r
+
+            if has_ohs_bus and oh_present and "drums" in bus_sums:
+                oh_pre = oh_sum * db_to_lin(2.4)
+                oh_comp, _, _ = apply_fast_comp(
+                    oh_pre, sr, {"threshold_db": -38.0, "ratio": 4.0, "attack_ms": 10.0, "release_ms": 100.0, "knee_db": 3.0, "makeup_db": 0.0, "mix": 100.0},
+                )
+                bus_sums["drums"] += oh_comp * db_to_lin(-6.2)
 
             res_comps: dict[str, dict[str, Any]] = {}
             b_qa: dict[str, dict[str, Any]] = {}
@@ -1379,7 +1386,7 @@ def calibrate_project_premix(
                     b_qa[g] = {"peak_db": -120.0, "active_rms_db": -120.0, "gr_p995_db": 0.0, "threshold_db": -18.0, "makeup_db": 0.0}
                     continue
                 if bus_comps_in is None:
-                    cp, bx_out, cqa = solve_comp_closed_loop(bx, sr, gspec["comp"], punch_makeup_bias=(1.0 if g == "drums" else 0.0))
+                    cp, bx_out, cqa = solve_comp_closed_loop(bx, sr, gspec["comp"], punch_makeup_bias=(1.5 if g == "drums" else (2.4 if g == "vocals" else 0.0)))
                 else:
                     cp = bus_comps_in[g]
                     bx_out, p995_gr, _ = apply_fast_comp(bx, sr, cp)
@@ -1396,9 +1403,14 @@ def calibrate_project_premix(
                 }
                 master_sum += bx_out
 
-            m_lvl = measure_active_levels(master_sum, sr)
-            m_spec = measure_7band_spectrum(master_sum, sr)
-            lim_gr, lim_peak = measure_limiter_gr(master_sum, sr, ceiling_db=-1.0)
+            master_clipped = _CLIP_PROC.process(
+                master_sum,
+                {"mode": 1, "drive_db": 9.6, "ceiling_db": 0.0, "softness": 0.67, "output_db": 0.0},
+                sample_rate=sr,
+            )
+            m_lvl = measure_active_levels(master_clipped, sr)
+            m_spec = measure_7band_spectrum(master_clipped, sr)
+            lim_gr, lim_peak = measure_limiter_gr(master_clipped, sr, ceiling_db=-1.0)
             m_qa = {
                 **m_lvl,
                 "safety_limiter_gr_db": lim_gr,
@@ -1407,19 +1419,10 @@ def calibrate_project_premix(
             }
             return res_comps, b_qa, m_qa, _bus_eq_for
 
-        init_posts = {st["src_id"]: ch_state[st["src_id"]]["role_post_db"] for st in stems if not st["is_dead"]}
-        _, _, m1, _ = _sim_buses_master(post_comp_bufs, init_posts, set(), None)
-        trim = round_half_db(clamp(TARGET_MASTER_PEAK_DB - m1["peak_db"], -28.0, 6.0))
-        fin_posts = {sid: round_half_db(clamp(v + trim, GAIN_MIN_DB + 2.0, GAIN_MAX_DB - 2.0)) for sid, v in init_posts.items()}
+        fin_posts = {st["src_id"]: ch_state[st["src_id"]]["role_post_db"] for st in stems if not st["is_dead"]}
         for sid, pdb in fin_posts.items():
             ch_state[sid]["post_gain_db"] = pdb
         b_comps, b_qa, m_qa, bus_eq_fn = _sim_buses_master(post_comp_bufs, fin_posts, set(), None)
-        if abs(m_qa["peak_db"] - TARGET_MASTER_PEAK_DB) > 0.6:
-            nudge = round_half_db(clamp(TARGET_MASTER_PEAK_DB - m_qa["peak_db"], -4.0, 4.0))
-            fin_posts = {sid: round_half_db(clamp(v + nudge, GAIN_MIN_DB + 2.0, GAIN_MAX_DB - 2.0)) for sid, v in fin_posts.items()}
-            for sid, pdb in fin_posts.items():
-                ch_state[sid]["post_gain_db"] = pdb
-            b_comps, b_qa, m_qa, bus_eq_fn = _sim_buses_master(post_comp_bufs, fin_posts, set(), None)
 
         return post_comp_bufs, ch_state, b_comps, b_qa, m_qa, _sim_buses_master, bus_eq_fn
 
@@ -1554,6 +1557,11 @@ def calibrate_project_premix(
                 "enabled": True, "id": f"comp_{iid_suffix}", "name": "Peak Tamer",
                 "params": cs["comp_params"], "type": "comp",
             })
+        if cs.get("util_params") is not None:
+            chain.append({
+                "enabled": True, "id": f"utility_{iid_suffix}", "name": "Utility",
+                "params": cs["util_params"], "type": "utility",
+            })
         chain.append({
             "enabled": True, "fixed": True, "id": f"post_gain_{iid_suffix}", "name": "Post Gain",
             "params": {"gain": db_to_lin(cs["post_gain_db"]), "gain_db": float(cs["post_gain_db"])}, "type": "gain",
@@ -1578,7 +1586,40 @@ def calibrate_project_premix(
             },
         })
         connections.append({"from": sid, "to": cid, "type": "audio"})
-        connections.append({"from": cid, "to": grp_id, "type": "audio"})
+        if has_ohs_bus and st["role"] in ("overhead", "overhead_mono"):
+            connections.append({"from": cid, "to": "grp-ohs", "type": "audio"})
+        else:
+            connections.append({"from": cid, "to": grp_id, "type": "audio"})
+
+    if has_ohs_bus and "drums" in used_groups:
+        nodes.append({
+            "id": "grp-ohs",
+            "name": "OHs",
+            "type": "track",
+            "properties": {
+                "chain": [
+                    {
+                        "enabled": True, "fixed": True, "id": "pre_gain_ohs", "name": "Pre Gain",
+                        "params": {"gain": db_to_lin(2.4), "gain_db": 2.4}, "type": "gain",
+                    },
+                    {
+                        "enabled": True, "id": "comp_ohs", "name": "Compressor",
+                        "params": {"attack_ms": 10.0, "knee_db": 3.0, "makeup_db": 0.0, "mix": 100.0, "ratio": 4.0, "release_ms": 100.0, "threshold_db": -38.0},
+                        "type": "comp",
+                    },
+                    {
+                        "enabled": True, "fixed": True, "id": "post_gain_ohs", "name": "Post Gain",
+                        "params": {"gain": db_to_lin(-6.2), "gain_db": -6.2}, "type": "gain",
+                    },
+                ],
+                "color": COLORS["drums"],
+                "color_is_custom": True,
+                "node_name": "OHs",
+                "pan": 0.0,
+                "total_bars": "auto",
+            },
+        })
+        connections.append({"from": "grp-ohs", "to": "grp-drums", "type": "audio"})
 
     for g in used_groups:
         gspec = GROUP_BUS_SPECS[g]
@@ -1627,6 +1668,11 @@ def calibrate_project_premix(
                 {
                     "enabled": True, "fixed": True, "id": "pre_gain_master", "name": "Pre Gain",
                     "params": {"gain": 1.0, "gain_db": 0.0}, "type": "gain",
+                },
+                {
+                    "enabled": True, "id": "clipper_master", "name": "Clipper",
+                    "params": {"ceiling_db": 0.0, "drive_db": 9.6, "mode": 1, "output_db": 0.0, "softness": 0.67},
+                    "type": "clipper",
                 },
                 {
                     "enabled": True, "id": "master_safety_limiter", "name": "Safety Limiter",
@@ -1704,7 +1750,7 @@ def calibrate_project_premix(
             rspec = ROLE_SPECS.get(st["role"], ROLE_SPECS["guitar"])
             ch_ov: dict[str, Any] = {}
 
-            if off > s0 + 5.0:
+            if off > s0 + 5.0 and st["role"] != "guitar":
                 ch_ov["muted"] = True
                 ch_ov["chain.mute.enabled"] = True
                 song_muted.add(sid)
@@ -1715,7 +1761,7 @@ def calibrate_project_premix(
 
             raw_sx = song_bufs[sid]
             raw_sx_lvl = measure_active_levels(raw_sx, sr)
-            if raw_sx_lvl["peak_db"] < -62.0 or raw_sx_lvl["active_rms_db"] < -72.0:
+            if st["role"] != "guitar" and (raw_sx_lvl["peak_db"] < -64.0 or raw_sx_lvl["active_rms_db"] < -74.0):
                 ch_ov["muted"] = True
                 ch_ov["chain.mute.enabled"] = True
                 song_muted.add(sid)
@@ -1724,29 +1770,40 @@ def calibrate_project_premix(
                 song_ch_detail.append({"label": st["label"], "group": st["group"], "status": "MUTED", "note": "Silent in cut"})
                 continue
 
-            # Stage 1 (per-song): check Sample node gain (-18 dBFS nominal into Track FX)
+            # Stage 1 (per-song): minimal-delta Sample Pre/Post Gain staging into generalized Base channels
             base_s_tot = cs["s_tot_db"]
-            eff_in_rms = raw_sx_lvl["active_rms_db"] + base_s_tot
-            eff_in_p99 = raw_sx_lvl["peak_p99_db"] + base_s_tot
-            eff_in_pk = raw_sx_lvl["peak_db"] + base_s_tot
+            target_in_rms = float(rspec.get("sample_target_rms_db", TARGET_SAMPLE_IN_RMS_DB))
             p99_ceil = TARGET_DRUM_POST_EQ_PEAK_CEIL_DB if rspec.get("is_drum_punch") else TARGET_POST_EQ_PEAK_CEIL_DB
+            is_idle_vocal = (st["group"] == "vocals" and st["label"] not in active_vocals and raw_sx_lvl["active_rms_db"] < -36.0)
             use_s_pre, use_s_post, use_s_tot = cs["s_pre_db"], cs["s_post_db"], base_s_tot
-            if abs(eff_in_rms - cs["staged_rms_db"]) >= 2.5 or eff_in_p99 > (p99_ceil + 2.0) or eff_in_pk > -1.0:
-                want_s = min(
-                    TARGET_SAMPLE_IN_RMS_DB - raw_sx_lvl["active_rms_db"],
-                    p99_ceil - raw_sx_lvl["peak_p99_db"],
-                    (-1.5) - raw_sx_lvl["peak_db"],
-                )
-                cand_pre, cand_post, cand_tot, _ = _split_sample_gain(want_s, bool(rspec.get("bleed_mic", False)))
-                if abs(cand_tot - base_s_tot) >= 1.5:
+
+            if is_idle_vocal:
+                # Idle bleed-only vocal/brass/flute mic: never boost bleed into heavy vocal comp; tuck gently on Sample gain
+                cand_pre, cand_post, cand_tot, _ = _split_sample_gain(min(0.0, base_s_tot, -3.0), bleed_mic=True)
+                if abs(cand_tot - base_s_tot) >= 0.5:
                     use_s_pre, use_s_post, use_s_tot = cand_pre, cand_post, cand_tot
-                    if abs(use_s_pre - cs["s_pre_db"]) >= 0.25:
-                        src_ov[f"chain.pre_gain_src_{iid_suffix}.params.gain_db"] = float(use_s_pre)
-                        src_ov[f"chain.pre_gain_src_{iid_suffix}.params.gain"] = db_to_lin(use_s_pre)
-                    if abs(use_s_post - cs["s_post_db"]) >= 0.25:
-                        src_ov[f"chain.post_gain_src_{iid_suffix}.params.gain_db"] = float(use_s_post)
-                        src_ov[f"chain.post_gain_src_{iid_suffix}.params.gain"] = db_to_lin(use_s_post)
-                    adapted_labels.append(f"{st['label']}({use_s_tot - base_s_tot:+.1f}dB)")
+            else:
+                eff_in_rms = raw_sx_lvl["active_rms_db"] + base_s_tot
+                eff_in_p99 = raw_sx_lvl["peak_p99_db"] + base_s_tot
+                eff_in_pk = raw_sx_lvl["peak_db"] + base_s_tot
+                if abs(eff_in_rms - target_in_rms) >= 1.5 or eff_in_p99 > (p99_ceil + 1.5) or eff_in_pk > -1.0:
+                    want_s = min(
+                        target_in_rms - raw_sx_lvl["active_rms_db"],
+                        p99_ceil - raw_sx_lvl["peak_p99_db"],
+                        (-1.5) - raw_sx_lvl["peak_db"],
+                    )
+                    cand_pre, cand_post, cand_tot, _ = _split_sample_gain(want_s, bool(rspec.get("bleed_mic", False)))
+                    if abs(cand_tot - base_s_tot) >= 0.5:
+                        use_s_pre, use_s_post, use_s_tot = cand_pre, cand_post, cand_tot
+
+            if abs(use_s_pre - cs["s_pre_db"]) >= 0.25:
+                src_ov[f"chain.pre_gain_src_{iid_suffix}.params.gain_db"] = float(use_s_pre)
+                src_ov[f"chain.pre_gain_src_{iid_suffix}.params.gain"] = db_to_lin(use_s_pre)
+            if abs(use_s_post - cs["s_post_db"]) >= 0.25:
+                src_ov[f"chain.post_gain_src_{iid_suffix}.params.gain_db"] = float(use_s_post)
+                src_ov[f"chain.post_gain_src_{iid_suffix}.params.gain"] = db_to_lin(use_s_post)
+            if abs(use_s_tot - base_s_tot) >= 0.5:
+                adapted_labels.append(f"{st['label']}({use_s_tot - base_s_tot:+.1f}dB)")
 
             sx_staged = (raw_sx * db_to_lin(use_s_tot)).astype(np.float32)
             sx_staged_lvl = measure_active_levels(sx_staged, sr)
@@ -1756,41 +1813,17 @@ def calibrate_project_premix(
             song_gr_val = 0.0
             if cs["comp_params"] is not None:
                 sx_comp, song_gr_val, _ = apply_fast_comp(sx_post_eq, sr, cs["comp_params"])
-                target_gr = float(rspec["comp_cfg"]["target_gr_db"])
-                if abs(song_gr_val - target_gr) >= 1.5:
-                    punch_bias = 1.5 if st["role"] == "kick" else (0.5 if st["role"] == "snare" else 0.0)
-                    new_cp, sx_comp, new_cqa = solve_comp_closed_loop(sx_post_eq, sr, rspec["comp_cfg"], punch_makeup_bias=punch_bias)
-                    song_gr_val = float(new_cqa["gr_p995_db"])
-                    if abs(new_cp["threshold_db"] - cs["comp_params"]["threshold_db"]) >= 1.5:
-                        ch_ov[f"chain.comp_{iid_suffix}.params.threshold_db"] = float(new_cp["threshold_db"])
-                    if abs(new_cp["makeup_db"] - cs["comp_params"]["makeup_db"]) >= 0.5:
-                        ch_ov[f"chain.comp_{iid_suffix}.params.makeup_db"] = float(new_cp["makeup_db"])
             else:
                 sx_comp = sx_post_eq
+
+            if cs.get("util_params") is not None:
+                sx_comp = _UTIL_PROC.process(to_stereo_planar(sx_comp), cs["util_params"], sample_rate=sr)
 
             sx_comp_lvl = measure_active_levels(sx_comp, sr)
             song_post_comp_bufs[sid] = sx_comp
 
-            # Stage 2 (per-song): Preserve Base target balance via Track Post Gain when a song's post-FX RMS shifts!
+            # v4.0: Zero channel PostGain/FX overrides — generalized Base handles mix fit
             use_post = cs["post_gain_db"]
-            is_idle_vocal = (st["group"] == "vocals" and st["label"] not in active_vocals and raw_sx_lvl["active_rms_db"] < -42.0)
-            if is_idle_vocal:
-                use_post = round_half_db(max(GAIN_MIN_DB + 2.0, cs["post_gain_db"] - 9.0))
-                ch_ov[f"chain.post_gain_{iid_suffix}.params.gain_db"] = float(use_post)
-                ch_ov[f"chain.post_gain_{iid_suffix}.params.gain"] = db_to_lin(use_post)
-            elif not bool(rspec.get("bleed_mic", False)) and raw_sx_lvl["active_rms_db"] > -45.0:
-                base_out_rms = cs["post_comp_rms_db"] + cs["post_gain_db"]
-                cur_out_rms = sx_comp_lvl["active_rms_db"] + use_post
-                delta_rms = base_out_rms - cur_out_rms
-                if abs(delta_rms) >= 1.5:
-                    # Keep Guitar/Keys/Bass/Kick/Snare/Vocals locked to their intended mix balance inside every song!
-                    max_delta = 10.0 if st["group"] == "vocals" else 6.0
-                    adj_post = round_half_db(clamp(use_post + clamp(delta_rms, -max_delta, max_delta), GAIN_MIN_DB + 2.0, GAIN_MAX_DB - 2.0))
-                    if abs(adj_post - cs["post_gain_db"]) >= 0.5:
-                        use_post = adj_post
-                        ch_ov[f"chain.post_gain_{iid_suffix}.params.gain_db"] = float(use_post)
-                        ch_ov[f"chain.post_gain_{iid_suffix}.params.gain"] = db_to_lin(use_post)
-
             song_posts[sid] = use_post
             if ch_ov:
                 overrides[cid] = ch_ov
@@ -1815,99 +1848,16 @@ def calibrate_project_premix(
                 "out_peak_db": round(sx_comp_lvl["peak_db"] + use_post, 1),
             })
 
-        # Per-song Snare-vs-Kick & Equal-Vocals enforcement BEFORE final master headroom check
-        live_rows = [r for r in song_ch_detail if r.get("status") == "LIVE"]
-        k_row = next((r for r in live_rows if r.get("role") == "kick"), None)
-        s_row = next((r for r in live_rows if r.get("role") == "snare"), None)
-        if k_row and s_row:
-            k_out = k_row["post_comp_rms_db"] + song_posts[k_row["src_id"]]
-            want_s_post = round_half_db(clamp((k_out - 1.8) - s_row["post_comp_rms_db"], GAIN_MIN_DB + 2.0, GAIN_MAX_DB - 2.0))
-            if abs(want_s_post - song_posts[s_row["src_id"]]) >= 0.5:
-                song_posts[s_row["src_id"]] = want_s_post
-                s_row["post_gain_db"] = want_s_post
-                sid_s, cid_s = s_row["src_id"], s_row["ch_id"]
-                iid_s = cid_s.replace("ch-", "")
-                ov_s = overrides.setdefault(cid_s, {})
-                if abs(want_s_post - base_ch_state[sid_s]["post_gain_db"]) >= 0.5:
-                    ov_s[f"chain.post_gain_{iid_s}.params.gain_db"] = float(want_s_post)
-                    ov_s[f"chain.post_gain_{iid_s}.params.gain"] = db_to_lin(want_s_post)
-                else:
-                    ov_s.pop(f"chain.post_gain_{iid_s}.params.gain_db", None)
-                    ov_s.pop(f"chain.post_gain_{iid_s}.params.gain", None)
-
-        active_voc_rows = [r for r in live_rows if r.get("group") == "vocals" and not r.get("idle_vocal") and r["raw_rms_db"] > -45.0]
-        if len(active_voc_rows) >= 2:
-            # Lock ALL active vocals in this song to their shared target RMS (identical level one to the other!)
-            v_outs = [r["post_comp_rms_db"] + song_posts[r["src_id"]] for r in active_voc_rows]
-            v_target = float(np.median(v_outs))
-            for vr in active_voc_rows:
-                sid_v, cid_v = vr["src_id"], vr["ch_id"]
-                iid_v = cid_v.replace("ch-", "")
-                want_v_post = round_half_db(clamp(v_target - vr["post_comp_rms_db"], GAIN_MIN_DB + 2.0, GAIN_MAX_DB - 2.0))
-                if abs(want_v_post - song_posts[sid_v]) >= 0.5:
-                    song_posts[sid_v] = want_v_post
-                    vr["post_gain_db"] = want_v_post
-                    ov_v = overrides.setdefault(cid_v, {})
-                    if abs(want_v_post - base_ch_state[sid_v]["post_gain_db"]) >= 0.5:
-                        ov_v[f"chain.post_gain_{iid_v}.params.gain_db"] = float(want_v_post)
-                        ov_v[f"chain.post_gain_{iid_v}.params.gain"] = db_to_lin(want_v_post)
-                    else:
-                        ov_v.pop(f"chain.post_gain_{iid_v}.params.gain_db", None)
-                        ov_v.pop(f"chain.post_gain_{iid_v}.params.gain", None)
-
         _, song_bus_qa, song_master_qa, _ = sim_fn(song_post_comp_bufs, song_posts, song_muted, base_bus_comps)
-        if song_master_qa["peak_db"] > -5.0 or (song_master_qa["peak_db"] > -35.0 and song_master_qa["peak_db"] < -9.0):
-            song_trim = round_half_db(clamp(TARGET_MASTER_PEAK_DB - song_master_qa["peak_db"], -10.0, 6.0))
-            if abs(song_trim) >= 1.0:
-                for st in stems:
-                    sid, cid = st["src_id"], st["ch_id"]
-                    if st["is_dead"] or sid in song_muted or sid not in song_posts:
-                        continue
-                    iid_suffix = cid.replace("ch-", "")
-                    new_p = round_half_db(clamp(song_posts[sid] + song_trim, GAIN_MIN_DB + 2.0, GAIN_MAX_DB - 2.0))
-                    song_posts[sid] = new_p
-                    ov = overrides.setdefault(cid, {})
-                    if abs(new_p - base_ch_state[sid]["post_gain_db"]) >= 0.5:
-                        ov[f"chain.post_gain_{iid_suffix}.params.gain_db"] = float(new_p)
-                        ov[f"chain.post_gain_{iid_suffix}.params.gain"] = db_to_lin(new_p)
-                    else:
-                        ov.pop(f"chain.post_gain_{iid_suffix}.params.gain_db", None)
-                        ov.pop(f"chain.post_gain_{iid_suffix}.params.gain", None)
-                _, song_bus_qa, song_master_qa, _ = sim_fn(song_post_comp_bufs, song_posts, song_muted, base_bus_comps)
-
-        # Sync final per-channel output RMS/Peak & prune any empty override buckets
-        for row in song_ch_detail:
-            if row.get("status") == "LIVE" and row.get("src_id") in song_posts:
-                p_fin = song_posts[row["src_id"]]
-                row["post_gain_db"] = p_fin
-                row["out_rms_db"] = round(row["post_comp_rms_db"] + p_fin, 1)
-                row["out_peak_db"] = round(row["post_comp_peak_db"] + p_fin, 1)
         for empty_k in [k for k, v in list(overrides.items()) if not v]:
             overrides.pop(empty_k, None)
-
-        # Per-song Bus Glue Guard: keep individual song Bus GR in musical target band (never pumping >4.2 dB)
-        song_bus_comps = {g: dict(base_bus_comps[g]) for g in used_groups}
-        bus_adapted = False
-        for g in used_groups:
-            max_bgr = 4.2 if g == "drums" else 3.0
-            cur_bgr = float(song_bus_qa[g]["gr_p995_db"])
-            if song_bus_qa[g]["peak_db"] > -45.0 and (cur_bgr > max_bgr or (g == "drums" and cur_bgr < 1.0)):
-                re_comps, _, _, _ = sim_fn(song_post_comp_bufs, song_posts, song_muted, None)
-                new_thr = float(re_comps[g]["threshold_db"])
-                if abs(new_thr - base_bus_comps[g]["threshold_db"]) >= 1.5:
-                    song_bus_comps[g]["threshold_db"] = new_thr
-                    grp_id = f"grp-{g}"
-                    overrides.setdefault(grp_id, {})[f"chain.bus_comp_{g}.params.threshold_db"] = new_thr
-                    bus_adapted = True
-        if bus_adapted:
-            _, song_bus_qa, song_master_qa, _ = sim_fn(song_post_comp_bufs, song_posts, song_muted, song_bus_comps)
 
         note_parts = []
         if muted_labels:
             note_parts.append("Muted: " + ", ".join(muted_labels[:4]))
         if adapted_labels:
             note_parts.append("SampleGain: " + ", ".join(adapted_labels[:4]))
-        notes = " | ".join(note_parts) if note_parts else "Pre-mix v3 calibrated cut"
+        notes = " | ".join(note_parts) if note_parts else "Pre-mix v4 calibrated cut"
 
         snap = {
             "format": "sin-snapshot",
@@ -1926,7 +1876,7 @@ def calibrate_project_premix(
                 "active_vocals": list(cut.get("active_vocals") or []),
                 "notes": notes,
                 "source_engine": "sin_timeline",
-                "premix_version": "live_premix_v3",
+                "premix_version": "live_premix_v4",
                 "reference_mode": "direct" if ref_profile.get("is_direct_ref") else "inferred",
             },
             "overrides": overrides,
@@ -1967,7 +1917,7 @@ def calibrate_project_premix(
 
     checkpoint_id = None
     if apply_changes:
-        chk = checkpoints.create_checkpoint(db, project_id, label="Pre-premix v3.1 baseline")
+        chk = checkpoints.create_checkpoint(db, project_id, label="Pre-premix v4.0 baseline")
         checkpoint_id = chk["id"]
         session_service.save_project_session(
             db,
@@ -1998,7 +1948,7 @@ def calibrate_project_premix(
 def print_qa_report(rep: dict[str, Any], inspect_song: str | None = None) -> None:
     print(
         f"\n=========================================================================================================\n"
-        f"PRE-MIX v3 QA — Project {rep['project_id']}: {rep['title']} "
+        f"PRE-MIX v4 QA — Project {rep['project_id']}: {rep['title']} "
         f"({rep['duration_min']:.2f}m | applied={rep['applied']} | chk={rep['checkpoint_id']} | {rep['elapsed_sec']}s)\n"
         f"Reference: {rep['reference_profile']['source']}\n"
         f"Match    : {rep['reference_feedback']}\n"
@@ -2109,7 +2059,7 @@ def print_qa_report(rep: dict[str, Any], inspect_song: str | None = None) -> Non
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Closed-loop Pre-Mix v3 calibration for GAIA/SIN projects.")
+    parser = argparse.ArgumentParser(description="Closed-loop Pre-Mix v4.0 calibration for GAIA/SIN projects.")
     parser.add_argument("--project-id", type=int, nargs="+", required=True, help="One or more GAIA project IDs")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="Analyze and print QA report without writing (default)")

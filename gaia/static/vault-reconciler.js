@@ -57,8 +57,12 @@
                 return;
             }
 
-            vaultSyncPill.classList.remove('hidden', 'is-synced', 'is-unsynced', 'is-error');
-            if (status.error) {
+            vaultSyncPill.classList.remove('hidden', 'is-synced', 'is-unsynced', 'is-error', 'is-offline');
+            if (status.offline) {
+                vaultSyncPill.classList.add('is-offline');
+                vaultSyncPillText.textContent = status.volume_label ? `offline · ${status.volume_label}` : 'offline';
+                vaultSyncPill.title = 'Portable vault is disconnected. Connect its drive to sync or edit.';
+            } else if (status.error) {
                 vaultSyncPill.classList.add('is-error');
                 vaultSyncPillText.textContent = 'sync error';
                 vaultSyncPill.title = 'Could not check vault sync status. Click to retry.';
@@ -174,6 +178,20 @@
 
         function renderSyncDialogContent(status) {
             if (!status) return;
+            if (status.offline) {
+                if (vaultSyncSummaryBanner) vaultSyncSummaryBanner.className = 'vault-sync-summary-banner is-offline';
+                if (vaultSyncSummaryText) {
+                    const vol = status.volume_label ? ` (${status.volume_label})` : '';
+                    vaultSyncSummaryText.textContent = `Portable vault is offline${vol}. Connect the drive to check or sync folders.`;
+                }
+                if (vaultSyncDialogQuickAll) vaultSyncDialogQuickAll.disabled = true;
+                syncMirrorsSection?.classList.add('hidden');
+                syncMovedSection?.classList.add('hidden');
+                syncUntrackedSection?.classList.add('hidden');
+                syncMissingSection?.classList.add('hidden');
+                return;
+            }
+            if (vaultSyncDialogQuickAll) vaultSyncDialogQuickAll.disabled = false;
             const { in_sync, untracked = [], missing = [], moved = [], mirrors = [], vault_name } = status;
             const isAllVaults = !status.vault_id || Number(status.vault_id) <= 0;
             if (vaultSyncDialogTitle) vaultSyncDialogTitle.textContent = `Sync: ${vault_name || 'All Vaults'}`;

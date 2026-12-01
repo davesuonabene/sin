@@ -506,7 +506,7 @@ class TestSinNativeEngine(unittest.TestCase):
             self.assertAlmostEqual(plan.clips[0].gain, 1.0, places=5)
 
     def test_utility_native_cpp_matches_python_fallback(self):
-        """Utility C++ module and Python fallback must match across channel routing, invert L/R, and pad."""
+        """Utility C++ module and Python fallback must match across channel routing, invert L/R, and pan."""
         from core.audio_engine import SinAudioEngine
         from core.fx import PROCESSOR_REGISTRY
         from core.render_plan import (
@@ -521,15 +521,19 @@ class TestSinNativeEngine(unittest.TestCase):
         self.assertIsNotNone(py_util)
 
         cases = [
-            {"mode": 0, "invert_l": 0, "invert_r": 0, "pad_db": 0.0},   # Stereo
-            {"mode": 1, "invert_l": 0, "invert_r": 0, "pad_db": 0.0},   # Mono
-            {"mode": 2, "invert_l": 0, "invert_r": 0, "pad_db": 0.0},   # L
-            {"mode": 3, "invert_l": 0, "invert_r": 0, "pad_db": 0.0},   # R
-            {"mode": 4, "invert_l": 0, "invert_r": 0, "pad_db": 0.0},   # Swap
-            {"mode": 5, "invert_l": 0, "invert_r": 0, "pad_db": 0.0},   # Mid
-            {"mode": 6, "invert_l": 0, "invert_r": 0, "pad_db": 0.0},   # Side
-            {"mode": 1, "invert_l": 1, "invert_r": 0, "pad_db": -6.0},  # Invert L + Mono + Pad
-            {"mode": 0, "invert_l": 0, "invert_r": 1, "pad_db": -12.0}, # Invert R + Stereo + Pad
+            {"mode": 0, "invert_l": 0, "invert_r": 0, "pan": 0.0},   # Stereo Center
+            {"mode": 1, "invert_l": 0, "invert_r": 0, "pan": 0.0},   # Mono Center
+            {"mode": 2, "invert_l": 0, "invert_r": 0, "pan": 0.0},   # L
+            {"mode": 3, "invert_l": 0, "invert_r": 0, "pan": 0.0},   # R
+            {"mode": 4, "invert_l": 0, "invert_r": 0, "pan": 0.0},   # Swap
+            {"mode": 5, "invert_l": 0, "invert_r": 0, "pan": 0.0},   # Mid
+            {"mode": 6, "invert_l": 0, "invert_r": 0, "pan": 0.0},   # Side
+            {"mode": 0, "invert_l": 0, "invert_r": 0, "pan": -0.5},  # Pan -0.5
+            {"mode": 0, "invert_l": 0, "invert_r": 0, "pan": 0.5},   # Pan +0.5
+            {"mode": 0, "invert_l": 0, "invert_r": 0, "pan": -1.0},  # Hard L
+            {"mode": 0, "invert_l": 0, "invert_r": 0, "pan": 1.0},   # Hard R
+            {"mode": 1, "invert_l": 1, "invert_r": 0, "pan": -0.5},  # Invert L + Mono + Pan -0.5
+            {"mode": 0, "invert_l": 0, "invert_r": 1, "pan": 0.5},   # Invert R + Stereo + Pan +0.5
         ]
         with SinAudioEngine(sample_rate=sr, max_block_size=512, offline_mode=True) as eng:
             for idx, pdict in enumerate(cases):
@@ -546,6 +550,60 @@ class TestSinNativeEngine(unittest.TestCase):
                 cpp_out, _ = eng.render_offline(total_frames=256)
                 py_out = py_util.process(st[:, :256], pdict, sample_rate=sr)
                 np.testing.assert_allclose(cpp_out, py_out, atol=1e-5, err_msg=f"Utility parity mismatch for {pdict}")
+
+    def test_compressor_dc_immunity_and_stage_input_peaks(self):
+        """Compressor sidechain must ignore steady DC offset and stage_in_peaks must reflect pre-stage peak independent of post_gain."""
+        from core.audio_engine import SinAudioEngine
+        from core.render_plan import (
+            BusSpec, ChainStageSpec, ClipSpec, SIN_PROC_COMP,
+            SinRenderPlan, SourceSpec, pack_processor_params,
+        )
+
+        sr = 48000
+        comp_params = pack_processor_params("comp", {
+            "threshold_db": -42.0, "ratio": 4.0, "attack_ms": 5.0, "release_ms": 50.0,
+            "knee_db": 3.0, "makeup_db": 0.0, "mix": 100.0,
+        })
+
+        # 1. Steady DC offset settles to ~0 dB GR and < 0.005 stage_in_peak
+        dc = np.full((2, sr), 0.1, dtype=np.float32)
+        with SinAudioEngine(sample_rate=sr, max_block_size=512, offline_mode=True) as eng:
+            plan_dc = SinRenderPlan(
+                sample_rate=sr,
+                sources=[SourceSpec(source_id=1, pcm=dc, sample_rate=sr, content_hash=6601)],
+                buses=[BusSpec(bus_id=10, parent_bus_id=0, node_key="track1", post_gain_db=-18.0)],
+                clips=[ClipSpec(clip_id=1, source_id=1, target_bus_id=10, timeline_length_frames=sr)],
+                stages=[ChainStageSpec(bus_id=10, stage_index=0, processor_type=SIN_PROC_COMP, enabled=True, params=comp_params)],
+                bus_id_map={"track1": 10},
+                bus_key_map={10: "track1"},
+            )
+            self.assertTrue(eng.load_plan(plan_dc))
+            eng.render_offline(total_frames=sr)
+            tel_dc = eng.read_telemetry()
+            self.assertIn("stage_in_peaks", tel_dc)
+            self.assertAlmostEqual(tel_dc["stage_meters"]["track1"][0], 0.0, delta=0.05)
+            self.assertLess(tel_dc["stage_in_peaks"]["track1"][0], 0.005)
+
+        # 2. AC 220Hz sine (0.4 peak) with -18 dB post_gain still reports ~0.4 pre-stage input peak
+        t = np.arange(8192, dtype=np.float32) / sr
+        ac = np.stack([0.4 * np.sin(2.0 * np.pi * 220.0 * t)] * 2, axis=0).astype(np.float32)
+        with SinAudioEngine(sample_rate=sr, max_block_size=512, offline_mode=True) as eng:
+            plan_ac = SinRenderPlan(
+                sample_rate=sr,
+                sources=[SourceSpec(source_id=2, pcm=ac, sample_rate=sr, content_hash=6602)],
+                buses=[BusSpec(bus_id=10, parent_bus_id=0, node_key="track1", post_gain_db=-18.0)],
+                clips=[ClipSpec(clip_id=2, source_id=2, target_bus_id=10, timeline_length_frames=8192)],
+                stages=[ChainStageSpec(bus_id=10, stage_index=0, processor_type=SIN_PROC_COMP, enabled=True, params=comp_params)],
+                bus_id_map={"track1": 10},
+                bus_key_map={10: "track1"},
+            )
+            self.assertTrue(eng.load_plan(plan_ac))
+            eng.render_offline(total_frames=4096)
+            tel_ac = eng.read_telemetry()
+            self.assertLess(tel_ac["stage_meters"]["track1"][0], -5.0)
+            in_pk = tel_ac["stage_in_peaks"]["track1"][0]
+            self.assertGreater(in_pk, 0.35)
+            self.assertLess(in_pk, 0.45)
 
 
 if __name__ == "__main__":

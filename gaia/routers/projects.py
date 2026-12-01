@@ -1,13 +1,15 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
-from .. import crud, database, deletion_service, media_editor, models, profiles, project_service, reference_service, schemas
+from .. import crud, database, deletion_service, media_editor, models, portable_vaults, profiles, project_service, reference_service, schemas
 
 
 router = APIRouter(prefix="/projects", tags=["projects"])
 
 
 def _bad_request(exc: Exception):
+    if isinstance(exc, portable_vaults.VaultOfflineError):
+        raise exc
     raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
@@ -179,8 +181,13 @@ def create_project_reference(
     db: Session = Depends(database.get_db),
 ):
     try:
+        proj = db.query(models.ProjectItem).filter(models.ProjectItem.id == project_id).first()
+        if proj:
+            portable_vaults.ensure_vault_online(db, proj.vault_id)
         reference = reference_service.create_reference(db, req, context_id=project_id)
         project_service.sync_project_manifest(db, project_id)
+        if proj:
+            portable_vaults.sync_after_mutation(db, proj.vault_id)
         return reference
     except (ValueError, OSError, reference_service.ReferenceError) as exc:
         _bad_request(exc)
@@ -194,8 +201,13 @@ def update_project_reference(
     db: Session = Depends(database.get_db),
 ):
     try:
+        proj = db.query(models.ProjectItem).filter(models.ProjectItem.id == project_id).first()
+        if proj:
+            portable_vaults.ensure_vault_online(db, proj.vault_id)
         reference = reference_service.update_reference(db, project_id, reference_id, req)
         project_service.sync_project_manifest(db, project_id)
+        if proj:
+            portable_vaults.sync_after_mutation(db, proj.vault_id)
         return reference
     except (ValueError, OSError, reference_service.ReferenceError) as exc:
         _bad_request(exc)
@@ -229,8 +241,13 @@ def set_project_master(
     db: Session = Depends(database.get_db),
 ):
     try:
+        proj = db.query(models.ProjectItem).filter(models.ProjectItem.id == project_id).first()
+        if proj:
+            portable_vaults.ensure_vault_online(db, proj.vault_id)
         reference = reference_service.set_master(db, project_id, reference_id)
         project_service.sync_project_manifest(db, project_id)
+        if proj:
+            portable_vaults.sync_after_mutation(db, proj.vault_id)
         return reference
     except (ValueError, OSError, reference_service.ReferenceError) as exc:
         _bad_request(exc)

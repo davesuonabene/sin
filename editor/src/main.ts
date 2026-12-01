@@ -427,7 +427,12 @@ function flushRealtimeTelemetryFrame() {
     }
     if (sinRealtimePlaying) {
         defaultTransportClock.setBusLevels(tel.bus_rms, tel.bus_peaks);
-        window.dispatchEvent(new CustomEvent('sin-stage-meters', { detail: tel.stage_meters || {} }));
+        window.dispatchEvent(new CustomEvent('sin-stage-meters', {
+            detail: {
+                meters: tel.stage_meters || {},
+                inPeaks: tel.stage_in_peaks || {},
+            },
+        }));
         const masterKey = activeRamPreviewNodeId != null ? String(activeRamPreviewNodeId) : '';
         const masterBusRms = masterKey && tel.bus_rms ? Number(tel.bus_rms[masterKey]) : NaN;
         const masterBusPeak = masterKey && tel.bus_peaks ? Number(tel.bus_peaks[masterKey]) : NaN;
@@ -442,7 +447,9 @@ function flushRealtimeTelemetryFrame() {
     } else {
         defaultTransportClock.setBusLevels(null, null);
         defaultTransportClock.setMasterLevels(0, 0);
-        window.dispatchEvent(new CustomEvent('sin-stage-meters', { detail: {} }));
+        window.dispatchEvent(new CustomEvent('sin-stage-meters', {
+            detail: { meters: {}, inPeaks: {} },
+        }));
     }
     defaultTransportClock.setBpm(sinRealtimeBpm || globalParameters.bpm);
     defaultTransportClock.update(curTime, dur, sinRealtimePlaying);
@@ -1909,6 +1916,9 @@ function serializeWorkspaceGraph(graph: LGraph) {
 
 function createWorkspacePreset(graph: LGraph) {
     writeGlobalFreezeToGraph(graph);
+    if (stageReady && !stageHydrating && !snapshotController.isApplyingSnapshot()) {
+        snapshotController.syncLayoutFromLiteGraph(graph, { silent: true });
+    }
     const snapState = snapshotController.exportStandaloneSnapshotState();
     return {
         version: WORKSPACE_PRESET_VERSION,
@@ -5867,6 +5877,9 @@ function setStageSaveState(state: StageSaveState, title?: string) {
 function createCurrentStage(graph: LGraph) {
     writeGlobalFreezeToGraph(graph);
     const graphData = serializeWorkspaceGraph(graph);
+    if (stageReady && !stageHydrating && !snapshotController.isApplyingSnapshot() && !snapshotController.isGaiaProject()) {
+        snapshotController.syncLayoutFromLiteGraph(graph, { silent: true });
+    }
     const snapState = !snapshotController.isGaiaProject()
         ? snapshotController.exportStandaloneSnapshotState()
         : null;
@@ -6351,6 +6364,9 @@ function installStageAutosave(graph: LGraph, canvas: HTMLCanvasElement) {
     const previousAfterChange = graphWithCallbacks.onAfterChange;
     graphWithCallbacks.onAfterChange = (...args: any[]) => {
         previousAfterChange?.apply(graph, args);
+        if (stageReady && !stageHydrating && !isGraphEvaluating() && !snapshotController.isApplyingSnapshot()) {
+            snapshotController.syncLayoutFromLiteGraph(graph);
+        }
         scheduleStageSave();
     };
 
@@ -6374,7 +6390,12 @@ function installStageAutosave(graph: LGraph, canvas: HTMLCanvasElement) {
 
     // LiteGraph finalizes node dragging on mouseup.  The fingerprint check in
     // scheduleStageSave keeps ordinary clicks from producing network writes.
-    canvas.addEventListener('mouseup', () => scheduleStageSave());
+    canvas.addEventListener('mouseup', () => {
+        if (stageReady && !stageHydrating && !isGraphEvaluating() && !snapshotController.isApplyingSnapshot()) {
+            snapshotController.syncLayoutFromLiteGraph(graph);
+        }
+        scheduleStageSave();
+    });
 }
 
 window.addEventListener('node-property-changed', (evt: Event) => {
@@ -6392,6 +6413,13 @@ window.addEventListener('node-property-changed', (evt: Event) => {
         renderGlobalPathBar?.();
     }
 });
+window.addEventListener('node-visualization-toggled', () => {
+    if (stageReady && !stageHydrating && !snapshotController.isApplyingSnapshot()) {
+        const graph = (window as any).editorGraph as LGraph | undefined;
+        if (graph) snapshotController.syncLayoutFromLiteGraph(graph);
+    }
+    scheduleStageSave();
+});
 window.addEventListener('graph-connections-changed', () => {
     if (stageReady && !stageHydrating && !snapshotController.isApplyingSnapshot()) {
         const graph = (window as any).editorGraph as LGraph | undefined;
@@ -6407,6 +6435,10 @@ window.addEventListener('global-parameters-changed', () => {
     renderGlobalPathBar?.();
 });
 window.addEventListener('set-main-preview-node', () => {
+    if (stageReady && !stageHydrating && !snapshotController.isApplyingSnapshot()) {
+        const graph = (window as any).editorGraph as LGraph | undefined;
+        if (graph) snapshotController.syncTopologyFromLiteGraph(graph);
+    }
     scheduleStageSave();
     timelineViewInstance?.scheduleModelRefresh();
 });

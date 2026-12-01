@@ -25,7 +25,7 @@ import {
     isRegisteredProcessor,
     listAddableProcessors,
 } from '../dsp/processorRegistry.ts';
-import { createFxVisualWidget, type FxVisualHandle } from '../ui/components/fx/FxVisualWidgets.ts';
+import { createFxVisualWidget, readStageMeterDetail, type FxVisualHandle } from '../ui/components/fx/FxVisualWidgets.ts';
 import {
     canSwapGraphNodes,
     cloneFxModuleWithFreshId,
@@ -512,12 +512,11 @@ export class TimelineMiniGraphStrip {
 
         this.handleStageMeters = (evt: Event) => {
             if (this.collapsed || this.activeFxVisuals.length === 0) return;
-            const detail = (evt as CustomEvent)?.detail as Record<string, Record<number, number>> | undefined;
+            const detail = (evt as CustomEvent)?.detail;
             if (!detail) return;
             for (const item of this.activeFxVisuals) {
-                const nodeMeters = detail[String(item.nodeId)];
-                const val = nodeMeters && nodeMeters[item.stageIndex] !== undefined ? Number(nodeMeters[item.stageIndex]) : 0;
-                item.handle.updateMeter(val);
+                const { meterValue, inputPeak } = readStageMeterDetail(detail, item.nodeId, item.stageIndex);
+                item.handle.updateMeter(meterValue, inputPeak);
             }
         };
 

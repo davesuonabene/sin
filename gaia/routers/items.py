@@ -27,6 +27,7 @@ from .. import (
     text_analyzer,
     midi_parser,
     multitrack_analyzer,
+    portable_vaults,
     project_service,
     reference_service,
     type_registry,
@@ -480,6 +481,7 @@ def _analyze_and_update_item(db: Session, db_item: models.Item):
 
 
 def _apply_item_update(db_item, req: schemas.ItemUpdate, db: Session, *, commit: bool = True):
+    portable_vaults.ensure_vault_online(db, db_item.vault_id)
     fields = _request_fields(req)
     if "title" in fields and isinstance(db_item, models.ProjectItem):
         if fields != {"title"}:
@@ -589,6 +591,8 @@ def _apply_item_update(db_item, req: schemas.ItemUpdate, db: Session, *, commit:
             db.flush()
     if "tags" in fields:
         db_item = crud.set_item_tags(db, db_item.id, _clean_tags(req.tags), commit=commit)
+    if commit:
+        portable_vaults.sync_after_mutation(db, db_item.vault_id)
     return crud.get_item(db, db_item.id)
 
 
@@ -756,6 +760,8 @@ def preview_import(req: schemas.ImportPreviewRequest, db: Session = Depends(data
             db,
             progressive=req.progressive,
         )
+    except portable_vaults.VaultOfflineError:
+        raise
     except (ImportPreviewError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -988,6 +994,7 @@ def browse_import_source(path: str | None = None):
 @router.post("/", response_model=schemas.Item)
 def create_item(item: schemas.ItemCreate, db: Session = Depends(database.get_db)):
     vault = _vault_for_request(db, item.vault_id)
+    portable_vaults.ensure_vault_online(db, vault)
     item.vault_id = vault.id
     db_item = crud.get_item_by_path(db, absolute_path=item.absolute_path, vault_id=vault.id)
     if db_item:
@@ -1003,6 +1010,7 @@ def create_item(item: schemas.ItemCreate, db: Session = Depends(database.get_db)
             
     result = crud.create_item(db=db, item=item)
     vaults.log_import(db, vault.id, item.absolute_path, "imported", "registered_asset", result.id)
+    portable_vaults.sync_after_mutation(db, vault.id)
     return result
 
 @router.get("/", response_model=List[schemas.Item])
@@ -1021,6 +1029,8 @@ def move_items_to_vault(req: schemas.MoveItemsRequest, db: Session = Depends(dat
             raise HTTPException(status_code=400, detail="Moving requires confirmation that the original files will be removed")
     try:
         return vaults.move_items_to_vault(db, req.item_ids, vault.id, mode=req.mode)
+    except portable_vaults.VaultOfflineError:
+        raise
     except (ValueError, OSError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -1040,6 +1050,8 @@ def create_folder(
             reference_ids=req.reference_ids,
         )
         return crud.get_item(db, folder.id)
+    except portable_vaults.VaultOfflineError:
+        raise
     except (ValueError, OSError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -1051,6 +1063,8 @@ def dissolve_folder_endpoint(
 ):
     try:
         return project_service.dissolve_folder(db, folder_id)
+    except portable_vaults.VaultOfflineError:
+        raise
     except (ValueError, OSError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -1062,6 +1076,8 @@ def collect_items_into_vault_endpoint(
 ):
     try:
         return vaults.collect_items_into_vault(db, req.item_ids)
+    except portable_vaults.VaultOfflineError:
+        raise
     except (ValueError, OSError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -1081,6 +1097,8 @@ def place_items_in_folder(
             folder=req.folder,
             source_context_ids=req.source_context_ids,
         )
+    except portable_vaults.VaultOfflineError:
+        raise
     except (ValueError, OSError, reference_service.ReferenceError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -1169,9 +1187,13 @@ def verify_item(item_id: int, db: Session = Depends(database.get_db)):
 
 @router.post("/{item_id}/tags", response_model=schemas.Item)
 def add_tag_to_item(item_id: int, req: schemas.ItemTagRequest, db: Session = Depends(database.get_db)):
+    target = crud.get_item(db, item_id=item_id)
+    if target:
+        portable_vaults.ensure_vault_online(db, target.vault_id)
     db_item = crud.add_tag_to_item(db, item_id=item_id, tag_id=req.tag_id)
     if not db_item:
         raise HTTPException(status_code=404, detail="Item or Tag not found")
+    portable_vaults.sync_after_mutation(db, db_item.vault_id)
     return db_item
 
 def _delete_entries(
@@ -1185,6 +1207,8 @@ def _delete_entries(
             list(locators),
             background_tasks=background_tasks,
         )
+    except portable_vaults.VaultOfflineError:
+        raise
     except (ValueError, OSError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -1234,13 +1258,18 @@ def analyze_item(item_id: int, db: Session = Depends(database.get_db)):
     db_item = crud.get_item(db, item_id=item_id)
     if not db_item:
         raise HTTPException(status_code=404, detail="Item not found")
+    portable_vaults.ensure_vault_online(db, db_item.vault_id)
 
     if isinstance(db_item, models.FolderItem):
         contents = _analyze_collection_contents(db, db_item)
-        return _finalize_collection_analysis(db, db_item, contents)
+        res = _finalize_collection_analysis(db, db_item, contents)
+        portable_vaults.sync_after_mutation(db, db_item.vault_id)
+        return res
 
     try:
-        return _analyze_and_update_item(db, db_item)
+        res = _analyze_and_update_item(db, db_item)
+        portable_vaults.sync_after_mutation(db, db_item.vault_id)
+        return res
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -1324,6 +1353,7 @@ def update_collection_content(item_id: int, content_index: int, req: schemas.Col
     db_item = crud.get_item(db, item_id=item_id)
     if not db_item:
         raise HTTPException(status_code=404, detail="Item not found")
+    portable_vaults.ensure_vault_online(db, db_item.vault_id)
     content, _ = _get_collection_content(db_item, content_index, db=db)
     fields = _request_fields(req)
     extension = Path(content.get("filename", "")).suffix.lower()

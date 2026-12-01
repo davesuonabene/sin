@@ -71,6 +71,23 @@ export interface SnapshotControllerCallbacks {
 
 const UI_ONLY_CHAIN_KEYS = new Set(['expanded', 'viewMode']);
 
+const SHARED_UI_BASE_KEYS = new Set([
+    'visualization_enabled',
+    'visual_width',
+    'visual_height',
+    'color',
+    'color_is_custom',
+    'user_color',
+    'shape',
+    'icon',
+    'render_enabled',
+    'freeze_refresh',
+    'scope_mode',
+    'scope_window',
+    'scope_gain',
+    'visualization_type',
+]);
+
 const SNAPSHOT_SCALAR_KEYS = new Set([
     'crop_start',
     'crop_end',
@@ -98,6 +115,63 @@ const SNAPSHOT_SCALAR_KEYS = new Set([
 
 function deepClone<T>(value: T): T {
     return JSON.parse(JSON.stringify(value));
+}
+
+function isValidPositionTuple(pos: any): pos is [number, number] {
+    return Array.isArray(pos)
+        && pos.length >= 2
+        && typeof pos[0] === 'number'
+        && typeof pos[1] === 'number'
+        && Number.isFinite(pos[0])
+        && Number.isFinite(pos[1]);
+}
+
+function readCanonicalNodePosition(ln: any): [number, number] | null {
+    if (!ln || typeof ln !== 'object') return null;
+    if (typeof ln.getCanonicalPosition === 'function') {
+        const pos = ln.getCanonicalPosition();
+        if (isValidPositionTuple(pos)) return pos;
+    }
+    const rawPos = ln.pos;
+    if (!rawPos || typeof rawPos[0] !== 'number' || typeof rawPos[1] !== 'number') {
+        return null;
+    }
+    if (!Number.isFinite(rawPos[0]) || !Number.isFinite(rawPos[1])) {
+        return null;
+    }
+    const off = ln._distanceCollapseOffset;
+    const dx = (off && typeof off[0] === 'number' && Number.isFinite(off[0])) ? off[0] : 0;
+    const dy = (off && typeof off[1] === 'number' && Number.isFinite(off[1])) ? off[1] : 0;
+    return [Math.round(rawPos[0] - dx), Math.round(rawPos[1] - dy)];
+}
+
+function normalizeSharedUiProp(key: string, raw: unknown): { valid: boolean; value: any } {
+    if (raw === undefined) return { valid: false, value: undefined };
+    if (key === 'visualization_enabled') {
+        return { valid: true, value: Boolean(raw) };
+    }
+    if (key === 'visual_width' || key === 'visual_height') {
+        const num = Number(raw);
+        if (!Number.isFinite(num) || num <= 0) return { valid: false, value: undefined };
+        return { valid: true, value: Math.round(num) };
+    }
+    return { valid: true, value: deepClone(raw) };
+}
+
+function syncNodeUiPropsToBase(bn: Record<string, any>, ln: any, seedMissingOnly: boolean = false): boolean {
+    if (!bn || !ln?.properties) return false;
+    if (!bn.properties || typeof bn.properties !== 'object') bn.properties = {};
+    let changed = false;
+    for (const key of SHARED_UI_BASE_KEYS) {
+        if (seedMissingOnly && bn.properties[key] !== undefined) continue;
+        const norm = normalizeSharedUiProp(key, ln.properties[key]);
+        if (!norm.valid) continue;
+        if (!valuesRoughlyEqual(bn.properties[key], norm.value)) {
+            bn.properties[key] = norm.value;
+            changed = true;
+        }
+    }
+    return changed;
 }
 
 function stripUiChainMeta(chain: any[]): any[] {
@@ -343,7 +417,7 @@ export class SnapshotController {
                 type: ntype,
                 name: String(n.properties?.node_name || n.title || cid),
                 ...(n.properties?.role ? { role: n.properties.role } : {}),
-                position: Array.isArray(n.pos) ? [Math.round(n.pos[0]), Math.round(n.pos[1])] : [0, 0],
+                position: readCanonicalNodePosition(n) || [0, 0],
                 properties: props,
             });
         }
@@ -418,6 +492,7 @@ export class SnapshotController {
             : null;
 
         this.ensureLiteGraphCanonicalIds(liteGraph);
+        this.syncLayoutFromLiteGraph(liteGraph, { silent: true, seedMissingOnly: true });
         this.captureBaseline();
         this.dirty = false;
         this.lastError = null;
@@ -448,6 +523,7 @@ export class SnapshotController {
             const activeId = embeddedState.active_snapshot_id ?? null;
             this.activeSnapshotId = activeId && this.snapshots.some(s => s.id === activeId) ? activeId : null;
             this.ensureLiteGraphCanonicalIds(liteGraph);
+            this.syncLayoutFromLiteGraph(liteGraph, { silent: true, seedMissingOnly: true });
         } else {
             this.baseGraph = this.buildCanonicalFromLiteGraph(liteGraph);
             this.snapshots = [];
@@ -509,7 +585,7 @@ export class SnapshotController {
      */
     public applyEffectiveToLiteGraph(
         liteGraph: any,
-        opts: { resetTimelineZoom?: boolean; snapshotChanged?: boolean } = {}
+        opts: { resetTimelineZoom?: boolean; snapshotChanged?: boolean; restoreLayout?: boolean } = {}
     ): void {
         if (!liteGraph) return;
         const activeSnap = this.getActiveSnapshot();
@@ -527,6 +603,40 @@ export class SnapshotController {
                 if (!cid) continue;
                 const cn = effNodeMap.get(cid);
                 if (!cn || !cn.properties) continue;
+
+                if (opts.restoreLayout) {
+                    if (isValidPositionTuple(cn.position) && ln.pos) {
+                        ln.pos[0] = cn.position[0];
+                        ln.pos[1] = cn.position[1];
+                    }
+                    let layoutPropsChanged = false;
+                    for (const uiKey of SHARED_UI_BASE_KEYS) {
+                        if (uiKey in cn.properties) {
+                            const nextUiVal = deepClone(cn.properties[uiKey]);
+                            if (!valuesRoughlyEqual(ln.properties[uiKey], nextUiVal)) {
+                                ln.properties[uiKey] = nextUiVal;
+                                layoutPropsChanged = true;
+                            }
+                        } else if (uiKey in ln.properties) {
+                            delete ln.properties[uiKey];
+                            layoutPropsChanged = true;
+                        }
+                    }
+                    if (layoutPropsChanged || isValidPositionTuple(cn.position)) {
+                        if (typeof ln.computeSize === 'function') {
+                            ln.size = ln.computeSize();
+                        }
+                        if ('isVisualizationActive' in ln) {
+                            ln.resizable = Boolean(ln.isVisualizationActive);
+                        }
+                        if (typeof ln.updateButtonLayout === 'function') {
+                            ln.updateButtonLayout();
+                        }
+                        if (typeof ln.setDirtyCanvas === 'function') {
+                            ln.setDirtyCanvas(true, true);
+                        }
+                    }
+                }
 
                 // Preserve existing UI expansion/viewMode per FX module
                 const uiMetaByModId = new Map<string, { expanded?: boolean; viewMode?: string }>();
@@ -635,6 +745,15 @@ export class SnapshotController {
             if (baseNode.properties.node_name !== nextName) {
                 baseNode.properties.node_name = nextName;
                 baseNode.name = nextName;
+                this.markDirty();
+            }
+            return;
+        }
+
+        if (SHARED_UI_BASE_KEYS.has(key)) {
+            const norm = normalizeSharedUiProp(key, node.properties?.[key]);
+            if (norm.valid && !valuesRoughlyEqual(baseNode.properties[key], norm.value)) {
+                baseNode.properties[key] = norm.value;
                 this.markDirty();
             }
             return;
@@ -791,19 +910,31 @@ export class SnapshotController {
                     type: liteNodeTypeToCanonical(ln),
                     name: String(ln.properties?.node_name || ln.title || cid),
                     ...(ln.properties?.role ? { role: ln.properties.role } : {}),
-                    position: Array.isArray(ln.pos) ? [Math.round(ln.pos[0]), Math.round(ln.pos[1])] : [0, 0],
+                    position: readCanonicalNodePosition(ln) || [0, 0],
                     properties: props,
                 };
                 if (!Array.isArray(this.baseGraph.nodes)) this.baseGraph.nodes = [];
                 this.baseGraph.nodes.push(bn);
                 changed = true;
-            } else if (Array.isArray(ln.pos)) {
-                const nextPos = [Math.round(ln.pos[0]), Math.round(ln.pos[1])];
-                if (!Array.isArray(bn.position) || bn.position[0] !== nextPos[0] || bn.position[1] !== nextPos[1]) {
+            } else {
+                const nextPos = readCanonicalNodePosition(ln);
+                if (nextPos && (!isValidPositionTuple(bn.position) || bn.position[0] !== nextPos[0] || bn.position[1] !== nextPos[1])) {
                     bn.position = nextPos;
                     // Position updates alone only mark dirty when explicitly requested (not on silent hydrate)
                     if (!opts.silent) changed = true;
                 }
+                if (syncNodeUiPropsToBase(bn, ln, false) && !opts.silent) {
+                    changed = true;
+                }
+            }
+        }
+
+        const mainPreviewNum = liteGraph?.extra?.main_preview?.node_id;
+        if (mainPreviewNum != null) {
+            const outputCid = idByNum.get(Number(mainPreviewNum));
+            if (outputCid && this.baseGraph.output !== outputCid) {
+                this.baseGraph.output = outputCid;
+                changed = true;
             }
         }
 
@@ -1101,7 +1232,7 @@ export class SnapshotController {
 
         const graph = this.callbacks.getGraph();
         if (graph) {
-            this.applyEffectiveToLiteGraph(graph, { resetTimelineZoom: true, snapshotChanged: true });
+            this.applyEffectiveToLiteGraph(graph, { resetTimelineZoom: true, snapshotChanged: true, restoreLayout: true });
         }
         this.callbacks.onNotifyStatus?.('Reverted unsaved changes');
         this.emit();
@@ -1122,8 +1253,9 @@ export class SnapshotController {
             try {
                 const graph = this.callbacks.getGraph();
                 if (graph) {
-                    // Capture latest node positions into baseGraph without disturbing overrides
-                    this.syncPositionsToBase(graph);
+                    // Capture latest topology, coordinates, dimensions, and hide/show into baseGraph
+                    this.syncTopologyFromLiteGraph(graph, { silent: true });
+                    this.syncLayoutFromLiteGraph(graph, { silent: true });
                 }
 
                 // Freeze the exact payload & editVersion BEFORE awaiting network I/O
@@ -1186,15 +1318,44 @@ export class SnapshotController {
         return await this.activeSavePromise;
     }
 
-    private syncPositionsToBase(liteGraph: any): void {
-        const liteNodes: any[] = Array.isArray(liteGraph?._nodes) ? liteGraph._nodes : [];
+    /**
+     * Syncs node canvas coordinates, dimensions, hide/show (`visualization_enabled`),
+     * and shared appearance properties from LiteGraph into `baseGraph`.
+     */
+    public syncLayoutFromLiteGraph(
+        liteGraph: any,
+        opts: { silent?: boolean; seedMissingOnly?: boolean } = {}
+    ): boolean {
+        if (this.isApplying || !liteGraph) return false;
+        const liteNodes: any[] = Array.isArray(liteGraph._nodes) ? liteGraph._nodes : [];
+        const seedMissingOnly = Boolean(opts.seedMissingOnly);
+        let changed = false;
+
         for (const ln of liteNodes) {
             const cid = this.getCanonicalIdForNode(ln);
-            if (!cid || !Array.isArray(ln.pos)) continue;
+            if (!cid) continue;
             const bn = findCanonicalNode(this.baseGraph, cid);
-            if (bn) {
-                bn.position = [Math.round(ln.pos[0]), Math.round(ln.pos[1])];
+            if (!bn) continue;
+
+            const nextPos = readCanonicalNodePosition(ln);
+            if (nextPos) {
+                const hasPos = isValidPositionTuple(bn.position);
+                if (!seedMissingOnly || !hasPos) {
+                    if (!hasPos || bn.position[0] !== nextPos[0] || bn.position[1] !== nextPos[1]) {
+                        bn.position = nextPos;
+                        changed = true;
+                    }
+                }
+            }
+
+            if (syncNodeUiPropsToBase(bn, ln, seedMissingOnly)) {
+                changed = true;
             }
         }
+
+        if (changed && !opts.silent) {
+            this.markDirty();
+        }
+        return changed;
     }
 }

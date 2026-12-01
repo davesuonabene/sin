@@ -1001,6 +1001,8 @@ def create_preview(
     source = Path(collection_importer.canonical_source_path(source_path)).resolve()
     source_kind = _source_kind(source)
     vault = _vault_for_request(db, vault_id)
+    from . import portable_vaults
+    portable_vaults.ensure_vault_online(db, vault)
     store = vaults.vault_store(vault).resolve()
     if source == store or store in source.parents or source in store.parents:
         raise ImportPreviewError("Choose a source outside the destination vault's managed asset store")
@@ -2571,6 +2573,8 @@ class ImportJobManager:
                     flush=False,
                 )
             db.commit()
+            from . import portable_vaults
+            portable_vaults.sync_after_mutation(db, vault.id)
             self._update(
                 task,
                 status="completed",

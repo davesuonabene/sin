@@ -361,6 +361,8 @@ def create_project(
     vault = vaults.ensure_default_vault(db) if vault_id is None else vaults.get_vault(db, vault_id)
     if not vault:
         raise ValueError("Vault not found")
+    from . import portable_vaults
+    portable_vaults.ensure_vault_online(db, vault)
     created_paths: list[Path] = []
 
     def operation():
@@ -395,6 +397,8 @@ def rename_project(db: Session, project_id: int, name: str):
     vault = vaults.get_vault(db, project.vault_id)
     if not vault:
         raise ValueError("Vault not found")
+    from . import portable_vaults
+    portable_vaults.ensure_vault_online(db, vault)
 
     title = _safe_name(name, field_name="Project name")
     source = Path(project.absolute_path).resolve()
@@ -448,16 +452,23 @@ def rename_project(db: Session, project_id: int, name: str):
 
 def sync_project_manifest(db: Session, project_id: int):
     """Refresh the one JSON project manifest from canonical graph rows."""
-    from . import project_manifest
+    from . import portable_vaults, project_manifest
 
-    return project_manifest.sync_project_manifest(db, project_id)
+    res = project_manifest.sync_project_manifest(db, project_id)
+    proj = db.query(models.ProjectItem).filter(models.ProjectItem.id == project_id).first()
+    if proj:
+        portable_vaults.sync_after_mutation(db, proj.vault_id)
+    return res
 
 
 def add_items(db: Session, project_id: int, item_ids: list[int]):
     """Link existing library items without moving the underlying assets."""
+    from . import portable_vaults
+
     project = db.query(models.ProjectItem).filter(models.ProjectItem.id == project_id).first()
     if not project:
         raise ValueError("Project not found")
+    portable_vaults.ensure_vault_online(db, project.vault_id)
     unique_ids = list(dict.fromkeys(item_ids))
     if not unique_ids:
         raise ValueError("Select at least one item")
@@ -534,9 +545,12 @@ def place_items(
     source_context_ids: list[int] | None = None,
 ) -> dict:
     """Place library items in a folder by physical move or generic link."""
+    from . import portable_vaults
+
     target = db.query(models.FolderItem).filter(models.FolderItem.id == target_id).first()
     if not target:
         raise ValueError("Target folder not found")
+    portable_vaults.ensure_vault_online(db, target.vault_id)
     if mode not in {"move", "reference", "copy"}:
         raise ValueError("Choose move, reference, or copy")
 
@@ -544,6 +558,9 @@ def place_items(
     if not unique_ids:
         raise ValueError("Choose at least one item")
     items = db.query(models.Item).filter(models.Item.id.in_(unique_ids)).all()
+    if mode == "move":
+        for it in items:
+            portable_vaults.ensure_vault_online(db, it.vault_id)
     by_id = {item.id: item for item in items}
     if len(by_id) != len(unique_ids):
         raise ValueError("One or more items no longer exist")
@@ -971,6 +988,7 @@ def place_items(
             sync_project_manifest(db, moved_proj_id)
         except Exception:
             pass
+    portable_vaults.sync_after_mutation(db, target.vault_id)
     return {
         "target": crud.item_summary(target),
         "target_id": target.id,
@@ -989,18 +1007,21 @@ def create_folder(
 ) -> models.CollectionItem:
     """Create a folder directory and lightweight CollectionItem, optionally placing items."""
     folder_name = _safe_name(name, field_name="Folder name")
+    from . import portable_vaults
     parent = None
     if parent_id is not None:
         parent = db.query(models.FolderItem).filter(models.FolderItem.id == parent_id).first()
         if not parent:
             raise ValueError("Parent folder not found")
         vault = vaults.get_vault(db, parent.vault_id)
+        portable_vaults.ensure_vault_online(db, vault)
         parent_root = Path(parent.absolute_path).resolve()
         folder_path = _unique_destination(parent_root, folder_name)
     else:
         vault = vaults.ensure_default_vault(db) if vault_id is None else vaults.get_vault(db, vault_id)
         if not vault:
             raise ValueError("Vault not found")
+        portable_vaults.ensure_vault_online(db, vault)
         store = vaults.vault_store(vault).resolve()
         folder_path = _unique_destination(store, folder_name)
 
@@ -1043,6 +1064,7 @@ def create_folder(
         sync_project_manifest(db, context_project.id)
     db.commit()
     db.refresh(folder)
+    portable_vaults.sync_after_mutation(db, vault.id)
     return folder
 
 
@@ -1063,6 +1085,8 @@ def dissolve_folder(db: Session, folder_id: int) -> dict:
     vault = vaults.get_vault(db, folder.vault_id)
     if not vault:
         raise ValueError("Owning vault not found")
+    from . import portable_vaults
+    portable_vaults.ensure_vault_online(db, vault)
     store = vaults.vault_store(vault).resolve()
     parent_id = folder.parent_id
     parent_folder = (
@@ -1169,6 +1193,7 @@ def dissolve_folder(db: Session, folder_id: int) -> dict:
             sync_project_manifest(db, dissolved_proj_id)
         except Exception:
             pass
+    portable_vaults.sync_after_mutation(db, vault.id)
 
     return {
         "dissolved_folder_id": folder_id,
@@ -1191,6 +1216,8 @@ def adopt_orphans(db: Session, project_id: int) -> dict:
     vault = vaults.get_vault(db, project.vault_id)
     if not vault:
         raise ValueError("Vault not found")
+    from . import portable_vaults
+    portable_vaults.ensure_vault_online(db, vault)
     store = vaults.vault_store(vault).resolve()
     project_root = Path(project.absolute_path).resolve()
     if not _is_within(store, project_root) or not project_root.is_dir():
@@ -1318,9 +1345,12 @@ def _import_external_file(db: Session, project: models.ProjectItem, source_path:
 
 def add_paths(db: Session, project_id: int, source_paths: list[str]):
     """Import external files into GAIA, then link them to the project."""
+    from . import portable_vaults
+
     project = db.query(models.ProjectItem).filter(models.ProjectItem.id == project_id).first()
     if not project:
         raise ValueError("Project not found")
+    portable_vaults.ensure_vault_online(db, project.vault_id)
     paths = list(dict.fromkeys(path.strip() for path in source_paths if path and path.strip()))
     if not paths:
         raise ValueError("Choose at least one file")
@@ -1394,6 +1424,8 @@ def create_from_items(
     vault = vaults.ensure_default_vault(db) if vault_id is None else vaults.get_vault(db, vault_id)
     if not vault:
         raise ValueError("Vault not found")
+    from . import portable_vaults
+    portable_vaults.ensure_vault_online(db, vault)
     parent_folder, parent_dir = _resolve_project_parent_dir(db, vault, parent_id)
     if mode not in {"single", "one_per_item"}:
         raise ValueError("Unknown project creation mode")
@@ -1683,9 +1715,12 @@ def register_derived_path(
     request: schemas.ProjectDerivedPathRequest,
 ):
     """Copy an externally created result into a project and connect the graph."""
+    from . import portable_vaults
+
     project = db.query(models.ProjectItem).filter(models.ProjectItem.id == project_id).first()
     if not project:
         raise ValueError("Project not found")
+    portable_vaults.ensure_vault_online(db, project.vault_id)
     source_item = db.query(models.Item).filter(models.Item.id == request.from_item_id).first()
     if not source_item:
         raise ValueError("Source item not found")

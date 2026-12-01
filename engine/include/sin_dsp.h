@@ -204,6 +204,9 @@ SIN_API uint32_t   sin_engine_read_bus_rms(
 SIN_API uint32_t   sin_engine_read_stage_meters(
                        const SinEngine* engine,
                        SinStageMeter* out_meters, uint32_t max_meters);
+SIN_API uint32_t   sin_engine_read_stage_input_peaks(
+                       const SinEngine* engine,
+                       SinStageMeter* out_meters, uint32_t max_meters);
 
 #ifdef __cplusplus
 }

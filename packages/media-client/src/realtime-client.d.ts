@@ -12,6 +12,8 @@ export interface RealtimeTelemetry {
     master_rms_r: number;
     bus_peaks: Record<string, number>;
     bus_rms?: Record<string, number>;
+    stage_meters?: Record<string, Record<number, number>>;
+    stage_in_peaks?: Record<string, Record<number, number>>;
     scope?: number[] | null;
 }
 

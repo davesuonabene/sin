@@ -328,6 +328,33 @@ def scan_vault_discrepancies(
     if not vault:
         raise ValueError("Vault not found")
 
+    from . import portable_vaults
+
+    if getattr(vault, "is_portable", False):
+        if not portable_vaults.is_vault_online(vault):
+            portable_vaults.try_auto_relocate_vault(db, vault)
+        if not portable_vaults.is_vault_online(vault):
+            return {
+                "vault_id": vault_id,
+                "vault_name": vault.name,
+                "in_sync": True,
+                "offline": True,
+                "volume_label": getattr(vault, "volume_label", None),
+                "portable_synced": False,
+                "untracked": [],
+                "missing": [],
+                "moved": [],
+                "mirrors": [],
+                "total_discrepancies": 0,
+            }
+        # Auto-pull newer portable manifest when reconnecting or when SSD was updated elsewhere
+        store_p = vaults.vault_store(vault).resolve()
+        p_doc = portable_vaults.read_vault_manifest(store_p)
+        if p_doc and int(p_doc.get("rev") or 0) > int(getattr(vault, "portable_rev", 0) or 0):
+            portable_vaults.sync_from_portable_manifest(db, vault, reset_local=True)
+            preloaded_rows = None
+            preloaded_mirrors = None
+
     store = vaults.vault_store(vault).resolve()
     if not store.exists() or not store.is_dir():
         return {
@@ -593,6 +620,9 @@ def reconcile_vault(
     if not vault:
         raise ValueError("Vault not found")
 
+    from . import portable_vaults
+
+    portable_vaults.ensure_vault_online(db, vault)
     store = vaults.vault_store(vault).resolve()
     affected_project_ids: set[int] = set()
 
@@ -793,6 +823,7 @@ def reconcile_vault(
             pass
 
     db.commit()
+    portable_vaults.sync_after_mutation(db, vault_id)
 
     # Re-evaluate sync state
     updated_scan = scan_vault_discrepancies(db, vault_id)
@@ -821,6 +852,8 @@ def reconcile_all_vaults(
     mirrored_count = 0
 
     for v in all_vaults:
+        if getattr(v, "is_portable", False) and not getattr(v, "online", True):
+            continue
         res = reconcile_vault(db, v.id, request)
         added_count += res.added_count
         marked_missing_count += res.marked_missing_count

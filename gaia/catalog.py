@@ -219,9 +219,19 @@ def _vault_paths_from_row(storage_key: str, custom_path: str | None, custom_layo
 
 
 def _load_vaults_raw(raw_conn) -> list[dict[str, Any]]:
+    from . import portable_vaults
+
+    cols = {r[1] for r in raw_conn.execute("PRAGMA table_info(vaults)").fetchall()}
+    has_portable = {"is_portable", "vault_uid", "volume_label", "portable_rev", "last_portable_sync_at"}.issubset(cols)
+    select_cols = (
+        "id, name, description, preset, storage_key, custom_path, custom_layout, preview, created_at, "
+        "is_portable, vault_uid, volume_label, portable_rev, last_portable_sync_at"
+        if has_portable
+        else "id, name, description, preset, storage_key, custom_path, custom_layout, preview, created_at"
+    )
     vault_rows = raw_conn.execute(
-        """
-        SELECT id, name, description, preset, storage_key, custom_path, custom_layout, preview, created_at
+        f"""
+        SELECT {select_cols}
         FROM vaults
         ORDER BY name ASC
         """
@@ -258,7 +268,19 @@ def _load_vaults_raw(raw_conn) -> list[dict[str, Any]]:
     result: list[dict[str, Any]] = []
     for row in vault_rows:
         vid = int(row[0])
+        is_portable = bool(row[9]) if has_portable else False
+        vault_uid = row[10] if has_portable else None
+        volume_label = row[11] if has_portable else None
+        portable_rev = int(row[12] or 0) if has_portable else 0
+        last_portable_sync_at = row[13] if has_portable else None
         store_path, root_path = _vault_paths_from_row(row[4], row[5], row[6])
+        online = portable_vaults.is_vault_online_raw(
+            is_portable=is_portable,
+            storage_key=row[4],
+            custom_path=row[5],
+            custom_layout=row[6] or "root",
+            vault_uid=vault_uid,
+        )
         result.append(
             {
                 "id": vid,
@@ -271,6 +293,12 @@ def _load_vaults_raw(raw_conn) -> list[dict[str, Any]]:
                 "preview": row[7] or "quick",
                 "path": store_path,
                 "root_path": root_path,
+                "is_portable": is_portable,
+                "vault_uid": vault_uid,
+                "volume_label": volume_label,
+                "online": online,
+                "portable_rev": portable_rev,
+                "last_portable_sync_at": last_portable_sync_at,
                 "created_at": row[8],
                 "mirrors": mirrors_by_vault.get(vid, []),
             }

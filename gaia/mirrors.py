@@ -414,9 +414,12 @@ def create_mirror(
     commit: bool = True,
     sync_immediately: bool = True,
 ) -> models.VaultMirror:
+    from . import portable_vaults
+
     vault = vaults.get_vault(db, vault_id)
     if not vault:
         raise ValueError("Vault not found")
+    portable_vaults.ensure_vault_online(db, vault)
 
     raw_source = (payload.source_path or "").strip()
     if not raw_source:
@@ -456,6 +459,7 @@ def create_mirror(
     if commit:
         db.commit()
         db.refresh(mirror)
+        portable_vaults.sync_after_mutation(db, vault_id)
     return mirror
 
 
@@ -465,6 +469,8 @@ def update_mirror(
     mirror_id: int,
     payload: schemas.VaultMirrorUpdate,
 ) -> models.VaultMirror:
+    from . import portable_vaults
+
     mirror = (
         db.query(models.VaultMirror)
         .filter(
@@ -476,9 +482,12 @@ def update_mirror(
     if not mirror:
         raise ValueError("Mirror not found")
 
+    from . import portable_vaults
+
     vault = vaults.get_vault(db, vault_id)
     if not vault:
         raise ValueError("Vault not found")
+    portable_vaults.ensure_vault_online(db, vault)
 
     if payload.target_folder_path is not None:
         mirror.target_folder_path = _clean_rel_folder_path(
@@ -493,6 +502,7 @@ def update_mirror(
     _ensure_mirror_folder_chain(db, vault, mirror)
     db.commit()
     db.refresh(mirror)
+    portable_vaults.sync_after_mutation(db, vault_id)
     return mirror
 
 
@@ -503,6 +513,8 @@ def delete_mirror(
     *,
     untrack_uncollected: bool = True,
 ) -> dict[str, Any]:
+    from . import portable_vaults
+
     mirror = (
         db.query(models.VaultMirror)
         .filter(
@@ -513,6 +525,7 @@ def delete_mirror(
     )
     if not mirror:
         raise ValueError("Mirror not found")
+    portable_vaults.ensure_vault_online(db, vault_id)
 
     root_item_id = mirror.root_item_id
     db.delete(mirror)
@@ -566,6 +579,7 @@ def delete_mirror(
 
     _refresh_folder_counts(db, vault_id)
     db.commit()
+    portable_vaults.sync_after_mutation(db, vault_id)
     return {"deleted_mirror_id": mirror_id, "removed_items": removed_items}
 
 
@@ -826,9 +840,12 @@ def sync_mirror(
     commit: bool = True,
 ) -> dict[str, Any]:
     """Synchronize a VaultMirror into its owning vault."""
+    from . import portable_vaults
+
     vault = vaults.get_vault(db, mirror.vault_id)
     if not vault:
         raise ValueError("Vault not found")
+    portable_vaults.ensure_vault_online(db, vault)
 
     root_folder = _ensure_mirror_folder_chain(db, vault, mirror)
     scan = scan_mirror_discrepancies(db, mirror)
@@ -1050,6 +1067,7 @@ def sync_mirror(
 
     if commit:
         db.commit()
+        portable_vaults.sync_after_mutation(db, mirror.vault_id)
     else:
         db.flush()
 

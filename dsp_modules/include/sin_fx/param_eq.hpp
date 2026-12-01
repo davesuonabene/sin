@@ -138,23 +138,23 @@ public:
 
             for (uint32_t s = 0; s < b.num_sections; ++s) {
                 BiquadSection& sec = b.sections[s];
-                const float b0 = sec.b0, b1 = sec.b1, b2 = sec.b2;
-                const float a1 = sec.a1, a2 = sec.a2;
-                float z1_l = sec.z1_l, z2_l = sec.z2_l;
-                float z1_r = sec.z1_r, z2_r = sec.z2_r;
+                const double b0 = sec.b0, b1 = sec.b1, b2 = sec.b2;
+                const double a1 = sec.a1, a2 = sec.a2;
+                double z1_l = sec.z1_l, z2_l = sec.z2_l;
+                double z1_r = sec.z1_r, z2_r = sec.z2_r;
 
                 for (uint32_t i = 0; i < num_frames; ++i) {
-                    const float xl = out_l[i];
-                    const float yl = b0 * xl + z1_l;
+                    const double xl = static_cast<double>(out_l[i]);
+                    const double yl = b0 * xl + z1_l;
                     z1_l = b1 * xl - a1 * yl + z2_l;
                     z2_l = b2 * xl - a2 * yl;
-                    out_l[i] = yl;
+                    out_l[i] = static_cast<float>(yl);
 
-                    const float xr = out_r[i];
-                    const float yr = b0 * xr + z1_r;
+                    const double xr = static_cast<double>(out_r[i]);
+                    const double yr = b0 * xr + z1_r;
                     z1_r = b1 * xr - a1 * yr + z2_r;
                     z2_r = b2 * xr - a2 * yr;
-                    out_r[i] = yr;
+                    out_r[i] = static_cast<float>(yr);
                 }
                 sec.z1_l = flush_denormal(z1_l);
                 sec.z2_l = flush_denormal(z2_l);
@@ -175,10 +175,10 @@ public:
 
 private:
     struct BiquadSection {
-        float b0 = 1.0f, b1 = 0.0f, b2 = 0.0f;
-        float a1 = 0.0f, a2 = 0.0f;
-        float z1_l = 0.0f, z2_l = 0.0f;
-        float z1_r = 0.0f, z2_r = 0.0f;
+        double b0 = 1.0, b1 = 0.0, b2 = 0.0;
+        double a1 = 0.0, a2 = 0.0;
+        double z1_l = 0.0, z2_l = 0.0;
+        double z1_r = 0.0, z2_r = 0.0;
     };
 
     struct Band {
@@ -205,12 +205,12 @@ private:
 
     static void clear_band_states(Band& b) noexcept {
         for (auto& s : b.sections) {
-            s.z1_l = s.z2_l = s.z1_r = s.z2_r = 0.0f;
+            s.z1_l = s.z2_l = s.z1_r = s.z2_r = 0.0;
         }
     }
 
-    static void assign_normalized(BiquadSection& sec, float b0, float b1, float b2, float a0, float a1, float a2) noexcept {
-        const float inv_a0 = 1.0f / std::max(1e-12f, a0);
+    static void assign_normalized(BiquadSection& sec, double b0, double b1, double b2, double a0, double a1, double a2) noexcept {
+        const double inv_a0 = 1.0 / std::max(1e-12, a0);
         sec.b0 = b0 * inv_a0;
         sec.b1 = b1 * inv_a0;
         sec.b2 = b2 * inv_a0;
@@ -228,12 +228,13 @@ private:
     }
 
     void compute_coeffs(Band& b) const noexcept {
-        const float sr = static_cast<float>(sr_ > 0 ? sr_ : 48000u);
-        const float max_f = std::max(40.0f, 0.45f * sr);
-        const float f0 = std::clamp(b.freq, 20.0f, max_f);
-        const float w0 = 2.0f * kPi * (f0 / sr);
-        const float cos_w0 = std::cos(w0);
-        const float sin_w0 = std::sin(w0);
+        constexpr double kPiD = 3.14159265358979323846;
+        const double sr = static_cast<double>(sr_ > 0 ? sr_ : 48000u);
+        const double max_f = std::max(40.0, 0.45 * sr);
+        const double f0 = std::clamp(static_cast<double>(b.freq), 20.0, max_f);
+        const double w0 = 2.0 * kPiD * (f0 / sr);
+        const double cos_w0 = std::cos(w0);
+        const double sin_w0 = std::sin(w0);
 
         const uint32_t prev_sections = b.num_sections;
 
@@ -244,8 +245,8 @@ private:
 
             // Odd Butterworth orders include one 1st-order bilinear section
             if ((order & 1u) != 0u) {
-                const float K = std::tan(kPi * (f0 / sr));
-                const float norm = 1.0f / (1.0f + K);
+                const double K = std::tan(kPiD * (f0 / sr));
+                const double norm = 1.0 / (1.0 + K);
                 BiquadSection& sec = b.sections[idx++];
                 if (is_hp) {
                     sec.b0 = norm;
@@ -254,32 +255,32 @@ private:
                     sec.b0 = K * norm;
                     sec.b1 = K * norm;
                 }
-                sec.b2 = 0.0f;
-                sec.a1 = (K - 1.0f) * norm;
-                sec.a2 = 0.0f;
+                sec.b2 = 0.0;
+                sec.a1 = (K - 1.0) * norm;
+                sec.a2 = 0.0;
             }
 
             const uint32_t pairs = order / 2u;
             for (uint32_t m = 0u; m < pairs && idx < kMaxSectionsPerBand; ++m) {
-                const float pole_sin = std::sin(kPi * static_cast<float>(2u * m + 1u) / static_cast<float>(2u * order));
-                const float q_m = 1.0f / std::max(1e-4f, 2.0f * pole_sin);
-                const float alpha = sin_w0 / (2.0f * q_m);
+                const double pole_sin = std::sin(kPiD * static_cast<double>(2u * m + 1u) / static_cast<double>(2u * order));
+                const double q_m = 1.0 / std::max(1e-6, 2.0 * pole_sin);
+                const double alpha = sin_w0 / (2.0 * q_m);
                 if (is_hp) {
-                    const float c = 0.5f * (1.0f + cos_w0);
-                    assign_normalized(b.sections[idx++], c, -(1.0f + cos_w0), c, 1.0f + alpha, -2.0f * cos_w0, 1.0f - alpha);
+                    const double c = 0.5 * (1.0 + cos_w0);
+                    assign_normalized(b.sections[idx++], c, -(1.0 + cos_w0), c, 1.0 + alpha, -2.0 * cos_w0, 1.0 - alpha);
                 } else {
-                    const float c = 0.5f * (1.0f - cos_w0);
-                    assign_normalized(b.sections[idx++], c, (1.0f - cos_w0), c, 1.0f + alpha, -2.0f * cos_w0, 1.0f - alpha);
+                    const double c = 0.5 * (1.0 - cos_w0);
+                    assign_normalized(b.sections[idx++], c, (1.0 - cos_w0), c, 1.0 + alpha, -2.0 * cos_w0, 1.0 - alpha);
                 }
             }
 
             b.num_sections = idx;
             for (uint32_t s = b.num_sections; s < kMaxSectionsPerBand; ++s) {
-                b.sections[s].z1_l = b.sections[s].z2_l = b.sections[s].z1_r = b.sections[s].z2_r = 0.0f;
+                b.sections[s].z1_l = b.sections[s].z2_l = b.sections[s].z1_r = b.sections[s].z2_r = 0.0;
             }
             if (b.num_sections > prev_sections) {
                 for (uint32_t s = prev_sections; s < b.num_sections; ++s) {
-                    b.sections[s].z1_l = b.sections[s].z2_l = b.sections[s].z1_r = b.sections[s].z2_r = 0.0f;
+                    b.sections[s].z1_l = b.sections[s].z2_l = b.sections[s].z1_r = b.sections[s].z2_r = 0.0;
                 }
             }
             return;
@@ -288,48 +289,48 @@ private:
         // Single-section RBJ filters (Low Shelf, Bell, Notch, High Shelf)
         b.num_sections = 1u;
         for (uint32_t s = 1u; s < kMaxSectionsPerBand; ++s) {
-            b.sections[s].z1_l = b.sections[s].z2_l = b.sections[s].z1_r = b.sections[s].z2_r = 0.0f;
+            b.sections[s].z1_l = b.sections[s].z2_l = b.sections[s].z1_r = b.sections[s].z2_r = 0.0;
         }
 
-        const float A = std::pow(10.0f, b.gain_db / 40.0f);
-        const float q = std::max(0.1f, b.q);
-        float b0 = 1.0f, b1 = 0.0f, b2 = 0.0f;
-        float a0 = 1.0f, a1 = 0.0f, a2 = 0.0f;
+        const double A = std::pow(10.0, static_cast<double>(b.gain_db) / 40.0);
+        const double q = std::max(0.1, static_cast<double>(b.q));
+        double b0 = 1.0, b1 = 0.0, b2 = 0.0;
+        double a0 = 1.0, a1 = 0.0, a2 = 0.0;
 
         if (b.kind == BandKind::Bell) {
-            const float alpha = sin_w0 / (2.0f * q);
-            b0 = 1.0f + alpha * A;
-            b1 = -2.0f * cos_w0;
-            b2 = 1.0f - alpha * A;
-            a0 = 1.0f + alpha / A;
-            a1 = -2.0f * cos_w0;
-            a2 = 1.0f - alpha / A;
+            const double alpha = sin_w0 / (2.0 * q);
+            b0 = 1.0 + alpha * A;
+            b1 = -2.0 * cos_w0;
+            b2 = 1.0 - alpha * A;
+            a0 = 1.0 + alpha / A;
+            a1 = -2.0 * cos_w0;
+            a2 = 1.0 - alpha / A;
         } else if (b.kind == BandKind::Notch) {
-            const float alpha = sin_w0 / (2.0f * q);
-            b0 = 1.0f;
-            b1 = -2.0f * cos_w0;
-            b2 = 1.0f;
-            a0 = 1.0f + alpha;
-            a1 = -2.0f * cos_w0;
-            a2 = 1.0f - alpha;
+            const double alpha = sin_w0 / (2.0 * q);
+            b0 = 1.0;
+            b1 = -2.0 * cos_w0;
+            b2 = 1.0;
+            a0 = 1.0 + alpha;
+            a1 = -2.0 * cos_w0;
+            a2 = 1.0 - alpha;
         } else if (b.kind == BandKind::LowShelf) {
-            const float alpha = (sin_w0 / 2.0f) * std::sqrt(std::max(0.01f, (A + 1.0f / A) * (1.0f / q - 1.0f) + 2.0f));
-            const float two_sqrt_a_alpha = 2.0f * std::sqrt(A) * alpha;
-            b0 = A * ((A + 1.0f) - (A - 1.0f) * cos_w0 + two_sqrt_a_alpha);
-            b1 = 2.0f * A * ((A - 1.0f) - (A + 1.0f) * cos_w0);
-            b2 = A * ((A + 1.0f) - (A - 1.0f) * cos_w0 - two_sqrt_a_alpha);
-            a0 = (A + 1.0f) + (A - 1.0f) * cos_w0 + two_sqrt_a_alpha;
-            a1 = -2.0f * ((A - 1.0f) + (A + 1.0f) * cos_w0);
-            a2 = (A + 1.0f) + (A - 1.0f) * cos_w0 - two_sqrt_a_alpha;
+            const double alpha = (sin_w0 / 2.0) * std::sqrt(std::max(0.01, (A + 1.0 / A) * (1.0 / q - 1.0) + 2.0));
+            const double two_sqrt_a_alpha = 2.0 * std::sqrt(A) * alpha;
+            b0 = A * ((A + 1.0) - (A - 1.0) * cos_w0 + two_sqrt_a_alpha);
+            b1 = 2.0 * A * ((A - 1.0) - (A + 1.0) * cos_w0);
+            b2 = A * ((A + 1.0) - (A - 1.0) * cos_w0 - two_sqrt_a_alpha);
+            a0 = (A + 1.0) + (A - 1.0) * cos_w0 + two_sqrt_a_alpha;
+            a1 = -2.0 * ((A - 1.0) + (A + 1.0) * cos_w0);
+            a2 = (A + 1.0) + (A - 1.0) * cos_w0 - two_sqrt_a_alpha;
         } else { // HighShelf
-            const float alpha = (sin_w0 / 2.0f) * std::sqrt(std::max(0.01f, (A + 1.0f / A) * (1.0f / q - 1.0f) + 2.0f));
-            const float two_sqrt_a_alpha = 2.0f * std::sqrt(A) * alpha;
-            b0 = A * ((A + 1.0f) + (A - 1.0f) * cos_w0 + two_sqrt_a_alpha);
-            b1 = -2.0f * A * ((A - 1.0f) + (A + 1.0f) * cos_w0);
-            b2 = A * ((A + 1.0f) + (A - 1.0f) * cos_w0 - two_sqrt_a_alpha);
-            a0 = (A + 1.0f) - (A - 1.0f) * cos_w0 + two_sqrt_a_alpha;
-            a1 = 2.0f * ((A - 1.0f) - (A + 1.0f) * cos_w0);
-            a2 = (A + 1.0f) - (A - 1.0f) * cos_w0 - two_sqrt_a_alpha;
+            const double alpha = (sin_w0 / 2.0) * std::sqrt(std::max(0.01, (A + 1.0 / A) * (1.0 / q - 1.0) + 2.0));
+            const double two_sqrt_a_alpha = 2.0 * std::sqrt(A) * alpha;
+            b0 = A * ((A + 1.0) + (A - 1.0) * cos_w0 + two_sqrt_a_alpha);
+            b1 = -2.0 * A * ((A - 1.0) + (A + 1.0) * cos_w0);
+            b2 = A * ((A + 1.0) + (A - 1.0) * cos_w0 - two_sqrt_a_alpha);
+            a0 = (A + 1.0) - (A - 1.0) * cos_w0 + two_sqrt_a_alpha;
+            a1 = 2.0 * ((A - 1.0) - (A + 1.0) * cos_w0);
+            a2 = (A + 1.0) - (A - 1.0) * cos_w0 - two_sqrt_a_alpha;
         }
 
         assign_normalized(b.sections[0], b0, b1, b2, a0, a1, a2);

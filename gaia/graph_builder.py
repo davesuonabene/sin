@@ -23,7 +23,13 @@ def _title(item: models.Item) -> str:
     return getattr(item, "title", None) or (item.attributes or {}).get("title") or Path(item.absolute_path).name
 
 
-def _relative_or_posix(item_path: Path, project_root: Optional[Path]) -> str:
+def _relative_or_posix(
+    item_path: Path,
+    project_root: Optional[Path],
+    *,
+    vault_store: Optional[Path] = None,
+    is_portable: bool = False,
+) -> str:
     resolved_item = item_path.resolve()
     if project_root:
         resolved_root = project_root.resolve()
@@ -31,7 +37,22 @@ def _relative_or_posix(item_path: Path, project_root: Optional[Path]) -> str:
             return resolved_item.relative_to(resolved_root).as_posix()
         except ValueError:
             pass
+    if is_portable:
+        from core import portable_paths
+
+        uri = portable_paths.to_portable_uri(resolved_item, vault_store=vault_store, project_root=project_root)
+        if uri.startswith(("vault://", "volume://")):
+            return uri
     return resolved_item.as_posix()
+
+
+def _portable_context_for_item(item: Optional[models.Item]) -> tuple[Optional[Path], bool]:
+    vault = getattr(item, "vault", None) if item is not None else None
+    if vault and getattr(vault, "is_portable", False):
+        from . import vaults
+
+        return vaults.vault_store(vault).resolve(), True
+    return None, False
 
 
 def default_channel_chain(
@@ -159,7 +180,13 @@ def _append_audio_channel(
     analysis = attrs.get("analysis") or {}
     is_loop = bool(getattr(item, "is_loop", False) or attrs.get("is_loop", False) or analysis.get("is_loop", False))
     item_bpm = _node_bpm(item, default_bpm)
-    filepath = _relative_or_posix(Path(item.absolute_path), project_root)
+    v_store, is_portable = _portable_context_for_item(item)
+    filepath = _relative_or_posix(
+        Path(item.absolute_path),
+        project_root,
+        vault_store=v_store,
+        is_portable=is_portable,
+    )
 
     nodes.append({
         "id": src_id,
@@ -940,7 +967,8 @@ def switch_sample_version_in_graph(
 
     project_root = Path(project.absolute_path).resolve()
     new_path = Path(new_sample_item.absolute_path)
-    rel_path = _relative_or_posix(new_path, project_root)
+    v_store, is_portable = _portable_context_for_item(project)
+    rel_path = _relative_or_posix(new_path, project_root, vault_store=v_store, is_portable=is_portable)
 
     # Link new version into project references if needed
     if not project_service._project_link_exists(db, project.id, new_sample_item.id):

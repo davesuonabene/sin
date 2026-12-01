@@ -9,7 +9,8 @@
     <link rel="stylesheet" href="/packages/ui/src/controls.css">
     <link rel="stylesheet" href="/packages/ui/src/menu.css">
     <link rel="stylesheet" href="/packages/ui/src/transport.css">
-    <link rel="stylesheet" href="/static/styles.css?v=70">
+    <link rel="stylesheet" href="/static/styles.css?v=68">
+    <link rel="stylesheet" href="/static/styles.css?v=69">
     <link rel="stylesheet" href="/static/menu-system.css?v=2">
 </head>
 
@@ -105,10 +106,14 @@
                                 <div class="app-menu-panel sin-menu-surface" role="menu" aria-label="Vault menu">
                                     <button id="vault-menu-create" class="app-menu-item sin-menu-item" type="button"
                                         role="menuitem">Create vault</button>
+                                    <button id="vault-menu-attach" class="app-menu-item sin-menu-item" type="button"
+                                        role="menuitem">Attach existing vault…</button>
                                     <button id="vault-menu-sync" class="app-menu-item sin-menu-item" type="button"
                                         role="menuitem">Check folder sync</button>
                                     <button id="vault-menu-options" class="app-menu-item sin-menu-item" type="button"
                                         role="menuitem" disabled>Vault options</button>
+                                    <button id="vault-menu-detach" class="app-menu-item sin-menu-item hidden"
+                                        type="button" role="menuitem" disabled>Detach from workspace</button>
                                     <button id="vault-menu-delete" class="app-menu-item danger-menu-item sin-menu-item"
                                         type="button" role="menuitem" disabled>Delete active vault</button>
                                 </div>
@@ -314,6 +319,13 @@
                                 </div>
                             </div>
                         </div>
+                        <div id="vault-offline-banner" class="vault-offline-banner hidden" role="status" aria-live="polite">
+                            <span id="vault-offline-banner-text" class="vault-offline-banner-text">Vault offline — read-only cached view.</span>
+                            <div class="vault-offline-banner-actions">
+                                <button id="vault-offline-retry" class="secondary micro-btn" type="button">Retry</button>
+                                <button id="vault-offline-relocate" class="secondary micro-btn" type="button">Relocate…</button>
+                            </div>
+                        </div>
                         <div id="asset-list" class="asset-list" role="list"></div>
                         <div id="asset-drop-overlay" class="asset-drop-overlay hidden" aria-hidden="true">
                             <div class="asset-drop-overlay-box">
@@ -350,15 +362,14 @@
                             <option value="">Checkpoints…</option>
                         </select>
                         <button id="editor-checkpoint-save" class="ui-btn ui-btn--bordered secondary micro-btn"
-                            type="button" title="Save backup checkpoint">+ CP</button>
+                            type="button" title="Save checkpoint snapshot">+ CP</button>
                         <button id="editor-checkpoint-restore"
-                            class="ui-btn ui-btn--bordered secondary micro-btn hidden" type="button"
-                            disabled title="Restore selected backup as active project" aria-label="Restore selected checkpoint">
+                            class="ui-btn ui-btn--icon ui-btn--bordered secondary micro-btn hidden" type="button"
+                            disabled title="Restore selected checkpoint" aria-label="Restore selected checkpoint">
                             <svg class="ui-svg-icon" viewBox="0 0 24 24" aria-hidden="true">
                                 <polyline points="1 4 1 10 7 10" />
                                 <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10" />
                             </svg>
-                            <span>Restore</span>
                         </button>
                         <button id="editor-checkpoint-delete"
                             class="ui-btn ui-btn--icon ui-btn--bordered ui-btn--danger secondary micro-btn hidden"
@@ -647,9 +658,17 @@
                 <div class="vault-path-row">
                     <input id="vault-path-input" type="text" readonly placeholder="Default GAIA asset folder">
                     <button id="vault-path-action" class="secondary" type="button">Choose storage root</button>
+                    <button id="vault-relocate-action" class="secondary hidden" type="button">Relocate…</button>
                 </div>
                 <p id="vault-path-help" class="help vault-path-help">GAIA will create a storage-key folder for this
                     vault inside the selected root.</p>
+            </div>
+            <div id="vault-portable-row" class="dialog-field-row">
+                <label class="vault-portable-toggle" for="vault-portable-checkbox">
+                    <input id="vault-portable-checkbox" type="checkbox">
+                    <span>Portable / Shared Vault</span>
+                </label>
+                <p id="vault-portable-help" class="help">Syncs metadata in <code>.gaia/vault.json</code> inside the vault folder so multiple macOS/Windows workspaces can share it safely.</p>
             </div>
             <div class="dialog-field-row">
                 <label for="vault-preview-select">Preview loading</label>
@@ -1016,6 +1035,7 @@
 
     <script type="module" src="/packages/gaia-catalog-client/src/catalog-store.js?v=2"></script>
     <script type="module" src="/static/audio-preview.js?v=4"></script>
+    <script type="module" src="/static/editor/bootstrap.js?v=7"></script>
     <script type="module" src="/static/editor/bootstrap.js?v=8"></script>
     <script src="/static/virtual-list.js?v=2"></script>
     <script src="/static/vault-reconciler.js?v=4"></script>

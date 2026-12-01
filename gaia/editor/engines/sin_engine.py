@@ -4,17 +4,19 @@ from __future__ import annotations
 
 import copy
 import math
+import os
 from pathlib import Path
 import re
 from typing import Any
 import uuid
 
+from core import portable_paths
 from ermes.py.compiler import compute_auto_layout_positions
 from ermes.py.snapshot import SNAPSHOT_FORMAT, validate_snapshot
 import soundfile as sf
 from sqlalchemy.orm import Session
 
-from ... import crud, graph_builder, media_editor, models, project_manifest, project_service, reference_service
+from ... import crud, graph_builder, media_editor, models, project_manifest, project_service, reference_service, vaults
 from ..base import EditorEngine
 
 AUDIO_TYPES = frozenset({"audio", "track", "sample"})
@@ -98,6 +100,19 @@ def _extract_layers_and_assets(
             downstream[str(conn["from"])] = str(conn["to"])
 
     project_root = Path(project.absolute_path).resolve()
+    project_vault = vaults.get_vault(db, project.vault_id) if project.vault_id else None
+    project_vault_store = vaults.vault_store(project_vault).resolve() if project_vault else None
+    project_vol_label = getattr(project_vault, "volume_label", None) if project_vault else None
+
+    # Pre-index items in this project's vault by normalized path for collision-free resolution
+    vault_item_by_norm: dict[str, models.Item] = {}
+    if project.vault_id:
+        for vit in db.query(models.Item).filter(models.Item.vault_id == project.vault_id).all():
+            try:
+                vault_item_by_norm[os.path.normcase(os.path.normpath(vit.absolute_path))] = vit
+            except Exception:
+                pass
+
     layers: list[dict[str, Any]] = []
     graph_item_ids: set[int] = set()
 
@@ -110,20 +125,41 @@ def _extract_layers_and_assets(
         if asset_ref is None and src_id.startswith("src-") and src_id[4:].isdigit():
             asset_ref = int(src_id[4:])
 
-        item = crud.get_item(db, int(asset_ref)) if asset_ref is not None else None
+        raw_fp = props.get("filepath")
+        resolved_path: Path | None = None
+        if raw_fp:
+            cand = portable_paths.resolve_portable_path(
+                str(raw_fp),
+                project_root=project_root,
+                vault_store=project_vault_store,
+                volume_label_hint=project_vol_label,
+            )
+            if cand is not None and cand.is_file():
+                resolved_path = cand.resolve()
+
+        item: models.Item | None = None
+        if resolved_path is not None:
+            norm_res = os.path.normcase(os.path.normpath(str(resolved_path)))
+            item = vault_item_by_norm.get(norm_res)
+            if item is None:
+                item = crud.get_item_by_path(db, str(resolved_path))
+
+        if item is None and asset_ref is not None:
+            cand_item = crud.get_item(db, int(asset_ref))
+            # Guard against cross-DB integer ID collisions: only accept asset_ref if
+            # it belongs to this project's vault AND (when filepath is known) matches filename.
+            if cand_item is not None and not isinstance(cand_item, models.FolderItem):
+                same_vault = cand_item.vault_id == project.vault_id
+                name_ok = (not raw_fp) or (Path(cand_item.absolute_path).name == Path(str(raw_fp)).name)
+                if same_vault and name_ok:
+                    item = cand_item
+
         if isinstance(item, models.FolderItem):
             # Ignore invalid folder references if any legacy manifest still carried one
             continue
 
-        resolved_path: Path | None = None
-        if item and Path(item.absolute_path).is_file():
+        if resolved_path is None and item and Path(item.absolute_path).is_file():
             resolved_path = Path(item.absolute_path).resolve()
-        elif props.get("filepath"):
-            cand = Path(str(props["filepath"]))
-            if not cand.is_absolute():
-                cand = (project_root / cand).resolve()
-            if cand.is_file():
-                resolved_path = cand
 
         frames = None
         sample_rate = None
@@ -196,6 +232,19 @@ def _extract_layers_and_assets(
         item_id = item.id if item else (int(asset_ref) if asset_ref is not None else None)
         if item_id is not None:
             graph_item_ids.add(int(item_id))
+
+        # Rebind in-memory node properties (never persisted to disk here) so
+        # downstream SIN workspace conversion & /api/library/resolve receive
+        # local DB IDs and resolved paths instead of colliding cross-DB Mac IDs.
+        node_props = node.get("properties")
+        if isinstance(node_props, dict):
+            if item is not None:
+                node_props["asset_ref"] = int(item.id)
+            if resolved_path is not None:
+                try:
+                    node_props["filepath"] = resolved_path.relative_to(project_root).as_posix()
+                except ValueError:
+                    node_props["filepath"] = str(resolved_path)
 
         is_mixdown = bool(item and (item.attributes or {}).get("profile_role") == "mixdown")
         layers.append({
@@ -697,6 +746,31 @@ class SinEditorEngine(EditorEngine):
             merged["active_snapshot_id"] = incoming_data["active_snapshot_id"]
         else:
             merged.setdefault("active_snapshot_id", None)
+
+        # For portable vaults, normalize sample node filepaths to project-relative or portable URIs
+        proj_vault = vaults.get_vault(db, project.vault_id) if project.vault_id else None
+        if proj_vault and getattr(proj_vault, "is_portable", False):
+            proj_root = Path(project.absolute_path).resolve()
+            v_store = vaults.vault_store(proj_vault).resolve()
+            for node in (merged.get("graph") or {}).get("nodes") or []:
+                if not isinstance(node, dict) or node.get("type") != "sample":
+                    continue
+                props = node.get("properties")
+                if not isinstance(props, dict):
+                    continue
+                fp = props.get("filepath")
+                if fp and isinstance(fp, str) and not fp.startswith(("vault://", "volume://")):
+                    resolved_fp = portable_paths.resolve_portable_path(
+                        fp,
+                        project_root=proj_root,
+                        vault_store=v_store,
+                        volume_label_hint=getattr(proj_vault, "volume_label", None),
+                    )
+                    props["filepath"] = portable_paths.to_portable_uri(
+                        resolved_fp if resolved_fp is not None else fp,
+                        vault_store=v_store,
+                        project_root=proj_root,
+                    )
 
         return merged
 

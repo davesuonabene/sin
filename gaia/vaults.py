@@ -41,10 +41,13 @@ def vault_store(vault: models.Vault) -> Path:
 
 
 def _populate(vault: models.Vault) -> models.Vault:
+    from . import portable_vaults
+
     # ``path`` is response metadata, while ``custom_path`` retains whether the
     # standard asset-store root or an explicit root owns the directory.
     vault.path = str(vault_store(vault))
     vault.root_path = str(vault_root(vault))
+    vault.online = portable_vaults.is_vault_online(vault)
     _ = list(getattr(vault, "mirrors", []) or [])
     return vault
 
@@ -325,17 +328,23 @@ def move_items_to_vault(
     without changing its immutable recorded source path. Existing managed
     assets retain the historical move-only behavior.
     """
+    from . import portable_vaults
+
     if mode not in {"move", "copy"}:
         raise ValueError("Choose either move or copy")
     target_vault = get_vault(db, vault_id)
     if not target_vault:
         raise ValueError("Vault not found")
+    portable_vaults.ensure_vault_online(db, target_vault)
     unique_ids = list(dict.fromkeys(item_ids))
     if not unique_ids:
         raise ValueError("Select at least one item to move")
     selected = db.query(models.Item).filter(models.Item.id.in_(unique_ids)).all()
     if len(selected) != len(unique_ids):
         raise ValueError("One or more items no longer exist")
+    source_vault_ids = {int(it.vault_id) for it in selected if it.vault_id is not None}
+    for svid in source_vault_ids:
+        portable_vaults.ensure_vault_online(db, svid)
 
     roots: dict[int, models.Item] = {}
     for item in selected:
@@ -413,6 +422,7 @@ def move_items_to_vault(
             preserve_source_paths=bool(external_roots),
         )
         db.commit()
+        portable_vaults.sync_after_mutation(db, {*source_vault_ids, target_vault.id})
     except Exception:
         db.rollback()
         for operation in reversed(operations):
@@ -447,17 +457,24 @@ def place_items_in_vault(
     source_context_ids: list[int] | None = None,
 ) -> dict:
     """Place items directly at the root level of a vault via copy, reference, or move."""
+    from . import portable_vaults
+
     if mode not in {"copy", "reference", "move"}:
         raise ValueError("Choose move, reference, or copy")
     target_vault = get_vault(db, vault_id)
     if not target_vault:
         raise ValueError("Vault not found")
+    portable_vaults.ensure_vault_online(db, target_vault)
     unique_ids = list(dict.fromkeys(item_ids))
     if not unique_ids:
         raise ValueError("Select at least one item")
     items = db.query(models.Item).filter(models.Item.id.in_(unique_ids)).all()
     if len(items) != len(unique_ids):
         raise ValueError("One or more items no longer exist")
+    source_vault_ids = {int(it.vault_id) for it in items if it.vault_id is not None}
+    if mode == "move":
+        for svid in source_vault_ids:
+            portable_vaults.ensure_vault_online(db, svid)
 
     if mode == "move":
         from . import crud, project_service
@@ -519,6 +536,7 @@ def place_items_in_vault(
         if other_vault_ids:
             move_items_to_vault(db, other_vault_ids, target_vault.id, mode="move")
         db.commit()
+        portable_vaults.sync_after_mutation(db, {*source_vault_ids, target_vault.id})
         for moved_proj_id in moved_project_ids:
             try:
                 project_service.sync_project_manifest(db, moved_proj_id)
@@ -562,6 +580,7 @@ def place_items_in_vault(
                 if tags:
                     crud.set_item_tags(db, new_item.id, tags, commit=False)
         db.commit()
+        portable_vaults.sync_after_mutation(db, {target_vault.id})
         return {
             "vault_id": target_vault.id,
             "mode": mode,
@@ -591,6 +610,7 @@ def place_items_in_vault(
                 )
                 copied_ids.append(cloned.id)
         db.commit()
+        portable_vaults.sync_after_mutation(db, {target_vault.id})
         return {
             "vault_id": target_vault.id,
             "mode": mode,
@@ -601,7 +621,8 @@ def place_items_in_vault(
 def get_vault(db: Session, vault_id: int) -> models.Vault | None:
     vault = db.query(models.Vault).filter(models.Vault.id == vault_id).first()
     if vault:
-        vault_store(vault).mkdir(parents=True, exist_ok=True)
+        if not getattr(vault, "is_portable", False):
+            vault_store(vault).mkdir(parents=True, exist_ok=True)
         return _populate(vault)
     return None
 
@@ -619,7 +640,12 @@ def create_vault(
     path: str | None = None,
     preview: str = "quick",
     mirrors_list: list | None = None,
+    *,
+    is_portable: bool = False,
 ) -> models.Vault:
+    from core import portable_paths
+    from . import portable_vaults
+
     name = (name or "").strip()
     if not name:
         raise ValueError("Vault name cannot be empty")
@@ -634,6 +660,8 @@ def create_vault(
     _ensure_unique_path(db, target)
     if target.exists() and any(target.iterdir()):
         raise ValueError(f"Vault folder '{storage_key}' already exists and is not empty")
+
+    vol_label, _mount, rel_posix = portable_paths.get_volume_for_path(target) if is_portable else (None, None, None)
     vault = models.Vault(
         name=name,
         description=description,
@@ -641,6 +669,10 @@ def create_vault(
         custom_path=None if _path_key(root) == _path_key(default_root) else str(root),
         custom_layout="root",
         preview=_preview_mode(preview),
+        is_portable=bool(is_portable),
+        vault_uid=str(uuid.uuid4()) if is_portable else None,
+        volume_label=vol_label,
+        volume_rel_path=(rel_posix or storage_key) if is_portable else None,
     )
     db.add(vault)
     try:
@@ -652,6 +684,9 @@ def create_vault(
                 mirrors_service.create_mirror(db, vault.id, mirror_payload, commit=False)
         db.commit()
         db.refresh(vault)
+        if is_portable:
+            portable_vaults.export_portable_vault_manifest(db, vault.id, bump_rev=True)
+            db.refresh(vault)
     except Exception:
         db.rollback()
         raise
@@ -664,11 +699,17 @@ def update_vault(
     name: str,
     description: str | None,
     preview: str = "quick",
+    *,
+    is_portable: bool | None = None,
 ) -> models.Vault:
     """Update editable vault metadata without changing its immutable storage key."""
+    from core import portable_paths
+    from . import portable_vaults
+
     vault = db.query(models.Vault).filter(models.Vault.id == vault_id).first()
     if not vault:
         raise ValueError("Vault not found")
+    portable_vaults.ensure_vault_online(db, vault)
     if not name:
         raise ValueError("Vault name cannot be empty")
     duplicate = (
@@ -681,16 +722,183 @@ def update_vault(
     vault.name = name
     vault.description = description
     vault.preview = _preview_mode(preview)
+    if is_portable is not None:
+        vault.is_portable = bool(is_portable)
+        if vault.is_portable:
+            store = vault_store(vault).resolve()
+            if not vault.vault_uid:
+                vault.vault_uid = str(uuid.uuid4())
+            lbl, _m, rel_p = portable_paths.get_volume_for_path(store)
+            vault.volume_label = lbl or vault.volume_label
+            vault.volume_rel_path = rel_p or vault.volume_rel_path or vault.storage_key
     db.commit()
     db.refresh(vault)
+    if getattr(vault, "is_portable", False):
+        portable_vaults.export_portable_vault_manifest(db, vault.id, bump_rev=True)
+        db.refresh(vault)
     return _populate(vault)
+
+
+def attach_vault(
+    db: Session,
+    path: str,
+    name: str | None = None,
+    preview: str = "quick",
+) -> models.Vault:
+    """Attach an existing vault directory on disk as a portable vault without copying files."""
+    from core import portable_paths
+    from . import portable_vaults
+
+    target = _target_path(path)
+    if not target.is_dir():
+        raise ValueError("The selected vault folder does not exist")
+    _ensure_unique_path(db, target)
+
+    manifest = portable_vaults.read_vault_manifest(target)
+    resolved_name = (name or "").strip() or (manifest.get("name") if manifest else None) or target.name
+    if not resolved_name:
+        raise ValueError("Vault name cannot be empty")
+    if db.query(models.Vault).filter(models.Vault.name == resolved_name).first():
+        raise ValueError(f"Vault name '{resolved_name}' already exists")
+
+    storage_key = target.name
+    if db.query(models.Vault).filter(models.Vault.storage_key == storage_key).first():
+        raise ValueError(f"A vault with folder key '{storage_key}' is already attached")
+
+    default_root = paths.vaults_directory().resolve()
+    parent_root = target.parent.resolve()
+    vol_label, _mount, rel_posix = portable_paths.get_volume_for_path(target)
+
+    vault = models.Vault(
+        name=resolved_name,
+        description=(manifest.get("description") if manifest else None),
+        storage_key=storage_key,
+        custom_path=None if _path_key(parent_root) == _path_key(default_root) else str(parent_root),
+        custom_layout="root",
+        preview=_preview_mode(preview),
+        is_portable=True,
+        vault_uid=(manifest.get("vault_uid") if manifest else None) or str(uuid.uuid4()),
+        volume_label=vol_label or (manifest.get("volume_label") if manifest else None),
+        volume_rel_path=rel_posix or (manifest.get("volume_rel_path") if manifest else None) or storage_key,
+        portable_rev=0,
+    )
+    db.add(vault)
+    try:
+        db.commit()
+        db.refresh(vault)
+        if manifest:
+            portable_vaults.sync_from_portable_manifest(db, vault, reset_local=True)
+        else:
+            portable_vaults.bootstrap_vault_from_disk(db, vault)
+        db.refresh(vault)
+    except Exception:
+        db.rollback()
+        raise
+    return _populate(vault)
+
+
+def relocate_vault(db: Session, vault_id: int, path: str) -> models.Vault:
+    """Rebind an existing vault's local storage directory without moving files on disk."""
+    from core import portable_paths
+    from . import portable_vaults
+
+    vault = db.query(models.Vault).filter(models.Vault.id == vault_id).first()
+    if not vault:
+        raise ValueError("Vault not found")
+    target = _target_path(path)
+    if not target.is_dir():
+        raise ValueError("The relocated vault folder does not exist on disk")
+
+    old_store = vault_store(vault).resolve()
+    if _path_key(old_store) != _path_key(target):
+        _ensure_unique_path(db, target, excluding_vault_id=vault_id)
+
+    new_key = target.name
+    conflict_key = (
+        db.query(models.Vault)
+        .filter(models.Vault.storage_key == new_key, models.Vault.id != vault_id)
+        .first()
+    )
+    if conflict_key:
+        raise ValueError(f"Another vault already uses folder key '{new_key}'")
+
+    manifest = portable_vaults.read_vault_manifest(target)
+    if manifest and vault.vault_uid and manifest.get("vault_uid") and manifest.get("vault_uid") != vault.vault_uid:
+        raise ValueError("The selected folder belongs to a different portable vault UID")
+
+    default_root = paths.vaults_directory().resolve()
+    parent_root = target.parent.resolve()
+    vol_label, _mount, rel_posix = portable_paths.get_volume_for_path(target)
+
+    portable_vaults._rewrite_vault_store_paths(db, vault, old_store, target)
+    vault.storage_key = new_key
+    vault.custom_path = None if _path_key(parent_root) == _path_key(default_root) else str(parent_root)
+    vault.custom_layout = "root"
+    if vol_label:
+        vault.volume_label = vol_label
+        vault.volume_rel_path = rel_posix or new_key
+    elif manifest and manifest.get("volume_rel_path"):
+        vault.volume_rel_path = manifest["volume_rel_path"]
+
+    db.commit()
+    db.refresh(vault)
+
+    if getattr(vault, "is_portable", False) and manifest:
+        disk_rev = int(manifest.get("rev") or 0)
+        if disk_rev > int(vault.portable_rev or 0):
+            portable_vaults.sync_from_portable_manifest(db, vault, reset_local=True)
+            db.refresh(vault)
+
+    return _populate(vault)
+
+
+def detach_vault(db: Session, vault_id: int) -> None:
+    """Remove a vault from this local workspace database without modifying any files on disk."""
+    from . import portable_vaults
+
+    vault = db.query(models.Vault).filter(models.Vault.id == vault_id).first()
+    if not vault:
+        raise ValueError("Vault not found")
+    if db.query(models.Vault).count() <= 1:
+        raise ValueError("The last vault cannot be detached")
+
+    vault_item_ids_q = db.query(models.Item.id).filter(models.Item.vault_id == vault_id)
+    external_refs = (
+        db.query(models.ItemReference.context_id)
+        .filter(
+            or_(
+                models.ItemReference.from_item_id.in_(vault_item_ids_q),
+                models.ItemReference.to_item_id.in_(vault_item_ids_q),
+            )
+        )
+        .filter(~models.ItemReference.context_id.in_(vault_item_ids_q))
+        .all()
+    )
+    affected_project_ids = {int(r[0]) for r in external_refs if r[0] is not None}
+
+    portable_vaults._clear_vault_local_rows(db, vault_id)
+    db.delete(vault)
+    db.commit()
+
+    if affected_project_ids:
+        from . import project_service
+
+        for proj_id in sorted(affected_project_ids):
+            try:
+                project_service.sync_project_manifest(db, proj_id)
+            except (ValueError, OSError):
+                pass
 
 
 def migrate_vault(db: Session, vault_id: int, path: str) -> models.Vault:
     """Move a complete managed vault and rewrite every tracked internal path."""
+    from core import portable_paths
+    from . import portable_vaults
+
     vault = db.query(models.Vault).filter(models.Vault.id == vault_id).first()
     if not vault:
         raise ValueError("Vault not found")
+    portable_vaults.ensure_vault_online(db, vault)
     source = vault_store(vault).resolve()
     target_root = _target_path(path)
     target = (target_root / vault.storage_key).resolve()
@@ -719,6 +927,10 @@ def migrate_vault(db: Session, vault_id: int, path: str) -> models.Vault:
         )
         vault.custom_path = None if _path_key(target_root) == _path_key(default_root) else str(target_root)
         vault.custom_layout = "root"
+        if getattr(vault, "is_portable", False):
+            lbl, _m, rel_p = portable_paths.get_volume_for_path(target)
+            vault.volume_label = lbl
+            vault.volume_rel_path = rel_p or vault.storage_key
         db.commit()
     except Exception:
         db.rollback()
@@ -729,6 +941,9 @@ def migrate_vault(db: Session, vault_id: int, path: str) -> models.Vault:
             target.mkdir(parents=True, exist_ok=True)
         raise
     db.refresh(vault)
+    if getattr(vault, "is_portable", False):
+        portable_vaults.export_portable_vault_manifest(db, vault.id, bump_rev=True)
+        db.refresh(vault)
     return _populate(vault)
 
 
@@ -745,9 +960,12 @@ def delete_vault(
     The database transaction can therefore be rolled back without leaving the
     filesystem half-deleted, regardless of how many items the vault contains.
     """
+    from . import portable_vaults
+
     vault = db.query(models.Vault).filter(models.Vault.id == vault_id).first()
     if not vault:
         raise ValueError("Vault not found")
+    portable_vaults.ensure_vault_online(db, vault)
     if db.query(models.Vault).count() <= 1:
         raise ValueError("The last vault cannot be deleted")
     has_items = db.query(models.Item.id).filter(models.Item.vault_id == vault_id).first() is not None
@@ -913,11 +1131,13 @@ def _folder_chain_relative_path(db: Session, item: models.Item) -> Path:
 
 def collect_items_into_vault(db: Session, item_ids: list[int]) -> list[models.Item]:
     """Materialize selected ``external_reference`` items (and external descendants of selected folders) into their owning vault's physical storage."""
-    from . import crud, integrity, mirrors
+    from . import crud, integrity, mirrors, portable_vaults
 
     unique_ids = list(dict.fromkeys(int(i) for i in item_ids if i is not None))
     if not unique_ids:
         raise ValueError("Select at least one item to collect")
+
+    portable_vaults.ensure_items_vaults_online(db, unique_ids)
 
     selected = db.query(models.Item).filter(models.Item.id.in_(unique_ids)).all()
     if len(selected) != len(unique_ids):
@@ -1071,6 +1291,7 @@ def collect_items_into_vault(db: Session, item_ids: list[int]) -> list[models.It
             mirrors._refresh_folder_counts(db, vid)
 
         db.commit()
+        portable_vaults.sync_after_mutation(db, affected_vault_ids)
     except Exception:
         db.rollback()
         for fpath in reversed(created_files):
@@ -1115,6 +1336,10 @@ def migrate_to_1to1_physical_vaults(db: Session) -> dict[str, int]:
     domain_container_types = {"project", "multitrack", "zoom_h4"}
 
     for vault in all_vaults:
+        if getattr(vault, "is_portable", False):
+            from . import portable_vaults
+            if not portable_vaults.is_vault_online(vault):
+                continue
         store = vault_store(vault).resolve()
         if not store.exists():
             continue

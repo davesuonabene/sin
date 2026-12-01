@@ -200,6 +200,24 @@ class TestSharedDSP(unittest.TestCase):
         self.assertLess(steep_peak, 0.005)
         self.assertLess(steep_peak, gentle_peak * 0.05)
 
+    def test_python_compressor_dc_blocker(self):
+        from core.fx import CompressorProcessor
+
+        sr = 48000
+        comp = CompressorProcessor()
+        params = {"threshold_db": -42.0, "ratio": 4.0, "attack_ms": 5.0, "release_ms": 50.0, "knee_db": 0.0, "makeup_db": 0.0, "mix": 100.0}
+
+        # Steady DC 0.1 -> sidechain settles so trailing output stays un-attenuated (~0.1)
+        dc = np.full((2, sr), 0.1, dtype=np.float32)
+        out_dc = comp.process(dc, params, sample_rate=sr)
+        np.testing.assert_allclose(out_dc[:, -2048:], 0.1, atol=1e-3)
+
+        # AC 200Hz 0.5 peak -> compressed well below 0.5
+        t = np.arange(8192, dtype=np.float32) / sr
+        ac = np.stack([0.5 * np.sin(2.0 * np.pi * 200.0 * t)] * 2, axis=0).astype(np.float32)
+        out_ac = comp.process(ac, params, sample_rate=sr)
+        self.assertLess(float(np.max(np.abs(out_ac[:, 4096:]))), 0.15)
+
 
 if __name__ == "__main__":
     unittest.main()

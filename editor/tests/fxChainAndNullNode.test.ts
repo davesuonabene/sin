@@ -13,6 +13,8 @@ import {
     computeEqBandMagDb,
     createFxVisualWidget,
     qToSlopeDbPerOct,
+    readStageMeterDetail,
+    sampleUnipolarIrideColumns,
 } from '../src/ui/components/fx/FxVisualWidgets.ts';
 import { defaultTransportClock } from '../../packages/iride/src/telemetry/TransportClock.ts';
 import { getDefaultFxChain } from '../src/nodes/BaseNode.ts';
@@ -313,10 +315,10 @@ test('Ableton EQ Eight band toggle & zero leaked TransportClock listeners on dyn
             );
         }
 
-        // Minimal lightweight Utility module UI: 7 channel buttons + 2 bool toggles (Ø L / Ø R) + Pad pill, zero TransportClock listeners
+        // Minimal lightweight Utility module UI: 7 channel buttons + 2 bool toggles (Ø L / Ø R) + bipolar Pan slider pill, zero TransportClock listeners
         const utilDef = listAddableProcessors().find(p => p.type === 'utility')!;
         assert.equal(utilDef.params.length, 4);
-        assert.deepEqual(utilDef.defaultParams(), { mode: 0, invert_l: 0, invert_r: 0, pad_db: 0 });
+        assert.deepEqual(utilDef.defaultParams(), { mode: 0, invert_l: 0, invert_r: 0, pan: 0 });
         const utilMod = utilDef.createModule('util_1');
         const utilHandle = createFxVisualWidget({
             module: utilMod,
@@ -325,10 +327,18 @@ test('Ableton EQ Eight band toggle & zero leaked TransportClock listeners on dyn
         })!;
         const segBtns = utilHandle.element.querySelectorAll('.fx-vis-seg-btn');
         const toggleBtns = utilHandle.element.querySelectorAll('.fx-vis-toggle-btn');
-        const padPills = utilHandle.element.querySelectorAll('.fx-vis-param-pill');
+        const panPills = utilHandle.element.querySelectorAll('.fx-vis-param-pill');
         assert.equal(segBtns.length, 7);
         assert.equal(toggleBtns.length, 2);
-        assert.equal(padPills.length, 1);
+        assert.equal(panPills.length, 1);
+        assert.equal(panPills[0].className.includes('is-bipolar'), true);
+        assert.equal(panPills[0].querySelector('.fx-vis-pill-val')?.textContent, 'C');
+        utilMod.params.pan = -0.5;
+        utilHandle.syncFromParams();
+        assert.equal(panPills[0].querySelector('.fx-vis-pill-val')?.textContent, '-0.50 L');
+        utilMod.params.pan = 0.5;
+        utilHandle.syncFromParams();
+        assert.equal(panPills[0].querySelector('.fx-vis-pill-val')?.textContent, '+0.50 R');
         segBtns[5].click(); // Mid
         assert.equal(utilMod.params.mode, 5);
         toggleBtns[0].click(); // Ø L
@@ -339,6 +349,116 @@ test('Ableton EQ Eight band toggle & zero leaked TransportClock listeners on dyn
         assert.equal(((defaultTransportClock as any).listeners as Set<unknown>).size, baselineListeners);
         utilHandle.destroy();
     } finally {
+        (globalThis as any).document = prevDoc;
+    }
+});
+
+test('Compressor scope uses live stage input peaks on long tracks and avoids coarse DC-shelf artifacts', () => {
+    // 1. sampleUnipolarIrideColumns on 732.5s track with 512 coarse peaks widens paused window & does not wrap t < 0
+    const coarseCols = 512;
+    const peaks = new Float32Array(coarseCols * 2);
+    for (let c = 0; c < coarseCols; c++) {
+        const amp = (c % 2 === 0) ? 0.25 : 0.02;
+        peaks[c * 2] = -amp;
+        peaks[c * 2 + 1] = amp;
+    }
+    const outPaused = new Float32Array(160);
+    const okPaused = sampleUnipolarIrideColumns(
+        { peaks, buffer: null, duration: 732.5, nodeKey: 't1', isPreFx: false },
+        outPaused,
+        null,
+        0.85,
+        1.0
+    );
+    assert.equal(okPaused, true);
+    let minVal = Infinity;
+    let maxVal = -Infinity;
+    for (let i = 0; i < outPaused.length; i++) {
+        if (outPaused[i] < minVal) minVal = outPaused[i];
+        if (outPaused[i] > maxVal) maxVal = outPaused[i];
+    }
+    assert.ok(maxVal - minVal > 0.15, `Paused coarse long-track view must resolve peak variation (got ${minVal}..${maxVal})`);
+
+    const outLiveStart = new Float32Array(160);
+    sampleUnipolarIrideColumns(
+        { peaks, buffer: null, duration: 732.5, nodeKey: 't1', isPreFx: false },
+        outLiveStart,
+        0.2, // t < 0 on left side of window must be 0, never wrapped to end of track
+        0.85,
+        1.0
+    );
+    assert.equal(outLiveStart[0], 0);
+
+    // 2. Live Compressor visual uses stage_in_peaks via updateMeter(grDb, inPeak) and never leaks master realtimeScope
+    const prevDoc = (globalThis as any).document;
+    (globalThis as any).document = createMinimalMockDocument();
+    const drawCalls: Array<{ text: string[]; fillRects: number; strokes: number }> = [];
+    const origGetContext = (globalThis as any).document.createElement('canvas').constructor.prototype.getContext;
+    (globalThis as any).document.createElement('canvas').constructor.prototype.getContext = function () {
+        const snap = { text: [] as string[], fillRects: 0, strokes: 0 };
+        drawCalls.push(snap);
+        return {
+            setTransform() {},
+            fillRect() { snap.fillRects++; },
+            beginPath() {},
+            moveTo() {},
+            lineTo() {},
+            closePath() {},
+            stroke() { snap.strokes++; },
+            fill() {},
+            rect() {},
+            clip() {},
+            save() {},
+            restore() {},
+            createLinearGradient() { return { addColorStop() {} }; },
+            fillText(t: string) { snap.text.push(t); },
+        };
+    };
+
+    try {
+        const compDef = listAddableProcessors().find(p => p.type === 'comp')!;
+        const compMod = compDef.createModule('comp_long', 'Peak Tamer', {
+            params: { ...compDef.defaultParams(), threshold_db: -42 },
+        });
+        const trackNode: any = {
+            id: 1973,
+            nodeType: 'track',
+            properties: { chain: [...getDefaultFxChain(), compMod] },
+            realtimePeaks: peaks,
+            realtimePeaksDuration: 732.5,
+        };
+        const compHandle = createFxVisualWidget({
+            node: trackNode,
+            module: compMod,
+            def: compDef,
+            onParamChange: (k, v) => { compMod.params[k] = v; },
+        })!;
+
+        // Simulate master realtimeScope having loud audio while track 1973 stage_in_peaks is silent (0)
+        defaultTransportClock.setRealtimeScopeData(new Float32Array([0.8, -0.8, 0.8, -0.8]));
+        defaultTransportClock.setBusLevels({ '9999': 0.8 }, { '9999': 0.8 });
+        compHandle.updateMeter(0, 0);
+        defaultTransportClock.update(10.0, 732.5, true);
+
+        const lastSilentDraw = drawCalls[drawCalls.length - 1];
+        assert.ok(lastSilentDraw, 'draw should have executed on clock update');
+        assert.ok(!lastSilentDraw.text.some(t => t.startsWith('GR ')), 'Silent track must not display GR');
+
+        // Unpack helper handles both { meters, inPeaks } and legacy flat format
+        const unpacked = readStageMeterDetail(
+            { meters: { '1973': { 0: -3.4 } }, inPeaks: { '1973': { 0: 0.12 } } },
+            1973,
+            0
+        );
+        assert.deepEqual(unpacked, { meterValue: -3.4, inputPeak: 0.12 });
+        const legacyUnpacked = readStageMeterDetail({ '1973': { 0: -2.1 } }, 1973, 0);
+        assert.deepEqual(legacyUnpacked, { meterValue: -2.1, inputPeak: undefined });
+
+        compHandle.destroy();
+    } finally {
+        defaultTransportClock.update(0, 0, false);
+        defaultTransportClock.setRealtimeScopeData(null);
+        (globalThis as any).document.createElement('canvas').constructor.prototype.getContext = origGetContext;
         (globalThis as any).document = prevDoc;
     }
 });

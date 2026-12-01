@@ -1051,6 +1051,7 @@ class RealtimeAudioHost:
                 "bus_peaks": {},
                 "bus_rms": {},
                 "stage_meters": {},
+                "stage_in_peaks": {},
             }
         return eng.read_telemetry(include_scope=self._include_scope)
 

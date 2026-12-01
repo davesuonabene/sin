@@ -13,6 +13,7 @@
             createImportVault,
             createImportJob,
             migrateActiveVault,
+            relocateActiveVault,
             inspectProjectImportSource,
             addProjectImportResults,
             finishProjectCreationImport,
@@ -1659,21 +1660,29 @@
             if (sourcePickerTitle) {
                 sourcePickerTitle.textContent = mode === 'migrate'
                     ? 'Migrate vault'
-                    : (mode === 'mirror'
-                        ? 'Choose folder to mirror'
-                        : (mode === 'export_dir' ? 'Choose export destination folder' : 'Choose vault storage'));
+                    : (mode === 'relocate'
+                        ? 'Relocate vault folder'
+                        : (mode === 'attach'
+                            ? 'Attach existing vault folder'
+                            : (mode === 'mirror'
+                                ? 'Choose folder to mirror'
+                                : (mode === 'export_dir' ? 'Choose export destination folder' : 'Choose vault storage'))));
             }
             if (sourcePickerSubtitle) {
                 sourcePickerSubtitle.textContent = mode === 'mirror'
                     ? 'Select an external folder to mirror in this vault.'
-                    : (mode === 'export_dir'
-                        ? 'Select any folder on disk to write exported media without adding it to GAIA.'
-                        : 'Choose the asset-store folder that should contain this vault.');
+                    : (mode === 'relocate'
+                        ? 'Select the moved or renamed vault directory on disk (files will not be moved).'
+                        : (mode === 'attach'
+                            ? 'Select an existing vault folder on disk or an external drive.'
+                            : (mode === 'export_dir'
+                                ? 'Select any folder on disk to write exported media without adding it to GAIA.'
+                                : 'Choose the asset-store folder that should contain this vault.')));
             }
             if (!sourcePickerDialog.open) sourcePickerDialog.showModal();
             const mirrorSourceInput = document.getElementById('vault-mirror-source-input');
             const initialPath = initialOverride
-                || (mode === 'migrate'
+                || ((mode === 'migrate' || mode === 'relocate')
                     ? activeVault?.root_path
                     : (mode === 'mirror' ? mirrorSourceInput?.value.trim() : vaultPathInput?.value.trim()));
             await loadSourcePicker(initialPath || null);
@@ -1706,6 +1715,7 @@
                 sourcePickerDialog.close();
                 if (!path) return;
                 if (mode === 'migrate') migrateActiveVault(path);
+                else if (mode === 'relocate') relocateActiveVault?.(path);
                 else if (mode === 'mirror') {
                     const mirrorSourceInput = document.getElementById('vault-mirror-source-input');
                     if (mirrorSourceInput) {
@@ -1807,7 +1817,9 @@
         sourcePickerChoose?.addEventListener('click', chooseSourcePickerPath);
         vaultPathAction?.addEventListener('click', () => {
             const mode = getVaultDialogMode ? getVaultDialogMode() : vaultDialogMode;
-            openVaultPathPicker(mode === 'rename' ? 'migrate' : 'create');
+            if (mode === 'rename') openVaultPathPicker('migrate');
+            else if (mode === 'attach') openVaultPathPicker('attach');
+            else openVaultPathPicker('create');
         });
         sourcePickerDialog?.addEventListener('click', event => {
             if (event.target === sourcePickerDialog) sourcePickerDialog.close();

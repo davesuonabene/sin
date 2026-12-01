@@ -1021,9 +1021,20 @@ class TestRenderExportResolution(unittest.TestCase):
         mid_out = process_chain(st_buf, [{"type": "utility", "params": {"mode": 5}}], sample_rate=48000)
         side_out = process_chain(st_buf, [{"type": "utility", "params": {"mode": 6}}], sample_rate=48000)
         np.testing.assert_allclose(mid_out + side_out, st_buf, atol=1e-6)
-        inv_pad = process_chain(st_buf, [{"type": "utility", "params": {"mode": 1, "invert_r": 1, "pad_db": -6.0}}], sample_rate=48000)
-        expected_v = 0.3 * (10.0 ** (-6.0 / 20.0))
-        np.testing.assert_allclose(inv_pad, expected_v, atol=1e-5)
+        inv_pan = process_chain(st_buf, [{"type": "utility", "params": {"mode": 1, "invert_r": 1, "pan": -0.5}}], sample_rate=48000)
+        import math
+        ang = (-0.5 * 0.5 + 0.5) * (math.pi * 0.5)
+        gl = min(1.0, math.cos(ang) * math.sqrt(2.0))
+        gr = min(1.0, math.sin(ang) * math.sqrt(2.0))
+        np.testing.assert_allclose(inv_pan[0], 0.3 * gl, atol=1e-5)
+        np.testing.assert_allclose(inv_pan[1], 0.3 * gr, atol=1e-5)
+
+        hard_l = process_chain(st_buf, [{"type": "utility", "params": {"mode": 0, "pan": -1.0}}], sample_rate=48000)
+        np.testing.assert_allclose(hard_l[0], 0.8, atol=1e-5)
+        np.testing.assert_allclose(hard_l[1], 0.0, atol=1e-5)
+        hard_r = process_chain(st_buf, [{"type": "utility", "params": {"mode": 0, "pan": 1.0}}], sample_rate=48000)
+        np.testing.assert_allclose(hard_r[0], 0.0, atol=1e-5)
+        np.testing.assert_allclose(hard_r[1], 0.2, atol=1e-5)
 
     def test_external_sample_stage_inspect_and_pool_resolve(self):
         import asyncio

@@ -5,22 +5,40 @@
 namespace sin_fx {
 
 /**
- * Lightweight Stereo Channel Utility (Routing / Mid-Side / Polarity / Attenuation Pad).
+ * Lightweight Stereo Channel Utility (Routing / Mid-Side / Polarity / Constant-Power Pan).
  *
  * Parameter layout (4 params):
  *   0: mode     (0=Stereo, 1=Mono, 2=L, 3=R, 4=Swap, 5=Mid, 6=Side)
  *   1: invert_l (0 or 1: flip Left polarity before routing/summing)
  *   2: invert_r (0 or 1: flip Right polarity before routing/summing)
- *   3: pad_db   (-36..0 dB output pad, smoothed)
+ *   3: pan      (-1..+1 constant-power L-to-R stereo pan, smoothed)
  */
 class UtilityModule final : public DspModule {
 public:
+    static void compute_pan_gains(float pan, float& out_l, float& out_r) noexcept {
+        const float p = std::clamp(pan, -1.0f, 1.0f);
+        if (std::abs(p) < 1e-6f) {
+            out_l = 1.0f;
+            out_r = 1.0f;
+            return;
+        }
+        constexpr float kHalfPi = 1.5707963267948966f;
+        constexpr float kSqrt2  = 1.4142135623730951f;
+        const float angle = (p * 0.5f + 0.5f) * kHalfPi;
+        out_l = std::min(1.0f, std::cos(angle) * kSqrt2);
+        out_r = std::min(1.0f, std::sin(angle) * kSqrt2);
+    }
+
     void prepare(uint32_t sample_rate, uint32_t /*max_block_size*/) noexcept override {
         sr_ = sample_rate > 0 ? sample_rate : 48000u;
     }
 
     void reset() noexcept override {
-        pad_sm_.snap(pad_db_ == 0.0f ? 1.0f : db_to_lin(pad_db_));
+        float gl = 1.0f;
+        float gr = 1.0f;
+        compute_pan_gains(pan_, gl, gr);
+        pan_l_sm_.snap(gl);
+        pan_r_sm_.snap(gr);
     }
 
     void set_param(uint32_t param_index, float value, float ramp_ms) noexcept override {
@@ -35,9 +53,15 @@ public:
                 invert_r_ = (value >= 0.5f);
                 break;
             case 3:
-                pad_db_ = std::clamp(value, -36.0f, 0.0f);
-                pad_sm_.set_target(pad_db_ == 0.0f ? 1.0f : db_to_lin(pad_db_), ramp_ms, sr_);
+            {
+                pan_ = std::clamp(value, -1.0f, 1.0f);
+                float gl = 1.0f;
+                float gr = 1.0f;
+                compute_pan_gains(pan_, gl, gr);
+                pan_l_sm_.set_target(gl, ramp_ms, sr_);
+                pan_r_sm_.set_target(gr, ramp_ms, sr_);
                 break;
+            }
             default:
                 break;
         }
@@ -59,7 +83,8 @@ public:
         for (uint32_t i = 0; i < num_frames; ++i) {
             const float l = in_l[i] * sign_l;
             const float r = in_r[i] * sign_r;
-            const float pad = pad_sm_.next();
+            const float gl = pan_l_sm_.next();
+            const float gr = pan_r_sm_.next();
 
             float yl = l;
             float yr = r;
@@ -97,8 +122,8 @@ public:
                     break;
             }
 
-            out_l[i] = yl * pad;
-            out_r[i] = yr * pad;
+            out_l[i] = yl * gl;
+            out_r[i] = yr * gr;
         }
     }
 
@@ -109,9 +134,10 @@ private:
     int mode_ = 0;
     bool invert_l_ = false;
     bool invert_r_ = false;
-    float pad_db_ = 0.0f;
+    float pan_ = 0.0f;
 
-    LinearSmoother pad_sm_{1.0f, 1.0f, 0.0f, 0};
+    LinearSmoother pan_l_sm_{1.0f, 1.0f, 0.0f, 0};
+    LinearSmoother pan_r_sm_{1.0f, 1.0f, 0.0f, 0};
 };
 
 } // namespace sin_fx

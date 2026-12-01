@@ -16,7 +16,7 @@ import {
 import { getParameterWheelStep, registerParameterWheelControl, roundStepValue } from '../ParameterWheelMenu.ts';
 import { WidgetFactory } from '../WidgetFactory.ts';
 import { attachSnapshotDeltaIndicator } from '../snapshotDeltaUi.ts';
-import { createFxVisualWidget, type FxVisualHandle } from './fx/FxVisualWidgets.ts';
+import { createFxVisualWidget, readStageMeterDetail, type FxVisualHandle } from './fx/FxVisualWidgets.ts';
 import { renderIcon } from '../../../../packages/ui/src/icons.js';
 
 const containerCleanups = new WeakMap<HTMLElement, () => void>();
@@ -555,11 +555,10 @@ export class FxChainSection {
                     return;
                 }
                 if (activeVisualHandles.size === 0) return;
-                const detail = (evt as CustomEvent)?.detail as Record<string, Record<number, number>> | undefined;
-                const nodeMeters = detail ? detail[String(node.id)] : undefined;
+                const detail = (evt as CustomEvent)?.detail;
                 activeVisualHandles.forEach((handle, sIdx) => {
-                    const val = nodeMeters && nodeMeters[sIdx] !== undefined ? Number(nodeMeters[sIdx]) : 0;
-                    handle.updateMeter(val);
+                    const { meterValue, inputPeak } = readStageMeterDetail(detail, node.id, sIdx);
+                    handle.updateMeter(meterValue, inputPeak);
                 });
             };
             onPeaksUpdated = () => {

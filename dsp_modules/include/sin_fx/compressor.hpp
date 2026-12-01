@@ -26,6 +26,11 @@ public:
     void reset() noexcept override {
         env_db_ = -120.0f;
         meter_gr_db_ = 0.0f;
+        meter_in_peak_ = 0.0f;
+        dc_x1_l_ = 0.0f;
+        dc_y1_l_ = 0.0f;
+        dc_x1_r_ = 0.0f;
+        dc_y1_r_ = 0.0f;
         makeup_sm_.snap(db_to_lin(makeup_db_));
         mix_sm_.snap(mix_pct_ * 0.01f);
     }
@@ -56,6 +61,7 @@ public:
     ) noexcept override {
         if (!in_l || !in_r || !out_l || !out_r || num_frames == 0) {
             meter_gr_db_ = 0.0f;
+            meter_in_peak_ = 0.0f;
             return;
         }
 
@@ -63,12 +69,29 @@ public:
         const float slope = 1.0f - (1.0f / std::max(1.0f, ratio_));
         const float knee = std::max(0.0f, knee_db_);
         const float half_knee = 0.5f * knee;
+        const float dc_r = dc_r_;
+        float dc_x1_l = dc_x1_l_;
+        float dc_y1_l = dc_y1_l_;
+        float dc_x1_r = dc_x1_r_;
+        float dc_y1_r = dc_y1_r_;
         float min_gr_db = 0.0f;
+        float block_in_peak = 0.0f;
 
         for (uint32_t i = 0; i < num_frames; ++i) {
             const float xl = in_l[i];
             const float xr = in_r[i];
-            const float det_lin = std::max(std::abs(xl), std::abs(xr));
+            // Sidechain 10 Hz DC blocker so sub-sonic / DC offsets never trigger false gain reduction
+            const float det_l = xl - dc_x1_l + dc_r * dc_y1_l;
+            dc_x1_l = xl;
+            dc_y1_l = det_l;
+            const float det_r = xr - dc_x1_r + dc_r * dc_y1_r;
+            dc_x1_r = xr;
+            dc_y1_r = det_r;
+
+            const float det_lin = std::max(std::abs(det_l), std::abs(det_r));
+            if (det_lin > block_in_peak) {
+                block_in_peak = det_lin;
+            }
             const float det_db = lin_to_db(det_lin);
 
             if (det_db > env_db_) {
@@ -104,17 +127,24 @@ public:
             out_r[i] = xr * (dry + wet * comp_gain);
         }
 
+        dc_x1_l_ = dc_x1_l;
+        dc_y1_l_ = flush_denormal(dc_y1_l);
+        dc_x1_r_ = dc_x1_r;
+        dc_y1_r_ = flush_denormal(dc_y1_r);
         env_db_ = std::clamp(env_db_, kMinGainDb, 36.0f);
         meter_gr_db_ = min_gr_db;
+        meter_in_peak_ = block_in_peak;
     }
 
     float get_meter() const noexcept override { return meter_gr_db_; }
+    float get_input_peak() const noexcept override { return meter_in_peak_; }
 
 private:
     void update_ballistics() noexcept {
         const float sr = static_cast<float>(sr_ > 0 ? sr_ : 48000u);
         attack_coeff_ = std::exp(-1.0f / std::max(1.0f, (attack_ms_ * 0.001f) * sr));
         release_coeff_ = std::exp(-1.0f / std::max(1.0f, (release_ms_ * 0.001f) * sr));
+        dc_r_ = std::exp(-2.0f * kPi * 10.0f / sr);
     }
 
     uint32_t sr_ = 48000u;
@@ -128,8 +158,14 @@ private:
 
     float attack_coeff_ = 0.99f;
     float release_coeff_ = 0.999f;
+    float dc_r_ = 0.9987f;
+    float dc_x1_l_ = 0.0f;
+    float dc_y1_l_ = 0.0f;
+    float dc_x1_r_ = 0.0f;
+    float dc_y1_r_ = 0.0f;
     float env_db_ = -120.0f;
     float meter_gr_db_ = 0.0f;
+    float meter_in_peak_ = 0.0f;
 
     LinearSmoother makeup_sm_{1.0f, 1.0f, 0.0f, 0};
     LinearSmoother mix_sm_{1.0f, 1.0f, 0.0f, 0};

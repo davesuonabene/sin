@@ -132,6 +132,71 @@ class TestErmesSnapshot(unittest.TestCase):
         self.assertFalse(is_valid)
         self.assertTrue(len(errors) >= 2)
 
+    def test_graph_to_workspace_preserves_positions_dimensions_and_hide_show(self):
+        from ermes.py.compiler import collect_graph_warnings, compute_auto_layout_positions, graph_to_workspace
+
+        doc = {
+            "format": "sin-graph",
+            "version": 1,
+            "settings": {"bpm": 120.0, "total_bars": 4.0, "key": "C"},
+            "output": "master",
+            "nodes": [
+                {
+                    "id": "src-1",
+                    "type": "sample",
+                    "name": "Kick",
+                    "position": [111, 222],
+                    "properties": {
+                        "filepath": "files/kick.wav",
+                        "visualization_enabled": False,
+                        "visual_width": 260,
+                        "visual_height": 90,
+                        "color": "#ef4444",
+                    },
+                },
+                {
+                    "id": "ch-1",
+                    "type": "track",
+                    "name": "Kick Bus",
+                    "position": [333, 444],
+                    "properties": {
+                        "node_name": "Kick Bus",
+                        "visualization_enabled": True,
+                        "visual_width": 310,
+                        "visual_height": 115,
+                    },
+                },
+                {
+                    "id": "master",
+                    "type": "track",
+                    "role": "master",
+                    "name": "Master",
+                    "properties": {"node_name": "Master"},
+                },
+            ],
+            "connections": [
+                {"from": "src-1", "to": "ch-1", "type": "audio"},
+                {"from": "ch-1", "to": "master", "type": "audio"},
+            ],
+        }
+
+        positions = compute_auto_layout_positions(doc)
+        self.assertEqual(positions["src-1"], (111, 222))
+        self.assertEqual(positions["ch-1"], (333, 444))
+        self.assertIn("master", positions)
+
+        ws = graph_to_workspace(doc)
+        ws_by_cid = {n["properties"]["canonical_id"]: n for n in ws["graph"]["nodes"]}
+        self.assertEqual(ws_by_cid["src-1"]["pos"], [111, 222])
+        self.assertEqual(ws_by_cid["src-1"]["size"], [44, 44])
+        self.assertFalse(ws_by_cid["src-1"]["properties"]["visualization_enabled"])
+        self.assertEqual(ws_by_cid["ch-1"]["pos"], [333, 444])
+        self.assertEqual(ws_by_cid["ch-1"]["size"], [310, 115])
+        self.assertTrue(ws_by_cid["ch-1"]["properties"]["visualization_enabled"])
+
+        warnings = collect_graph_warnings(doc)
+        self.assertEqual(warnings, [])
+
 
 if __name__ == "__main__":
     unittest.main()

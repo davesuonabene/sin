@@ -24,6 +24,10 @@ inline float flush_denormal(float v) noexcept {
     return (std::abs(v) < 1e-20f) ? 0.0f : v;
 }
 
+inline double flush_denormal(double v) noexcept {
+    return (std::abs(v) < 1e-30) ? 0.0 : v;
+}
+
 /**
  * Self-contained linear parameter smoother with zero host dependencies.
  */
@@ -85,6 +89,7 @@ public:
         uint32_t num_frames
     ) noexcept = 0;
     virtual float get_meter() const noexcept { return 0.0f; }
+    virtual float get_input_peak() const noexcept { return -1.0f; }
     virtual uint32_t latency_samples() const noexcept { return 0; }
 };
 

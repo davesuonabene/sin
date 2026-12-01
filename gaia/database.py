@@ -161,6 +161,32 @@ def migrate_vault_locations() -> None:
         )
 
 
+def migrate_portable_vaults() -> None:
+    """Add portable-vault tracking columns to existing GAIA databases."""
+    table_names = set(inspect(engine).get_table_names())
+    if "vaults" not in table_names:
+        return
+    columns = {column["name"] for column in inspect(engine).get_columns("vaults")}
+    with engine.begin() as connection:
+        if "is_portable" not in columns:
+            connection.execute(
+                text("ALTER TABLE vaults ADD COLUMN is_portable BOOLEAN NOT NULL DEFAULT 0")
+            )
+        if "vault_uid" not in columns:
+            connection.execute(text("ALTER TABLE vaults ADD COLUMN vault_uid VARCHAR"))
+        if "volume_label" not in columns:
+            connection.execute(text("ALTER TABLE vaults ADD COLUMN volume_label VARCHAR"))
+        if "volume_rel_path" not in columns:
+            connection.execute(text("ALTER TABLE vaults ADD COLUMN volume_rel_path VARCHAR"))
+        if "portable_rev" not in columns:
+            connection.execute(
+                text("ALTER TABLE vaults ADD COLUMN portable_rev INTEGER NOT NULL DEFAULT 0")
+            )
+        if "last_portable_sync_at" not in columns:
+            connection.execute(text("ALTER TABLE vaults ADD COLUMN last_portable_sync_at DATETIME"))
+        connection.execute(text("CREATE INDEX IF NOT EXISTS ix_vaults_vault_uid ON vaults (vault_uid)"))
+
+
 def migrate_item_residency() -> None:
     """Add explicit storage and readiness state to existing library rows."""
     if "items" not in set(inspect(engine).get_table_names()):

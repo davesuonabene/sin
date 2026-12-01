@@ -913,7 +913,7 @@ static int test_layered_tile_time_stretched_unity_tile_read() {
     return 0;
 }
 
-static int test_utility_channel_modes_polarity_and_pad() {
+static int test_utility_channel_modes_polarity_and_pan() {
     const uint32_t sr = 48000;
     SinEngineConfig cfg{sr, 256, 1};
     SinEngine* eng = sin_engine_create(&cfg);
@@ -936,7 +936,7 @@ static int test_utility_channel_modes_polarity_and_pad() {
     stage.params[0] = 0.0f; // Stereo
     stage.params[1] = 0.0f; // invert_l
     stage.params[2] = 0.0f; // invert_r
-    stage.params[3] = 0.0f; // pad_db
+    stage.params[3] = 0.0f; // pan
 
     CHECK(sin_engine_load_plan_with_chains(eng, &master, 1, &clip, 1, &stage, 1, 0.0, 120.0) == 0, "load utility plan");
 
@@ -978,13 +978,116 @@ static int test_utility_channel_modes_polarity_and_pad() {
     CHECK(std::abs(mid_l - 0.5f) < 1e-5f && std::abs(side_l - 0.3f) < 1e-5f, "Utility Mid/Side magnitudes");
     CHECK(std::abs((mid_l + side_l) - 0.8f) < 1e-5f && std::abs((mid_r + side_r) - 0.2f) < 1e-5f, "Utility Mid+Side == (L, R)");
 
-    // Polarity invert R before Mono sum: 0.5 * (0.8 - 0.2) = 0.3, then -6.0206 dB (~ -6 dB Pad -> * 0.501187)
+    // Hard L pan (-1.0) & Hard R pan (+1.0) in Stereo mode
+    sin_engine_set_stage_param(eng, 1, 0, 0, 0.0f, 0.0f);
+    sin_engine_set_stage_param(eng, 1, 0, 3, -1.0f, 0.0f);
+    sin_engine_process(eng, out_l.data(), out_r.data(), 32);
+    CHECK(std::abs(out_l[16] - 0.8f) < 1e-5f && std::abs(out_r[16]) < 1e-5f, "Utility Pan -1.0 hard L");
+
+    sin_engine_set_stage_param(eng, 1, 0, 3, 1.0f, 0.0f);
+    sin_engine_process(eng, out_l.data(), out_r.data(), 32);
+    CHECK(std::abs(out_l[16]) < 1e-5f && std::abs(out_r[16] - 0.2f) < 1e-5f, "Utility Pan +1.0 hard R");
+
+    // Pan -0.5 & +0.5 constant-power unity-clamped check
+    auto ref_pan_gains = [](float pan, float& gl, float& gr) {
+        const float p = std::max(-1.0f, std::min(1.0f, pan));
+        if (std::abs(p) < 1e-6f) { gl = 1.0f; gr = 1.0f; return; }
+        const float angle = (p * 0.5f + 0.5f) * 1.5707963267948966f;
+        const float kSqrt2 = 1.4142135623730951f;
+        gl = std::min(1.0f, std::cos(angle) * kSqrt2);
+        gr = std::min(1.0f, std::sin(angle) * kSqrt2);
+    };
+    float gl_m05 = 1.0f, gr_m05 = 1.0f;
+    ref_pan_gains(-0.5f, gl_m05, gr_m05);
+    sin_engine_set_stage_param(eng, 1, 0, 3, -0.5f, 0.0f);
+    sin_engine_process(eng, out_l.data(), out_r.data(), 32);
+    CHECK(std::abs(out_l[16] - 0.8f * gl_m05) < 1e-5f && std::abs(out_r[16] - 0.2f * gr_m05) < 1e-5f,
+          "Utility Pan -0.5 constant-power");
+
+    float gl_p05 = 1.0f, gr_p05 = 1.0f;
+    ref_pan_gains(0.5f, gl_p05, gr_p05);
+    sin_engine_set_stage_param(eng, 1, 0, 3, 0.5f, 0.0f);
+    sin_engine_process(eng, out_l.data(), out_r.data(), 32);
+    CHECK(std::abs(out_l[16] - 0.8f * gl_p05) < 1e-5f && std::abs(out_r[16] - 0.2f * gr_p05) < 1e-5f,
+          "Utility Pan +0.5 constant-power");
+
+    // Polarity invert R before Mono sum: 0.5 * (0.8 - 0.2) = 0.3, then Pan -0.5
     sin_engine_set_stage_param(eng, 1, 0, 0, 1.0f, 0.0f);
     sin_engine_set_stage_param(eng, 1, 0, 2, 1.0f, 0.0f); // invert_r = 1
-    sin_engine_set_stage_param(eng, 1, 0, 3, -6.0f, 0.0f); // pad_db = -6 dB
+    sin_engine_set_stage_param(eng, 1, 0, 3, -0.5f, 0.0f); // pan = -0.5
     sin_engine_process(eng, out_l.data(), out_r.data(), 32);
-    CHECK(std::abs(out_l[16] - (0.3f * 0.5011872f)) < 1e-4f && std::abs(out_r[16] - out_l[16]) < 1e-6f,
-          "Utility Invert R before Mono sum + Pad");
+    CHECK(std::abs(out_l[16] - (0.3f * gl_m05)) < 1e-5f && std::abs(out_r[16] - (0.3f * gr_m05)) < 1e-5f,
+          "Utility Invert R before Mono sum + Pan -0.5");
+
+    sin_engine_destroy(eng);
+    return 0;
+}
+
+static int test_compressor_dc_immunity_and_param_eq_double_precision() {
+    const uint32_t sr = 48000;
+    SinEngineConfig cfg{sr, 512, 1};
+    SinEngine* eng = sin_engine_create(&cfg);
+    CHECK(eng != nullptr, "dc immunity engine create failed");
+
+    // 1. Steady DC offset (0.1f = -20 dBFS) into Compressor (-42 dB threshold) must settle to 0 dB GR and ~0 sidechain peak
+    constexpr uint32_t N = 24000; // 0.5s
+    std::vector<float> dc_buf(N, 0.1f);
+    CHECK(sin_engine_register_pcm_source(eng, 1, dc_buf.data(), dc_buf.data(), N, sr, 950) == 0, "reg dc");
+
+    SinBusDesc master{1, 0, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0, 0, {0, 0}};
+    SinClipDesc clip{1, 1, 1, 0, N, 0.0, 1.0, 1.0f, 1.0f, 0, 0, 0, 0};
+
+    SinChainStageDesc comp{};
+    comp.bus_id = 1; comp.stage_index = 0; comp.processor_type = SIN_PROC_COMP;
+    comp.enabled = 1; comp.num_params = 7;
+    comp.params[0] = -42.0f; comp.params[1] = 4.0f; comp.params[2] = 10.0f;
+    comp.params[3] = 50.0f;  comp.params[4] = 3.0f; comp.params[5] = 0.0f; comp.params[6] = 100.0f;
+
+    CHECK(sin_engine_load_plan_with_chains(eng, &master, 1, &clip, 1, &comp, 1, 0.0, 120.0) == 0, "load dc comp plan");
+
+    std::vector<float> out_l(512), out_r(512);
+    for (int b = 0; b < 40; ++b) {
+        sin_engine_process(eng, out_l.data(), out_r.data(), 512);
+    }
+    SinStageMeter gr_meters[4]{};
+    SinStageMeter in_peaks[4]{};
+    const uint32_t mc = sin_engine_read_stage_meters(eng, gr_meters, 4);
+    const uint32_t ic = sin_engine_read_stage_input_peaks(eng, in_peaks, 4);
+    CHECK(mc == 1 && ic == 1, "expected 1 stage meter and 1 stage input peak");
+    CHECK(std::abs(gr_meters[0].meter_value) < 0.05f, "Steady DC offset must yield ~0 dB GR after settling");
+    CHECK(in_peaks[0].meter_value < 0.005f, "Steady DC offset must report ~0 DC-blocked stage input peak");
+
+    // 2. AC 200 Hz sine (0.5f) triggers real GR and reports ~0.5f pre-stage input peak with zero allocations
+    sin_engine_reset(eng);
+    std::vector<float> ac_buf(4096);
+    for (uint32_t i = 0; i < 4096; ++i) {
+        ac_buf[i] = 0.5f * std::sin(2.0f * 3.14159265f * 200.0f * static_cast<float>(i) / static_cast<float>(sr));
+    }
+    CHECK(sin_engine_register_pcm_source(eng, 2, ac_buf.data(), ac_buf.data(), 4096, sr, 951) == 0, "reg ac");
+    SinClipDesc ac_clip{2, 2, 1, 0, 4096, 0.0, 1.0, 1.0f, 1.0f, 0, 0, 0, 0};
+
+    // Double-precision ParamEQ 20Hz 48dB/oct Low Cut + Low Shelf preceding Compressor
+    SinChainStageDesc stages[2]{};
+    stages[0].bus_id = 1; stages[0].stage_index = 0; stages[0].processor_type = SIN_PROC_PARAM_EQ;
+    stages[0].enabled = 1; stages[0].num_params = 20;
+    stages[0].params[0] = 1.0f; stages[0].params[1] = 0.0f; stages[0].params[2] = 20.0f; stages[0].params[3] = 0.0f; stages[0].params[4] = 12.0f;
+    stages[0].params[5] = 1.0f; stages[0].params[6] = 1.0f; stages[0].params[7] = 80.0f; stages[0].params[8] = 6.0f; stages[0].params[9] = 0.71f;
+    stages[1] = comp;
+    stages[1].stage_index = 1;
+
+    CHECK(sin_engine_load_plan_with_chains(eng, &master, 1, &ac_clip, 1, stages, 2, 0.0, 120.0) == 0, "load eq+comp ac plan");
+    g_trapped_count.store(0, std::memory_order_relaxed);
+    g_trap_allocs.store(true, std::memory_order_release);
+    for (int b = 0; b < 4; ++b) {
+        sin_engine_process(eng, out_l.data(), out_r.data(), 512);
+    }
+    g_trap_allocs.store(false, std::memory_order_release);
+    CHECK(g_trapped_count.load() == 0, "ZERO heap allocs allowed in double-precision EQ + DC-blocked Comp");
+
+    CHECK(sin_engine_read_stage_meters(eng, gr_meters, 4) == 2, "expected 2 stage meters");
+    CHECK(sin_engine_read_stage_input_peaks(eng, in_peaks, 4) == 2, "expected 2 stage input peaks");
+    CHECK(gr_meters[1].meter_value < -5.0f, "AC 200Hz sine must produce strong negative GR");
+    CHECK(in_peaks[1].meter_value > 0.4f && in_peaks[1].meter_value < 0.7f, "Compressor stage input peak must reflect pre-stage AC level");
 
     sin_engine_destroy(eng);
     return 0;
@@ -1002,7 +1105,8 @@ int main() {
     if (test_fx_modules_serial_chain_and_meters() != 0) return 1;
     if (test_layered_tile_streamer_zero_alloc_and_fallback() != 0) return 1;
     if (test_layered_tile_time_stretched_unity_tile_read() != 0) return 1;
-    if (test_utility_channel_modes_polarity_and_pad() != 0) return 1;
+    if (test_utility_channel_modes_polarity_and_pan() != 0) return 1;
+    if (test_compressor_dc_immunity_and_param_eq_double_precision() != 0) return 1;
     std::printf("ALL sin_dsp C++ TESTS PASSED!\n");
     return 0;
 }

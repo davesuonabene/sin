@@ -207,7 +207,7 @@ export function createExportModal() {
     }
 
     async function pollMediaJob(jobId) {
-        for (;;) {
+        for (; ;) {
             await new Promise(resolve => window.setTimeout(resolve, 300));
             const res = await fetch(`/media-jobs/${encodeURIComponent(jobId)}`);
             if (!res.ok) {

@@ -823,18 +823,27 @@ export function graphDocumentToWorkspacePreset(
         const outputs = ['track', 'sample', 'sequence', 'arrangement'].includes(node.type)
             ? [{ name: 'Audio', type: 'audio', links, slot_index: 0 }]
             : [];
+        const nodeProps = propertiesForLiteGraphNode(node, numericIds, attachments);
+        let size: [number, number] = [44, 44];
+        if (nodeProps.visualization_enabled !== false) {
+            const vw = Number(nodeProps.visual_width);
+            const vh = Number(nodeProps.visual_height);
+            if (Number.isFinite(vw) && vw > 0 && Number.isFinite(vh) && vh > 0) {
+                size = [Math.round(vw), Math.round(vh)];
+            }
+        }
         return {
             id: numericId,
             type: LITE_GRAPH_NODE_TYPES[node.type],
             pos: position,
-            size: [44, 44],
+            size,
             flags: { collapsed: false, hidden: false },
             order: index,
             mode: 0,
             inputs,
             outputs,
             title: node.name || DEFAULT_NODE_NAMES[node.type],
-            properties: propertiesForLiteGraphNode(node, numericIds, attachments)
+            properties: nodeProps
         } satisfies Record<string, unknown>;
     });
 

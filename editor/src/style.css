@@ -4430,6 +4430,12 @@ select.sin-select.td-param-select option {
   margin-right: 2px;
 }
 
+.td-filter-chip.is-offline {
+  font-style: italic;
+  opacity: 0.58;
+  border-style: dashed;
+}
+
 .td-library-filter-status {
   display: flex;
   align-items: center;
@@ -7808,6 +7814,18 @@ select.sin-select.td-param-select option {
 
 .fx-vis-param-pill[hidden] {
   display: none !important;
+}
+
+.fx-vis-param-pill.is-bipolar::before {
+  content: '';
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 50%;
+  width: 1px;
+  background: rgba(15, 23, 42, 0.22);
+  pointer-events: none;
+  z-index: 0;
 }
 
 .fx-vis-pill-fill {

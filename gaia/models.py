@@ -235,6 +235,12 @@ class Vault(Base):
     custom_path = Column(String, nullable=True)
     custom_layout = Column(String, nullable=False, default="root")
     preview = Column(String, nullable=False, default="quick")
+    is_portable = Column(Boolean, nullable=False, default=False)
+    vault_uid = Column(String, nullable=True, index=True)
+    volume_label = Column(String, nullable=True)
+    volume_rel_path = Column(String, nullable=True)
+    portable_rev = Column(Integer, nullable=False, default=0)
+    last_portable_sync_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
 
     items = relationship("Item", back_populates="vault")
