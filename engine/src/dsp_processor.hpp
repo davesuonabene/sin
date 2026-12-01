@@ -5,6 +5,7 @@
 #include "sin_fx/compressor.hpp"
 #include "sin_fx/limiter.hpp"
 #include "sin_fx/param_eq.hpp"
+#include "sin_fx/utility.hpp"
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
@@ -142,6 +143,7 @@ inline std::unique_ptr<DspProcessor> create_processor(SinProcessorType type) {
         case SIN_PROC_COMP:     return std::make_unique<FxModuleAdapter<sin_fx::CompressorModule, SIN_PROC_COMP>>();
         case SIN_PROC_CLIPPER:  return std::make_unique<FxModuleAdapter<sin_fx::ClipperModule, SIN_PROC_CLIPPER>>();
         case SIN_PROC_LIMITER:  return std::make_unique<FxModuleAdapter<sin_fx::LimiterModule, SIN_PROC_LIMITER>>();
+        case SIN_PROC_UTILITY:  return std::make_unique<FxModuleAdapter<sin_fx::UtilityModule, SIN_PROC_UTILITY>>();
         default:                return nullptr;
     }
 }

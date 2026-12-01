@@ -347,6 +347,59 @@ class LimiterProcessor(DspProcessor):
         return out[0] if was_1d else out
 
 
+class UtilityProcessor(DspProcessor):
+    """Lightweight stereo channel routing / Mid-Side / polarity / pad fallback (`type_id = "utility"`)."""
+
+    type_id: str = "utility"
+
+    def process(
+        self,
+        audio_in: np.ndarray,
+        params: Dict[str, Any],
+        sample_rate: int = 44100,
+    ) -> np.ndarray:
+        buf, was_1d = _ensure_planar(audio_in)
+        n = buf.shape[-1]
+        if n == 0:
+            return audio_in
+
+        mode = max(0, min(6, int(round(float(params.get("mode", 0))))))
+        inv_l = float(params.get("invert_l", 0.0)) >= 0.5
+        inv_r = float(params.get("invert_r", 0.0)) >= 0.5
+        pad_db = max(-36.0, min(0.0, float(params.get("pad_db", 0.0))))
+        pad_lin = 1.0 if pad_db == 0.0 else _db_to_lin(pad_db)
+
+        l = -buf[0] if inv_l else buf[0]
+        r_src = buf[1] if buf.shape[0] > 1 else buf[0]
+        r = -r_src if inv_r else r_src
+
+        if mode == 0:
+            yl, yr = l, r
+        elif mode in (1, 5):  # Mono / Mid
+            m = 0.5 * (l + r)
+            yl, yr = m, m
+        elif mode == 2:  # L
+            yl, yr = l, l
+        elif mode == 3:  # R
+            yl, yr = r, r
+        elif mode == 4:  # Swap
+            yl, yr = r, l
+        else:  # Side (6)
+            s = 0.5 * (l - r)
+            yl, yr = s, -s
+
+        if was_1d or buf.shape[0] == 1:
+            out = (yl * pad_lin).astype(np.float32, copy=False)
+            return out if was_1d else out[np.newaxis, :]
+
+        out = np.empty_like(buf, dtype=np.float32)
+        out[0] = yl * pad_lin
+        out[1] = yr * pad_lin
+        if buf.shape[0] > 2:
+            out[2:] = buf[2:] * pad_lin
+        return out
+
+
 class ProcessorRegistry:
     """Single source of truth for registered offline/real-time DSP processors."""
 
@@ -372,6 +425,7 @@ PROCESSOR_REGISTRY.register(ParamEqProcessor())
 PROCESSOR_REGISTRY.register(CompressorProcessor())
 PROCESSOR_REGISTRY.register(ClipperProcessor())
 PROCESSOR_REGISTRY.register(LimiterProcessor())
+PROCESSOR_REGISTRY.register(UtilityProcessor())
 KNOWN_PROCESSOR_TYPES = PROCESSOR_REGISTRY.types()
 _GAIN_PROCESSOR = PROCESSOR_REGISTRY.get("gain")
 

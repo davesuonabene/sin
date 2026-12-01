@@ -44,6 +44,7 @@ SIN_PROC_PARAM_EQ    = 2
 SIN_PROC_COMP        = 3
 SIN_PROC_CLIPPER     = 4
 SIN_PROC_LIMITER     = 5
+SIN_PROC_UTILITY     = 6
 
 _MANIFEST_PATH = Path(__file__).resolve().parent.parent / "dsp_modules" / "manifest.json"
 
@@ -71,6 +72,7 @@ PROCESSOR_TYPE_TO_ID: Dict[str, int] = {
     "comp": SIN_PROC_COMP,
     "clipper": SIN_PROC_CLIPPER,
     "limiter": SIN_PROC_LIMITER,
+    "utility": SIN_PROC_UTILITY,
 }
 
 

@@ -505,6 +505,48 @@ class TestSinNativeEngine(unittest.TestCase):
             self.assertEqual(plan.clips[0].target_bus_id, buses_by_key["src-1"].bus_id)
             self.assertAlmostEqual(plan.clips[0].gain, 1.0, places=5)
 
+    def test_utility_native_cpp_matches_python_fallback(self):
+        """Utility C++ module and Python fallback must match across channel routing, invert L/R, and pad."""
+        from core.audio_engine import SinAudioEngine
+        from core.fx import PROCESSOR_REGISTRY
+        from core.render_plan import (
+            BusSpec, ChainStageSpec, ClipSpec, SIN_PROC_UTILITY,
+            SinRenderPlan, SourceSpec, pack_processor_params,
+        )
+
+        sr = 48000
+        n = 1024
+        st = np.stack([np.full(n, 0.8, dtype=np.float32), np.full(n, 0.2, dtype=np.float32)], axis=0)
+        py_util = PROCESSOR_REGISTRY.get("utility")
+        self.assertIsNotNone(py_util)
+
+        cases = [
+            {"mode": 0, "invert_l": 0, "invert_r": 0, "pad_db": 0.0},   # Stereo
+            {"mode": 1, "invert_l": 0, "invert_r": 0, "pad_db": 0.0},   # Mono
+            {"mode": 2, "invert_l": 0, "invert_r": 0, "pad_db": 0.0},   # L
+            {"mode": 3, "invert_l": 0, "invert_r": 0, "pad_db": 0.0},   # R
+            {"mode": 4, "invert_l": 0, "invert_r": 0, "pad_db": 0.0},   # Swap
+            {"mode": 5, "invert_l": 0, "invert_r": 0, "pad_db": 0.0},   # Mid
+            {"mode": 6, "invert_l": 0, "invert_r": 0, "pad_db": 0.0},   # Side
+            {"mode": 1, "invert_l": 1, "invert_r": 0, "pad_db": -6.0},  # Invert L + Mono + Pad
+            {"mode": 0, "invert_l": 0, "invert_r": 1, "pad_db": -12.0}, # Invert R + Stereo + Pad
+        ]
+        with SinAudioEngine(sample_rate=sr, max_block_size=512, offline_mode=True) as eng:
+            for idx, pdict in enumerate(cases):
+                packed = pack_processor_params("utility", pdict)
+                self.assertEqual(len(packed), 4)
+                plan = SinRenderPlan(
+                    sample_rate=sr,
+                    sources=[SourceSpec(source_id=100 + idx, pcm=st, sample_rate=sr, content_hash=5500 + idx)],
+                    buses=[BusSpec(bus_id=1, parent_bus_id=0, node_key="m")],
+                    clips=[ClipSpec(clip_id=1, source_id=100 + idx, target_bus_id=1, timeline_length_frames=n)],
+                    stages=[ChainStageSpec(bus_id=1, stage_index=0, processor_type=SIN_PROC_UTILITY, enabled=True, params=packed)],
+                )
+                self.assertTrue(eng.load_plan(plan))
+                cpp_out, _ = eng.render_offline(total_frames=256)
+                py_out = py_util.process(st[:, :256], pdict, sample_rate=sr)
+                np.testing.assert_allclose(cpp_out, py_out, atol=1e-5, err_msg=f"Utility parity mismatch for {pdict}")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -152,7 +152,8 @@ typedef enum SinProcessorType {
     SIN_PROC_PARAM_EQ = 2,
     SIN_PROC_COMP     = 3,
     SIN_PROC_CLIPPER  = 4,
-    SIN_PROC_LIMITER  = 5
+    SIN_PROC_LIMITER  = 5,
+    SIN_PROC_UTILITY  = 6
 } SinProcessorType;
 
 typedef struct SinChainStageDesc {

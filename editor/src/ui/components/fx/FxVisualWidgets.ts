@@ -227,6 +227,29 @@ function makeMinimalControlRow(
             strip.appendChild(seg);
             continue;
         }
+        if (param.kind === 'bool') {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'fx-vis-toggle-btn';
+            btn.textContent = param.label;
+            const syncBool = () => {
+                const on = readChainParamValue(ctx.module, param) >= 0.5;
+                btn.classList.toggle('is-active', on);
+                btn.setAttribute?.('aria-pressed', on ? 'true' : 'false');
+            };
+            btn.addEventListener('click', (e) => {
+                const next = e.altKey
+                    ? param.defaultValue
+                    : (readChainParamValue(ctx.module, param) >= 0.5 ? 0 : 1);
+                ctx.onParamChange(param.key, next);
+                syncAll();
+                onLocalUpdate();
+            });
+            syncBool();
+            updaters.push(syncBool);
+            strip.appendChild(btn);
+            continue;
+        }
         const pill = makeParamPill(ctx, param, onLocalUpdate);
         updaters.push(pill.sync);
         strip.appendChild(pill.element);

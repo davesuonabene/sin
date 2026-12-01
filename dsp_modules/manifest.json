@@ -547,6 +547,72 @@
           "scale": "linear"
         }
       ]
+    },
+    {
+      "type": "utility",
+      "engineId": 6,
+      "label": "Utility",
+      "addable": true,
+      "meterKind": "none",
+      "params": [
+        {
+          "key": "mode",
+          "label": "Channel",
+          "unit": "",
+          "min": 0,
+          "max": 6,
+          "step": 1,
+          "defaultValue": 0,
+          "paramIndex": 0,
+          "kind": "enum",
+          "scale": "linear",
+          "options": [
+            { "value": 0, "label": "Stereo" },
+            { "value": 1, "label": "Mono" },
+            { "value": 2, "label": "L" },
+            { "value": 3, "label": "R" },
+            { "value": 4, "label": "Swap" },
+            { "value": 5, "label": "Mid" },
+            { "value": 6, "label": "Side" }
+          ]
+        },
+        {
+          "key": "invert_l",
+          "label": "Ø L",
+          "unit": "",
+          "min": 0,
+          "max": 1,
+          "step": 1,
+          "defaultValue": 0,
+          "paramIndex": 1,
+          "kind": "bool",
+          "scale": "linear"
+        },
+        {
+          "key": "invert_r",
+          "label": "Ø R",
+          "unit": "",
+          "min": 0,
+          "max": 1,
+          "step": 1,
+          "defaultValue": 0,
+          "paramIndex": 2,
+          "kind": "bool",
+          "scale": "linear"
+        },
+        {
+          "key": "pad_db",
+          "label": "Pad",
+          "unit": "dB",
+          "min": -36,
+          "max": 0,
+          "step": 0.5,
+          "defaultValue": 0,
+          "paramIndex": 3,
+          "kind": "db",
+          "scale": "linear"
+        }
+      ]
     }
   ]
 }

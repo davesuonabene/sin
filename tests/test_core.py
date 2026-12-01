@@ -1006,7 +1006,7 @@ class TestRenderExportResolution(unittest.TestCase):
     def test_dsp_processor_registry_and_passthrough(self):
         from ermes.py.compiler import KNOWN_FX_TYPES
 
-        expected_types = frozenset({"gain", "param_eq", "comp", "clipper", "limiter"})
+        expected_types = frozenset({"gain", "param_eq", "comp", "clipper", "limiter", "utility"})
         self.assertEqual(PROCESSOR_REGISTRY.types(), expected_types)
         self.assertEqual(KNOWN_FX_TYPES, expected_types)
         proc = PROCESSOR_REGISTRY.get("gain")
@@ -1016,6 +1016,14 @@ class TestRenderExportResolution(unittest.TestCase):
         buf = np.ones((2, 32), dtype=np.float32) * 0.5
         out = process_chain(buf, [{"type": "unregistered_noop", "params": {"x": 1}}, {"type": "gain", "params": {"gain": 0.5}}], sample_rate=48000)
         np.testing.assert_allclose(out, 0.25, atol=1e-6)
+
+        st_buf = np.stack([np.full(16, 0.8, dtype=np.float32), np.full(16, 0.2, dtype=np.float32)], axis=0)
+        mid_out = process_chain(st_buf, [{"type": "utility", "params": {"mode": 5}}], sample_rate=48000)
+        side_out = process_chain(st_buf, [{"type": "utility", "params": {"mode": 6}}], sample_rate=48000)
+        np.testing.assert_allclose(mid_out + side_out, st_buf, atol=1e-6)
+        inv_pad = process_chain(st_buf, [{"type": "utility", "params": {"mode": 1, "invert_r": 1, "pad_db": -6.0}}], sample_rate=48000)
+        expected_v = 0.3 * (10.0 ** (-6.0 / 20.0))
+        np.testing.assert_allclose(inv_pad, expected_v, atol=1e-5)
 
     def test_external_sample_stage_inspect_and_pool_resolve(self):
         import asyncio

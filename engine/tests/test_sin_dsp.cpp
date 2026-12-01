@@ -913,6 +913,83 @@ static int test_layered_tile_time_stretched_unity_tile_read() {
     return 0;
 }
 
+static int test_utility_channel_modes_polarity_and_pad() {
+    const uint32_t sr = 48000;
+    SinEngineConfig cfg{sr, 256, 1};
+    SinEngine* eng = sin_engine_create(&cfg);
+    CHECK(eng != nullptr, "utility engine create failed");
+
+    constexpr uint32_t N = 512;
+    std::vector<float> src_l(N, 0.8f);
+    std::vector<float> src_r(N, 0.2f);
+    CHECK(sin_engine_register_pcm_source(eng, 10, src_l.data(), src_r.data(), N, sr, 910) == 0, "reg utility pcm");
+
+    SinBusDesc master{1, 0, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0, 0, {0, 0}};
+    SinClipDesc clip{1, 10, 1, 0, N, 0.0, 1.0, 1.0f, 1.0f, 0, 0, 0, 0};
+
+    SinChainStageDesc stage{};
+    stage.bus_id = 1;
+    stage.stage_index = 0;
+    stage.processor_type = SIN_PROC_UTILITY;
+    stage.enabled = 1;
+    stage.num_params = 4;
+    stage.params[0] = 0.0f; // Stereo
+    stage.params[1] = 0.0f; // invert_l
+    stage.params[2] = 0.0f; // invert_r
+    stage.params[3] = 0.0f; // pad_db
+
+    CHECK(sin_engine_load_plan_with_chains(eng, &master, 1, &clip, 1, &stage, 1, 0.0, 120.0) == 0, "load utility plan");
+
+    std::vector<float> out_l(128), out_r(128);
+    g_trapped_count.store(0, std::memory_order_relaxed);
+    g_trap_allocs.store(true, std::memory_order_release);
+    sin_engine_process(eng, out_l.data(), out_r.data(), 128);
+    g_trap_allocs.store(false, std::memory_order_release);
+    CHECK(g_trapped_count.load() == 0, "ZERO heap allocs allowed in Utility process()");
+    CHECK(std::abs(out_l[64] - 0.8f) < 1e-5f && std::abs(out_r[64] - 0.2f) < 1e-5f, "Utility Stereo passthrough");
+
+    // 1: Mono -> 0.5*(0.8 + 0.2) = 0.5 on both L & R
+    sin_engine_set_stage_param(eng, 1, 0, 0, 1.0f, 0.0f);
+    sin_engine_process(eng, out_l.data(), out_r.data(), 32);
+    CHECK(std::abs(out_l[16] - 0.5f) < 1e-5f && std::abs(out_r[16] - 0.5f) < 1e-5f, "Utility Mono sum");
+
+    // 2: L -> (0.8, 0.8)
+    sin_engine_set_stage_param(eng, 1, 0, 0, 2.0f, 0.0f);
+    sin_engine_process(eng, out_l.data(), out_r.data(), 32);
+    CHECK(std::abs(out_l[16] - 0.8f) < 1e-5f && std::abs(out_r[16] - 0.8f) < 1e-5f, "Utility L route");
+
+    // 3: R -> (0.2, 0.2)
+    sin_engine_set_stage_param(eng, 1, 0, 0, 3.0f, 0.0f);
+    sin_engine_process(eng, out_l.data(), out_r.data(), 32);
+    CHECK(std::abs(out_l[16] - 0.2f) < 1e-5f && std::abs(out_r[16] - 0.2f) < 1e-5f, "Utility R route");
+
+    // 4: Swap -> (0.2, 0.8)
+    sin_engine_set_stage_param(eng, 1, 0, 0, 4.0f, 0.0f);
+    sin_engine_process(eng, out_l.data(), out_r.data(), 32);
+    CHECK(std::abs(out_l[16] - 0.2f) < 1e-5f && std::abs(out_r[16] - 0.8f) < 1e-5f, "Utility Swap");
+
+    // 5 & 6: Mid + Side reconstructs original (L=0.8, R=0.2)
+    sin_engine_set_stage_param(eng, 1, 0, 0, 5.0f, 0.0f);
+    sin_engine_process(eng, out_l.data(), out_r.data(), 32);
+    const float mid_l = out_l[16], mid_r = out_r[16];
+    sin_engine_set_stage_param(eng, 1, 0, 0, 6.0f, 0.0f);
+    sin_engine_process(eng, out_l.data(), out_r.data(), 32);
+    const float side_l = out_l[16], side_r = out_r[16];
+    CHECK(std::abs(mid_l - 0.5f) < 1e-5f && std::abs(side_l - 0.3f) < 1e-5f, "Utility Mid/Side magnitudes");
+    CHECK(std::abs((mid_l + side_l) - 0.8f) < 1e-5f && std::abs((mid_r + side_r) - 0.2f) < 1e-5f, "Utility Mid+Side == (L, R)");
+
+    // Polarity invert R before Mono sum: 0.5 * (0.8 - 0.2) = 0.3, then -6.0206 dB (~ -6 dB Pad -> * 0.501187)
+    sin_engine_set_stage_param(eng, 1, 0, 0, 1.0f, 0.0f);
+    sin_engine_set_stage_param(eng, 1, 0, 2, 1.0f, 0.0f); // invert_r = 1
+    sin_engine_set_stage_param(eng, 1, 0, 3, -6.0f, 0.0f); // pad_db = -6 dB
+    sin_engine_process(eng, out_l.data(), out_r.data(), 32);
+    CHECK(std::abs(out_l[16] - (0.3f * 0.5011872f)) < 1e-4f && std::abs(out_r[16] - out_l[16]) < 1e-6f,
+          "Utility Invert R before Mono sum + Pad");
+
+    sin_engine_destroy(eng);
+    return 0;
+}
+
 int main() {
     if (test_default_sr_and_unity_passthrough() != 0) return 1;
     if (test_resampling_and_bus_solo_mute() != 0) return 1;
@@ -925,6 +1002,7 @@ int main() {
     if (test_fx_modules_serial_chain_and_meters() != 0) return 1;
     if (test_layered_tile_streamer_zero_alloc_and_fallback() != 0) return 1;
     if (test_layered_tile_time_stretched_unity_tile_read() != 0) return 1;
+    if (test_utility_channel_modes_polarity_and_pad() != 0) return 1;
     std::printf("ALL sin_dsp C++ TESTS PASSED!\n");
     return 0;
 }

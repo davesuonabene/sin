@@ -23,7 +23,7 @@ import { applyRandomModulation, isFieldMappableToRandom, restoreBaseValues } fro
 
 test('processorRegistry loads manifest.json and separates Pre/Post trim endpoints from serial FX stages', () => {
     const addable = listAddableProcessors().map(p => p.type);
-    assert.deepEqual(addable, ['param_eq', 'comp', 'clipper', 'limiter']);
+    assert.deepEqual(addable, ['param_eq', 'comp', 'clipper', 'limiter', 'utility']);
 
     const eqDef = listAddableProcessors().find(p => p.type === 'param_eq')!;
     assert.equal(eqDef.params.length, 20);
@@ -312,6 +312,32 @@ test('Ableton EQ Eight band toggle & zero leaked TransportClock listeners on dyn
                 `${procType} visual leaks zero listeners after destroy()`
             );
         }
+
+        // Minimal lightweight Utility module UI: 7 channel buttons + 2 bool toggles (Ø L / Ø R) + Pad pill, zero TransportClock listeners
+        const utilDef = listAddableProcessors().find(p => p.type === 'utility')!;
+        assert.equal(utilDef.params.length, 4);
+        assert.deepEqual(utilDef.defaultParams(), { mode: 0, invert_l: 0, invert_r: 0, pad_db: 0 });
+        const utilMod = utilDef.createModule('util_1');
+        const utilHandle = createFxVisualWidget({
+            module: utilMod,
+            def: utilDef,
+            onParamChange: (k, v) => { utilMod.params[k] = v; },
+        })!;
+        const segBtns = utilHandle.element.querySelectorAll('.fx-vis-seg-btn');
+        const toggleBtns = utilHandle.element.querySelectorAll('.fx-vis-toggle-btn');
+        const padPills = utilHandle.element.querySelectorAll('.fx-vis-param-pill');
+        assert.equal(segBtns.length, 7);
+        assert.equal(toggleBtns.length, 2);
+        assert.equal(padPills.length, 1);
+        segBtns[5].click(); // Mid
+        assert.equal(utilMod.params.mode, 5);
+        toggleBtns[0].click(); // Ø L
+        assert.equal(utilMod.params.invert_l, 1);
+        assert.equal(toggleBtns[0].classList.contains('is-active'), true);
+        toggleBtns[0].click();
+        assert.equal(utilMod.params.invert_l, 0);
+        assert.equal(((defaultTransportClock as any).listeners as Set<unknown>).size, baselineListeners);
+        utilHandle.destroy();
     } finally {
         (globalThis as any).document = prevDoc;
     }
