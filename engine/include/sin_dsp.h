@@ -23,6 +23,8 @@ extern "C" {
 #define SIN_MAX_SCOPE_SAMPLES   256u
 #define SIN_MAX_PROC_PARAMS     32u
 #define SIN_MAX_STAGE_METERS    512u
+#define SIN_MAX_LIVE_PROBES     16u
+#define SIN_PROBE_RING_FRAMES   4096u
 
 typedef struct SinEngine SinEngine;
 typedef uint32_t SinBusId;
@@ -152,8 +154,10 @@ typedef enum SinProcessorType {
     SIN_PROC_PARAM_EQ = 2,
     SIN_PROC_COMP     = 3,
     SIN_PROC_CLIPPER  = 4,
-    SIN_PROC_LIMITER  = 5,
-    SIN_PROC_UTILITY  = 6
+    SIN_PROC_LIMITER    = 5,
+    SIN_PROC_UTILITY    = 6,
+    SIN_PROC_NOISE_GATE = 7,
+    SIN_PROC_CONVOLVER  = 8
 } SinProcessorType;
 
 typedef struct SinChainStageDesc {
@@ -162,6 +166,7 @@ typedef struct SinChainStageDesc {
     uint32_t processor_type; /* SinProcessorType */
     uint32_t enabled;        /* 0 = bypassed, 1 = active */
     uint32_t num_params;     /* <= SIN_MAX_PROC_PARAMS */
+    SinSourceId resource_source_id; /* Optional auxiliary source (e.g. Convolver IR) */
     float    params[SIN_MAX_PROC_PARAMS];
 } SinChainStageDesc;
 
@@ -207,6 +212,36 @@ SIN_API uint32_t   sin_engine_read_stage_meters(
 SIN_API uint32_t   sin_engine_read_stage_input_peaks(
                        const SinEngine* engine,
                        SinStageMeter* out_meters, uint32_t max_meters);
+
+/* Demand-Driven Live Per-Node / Per-Stage Signal Probes (4096-frame mono ring, lock-free) */
+typedef struct {
+    SinBusId bus_id;
+    int32_t  stage_index; /* -1 = post-FX bus output; >= 0 = post-stage output */
+} SinProbeDesc;
+
+SIN_API void       sin_engine_set_probes(
+                       SinEngine* engine,
+                       const SinProbeDesc* probes,
+                       uint32_t count);
+SIN_API uint32_t   sin_engine_read_probe_samples(
+                       const SinEngine* engine,
+                       SinBusId bus_id,
+                       int32_t stage_index,
+                       float* out_mono,
+                       uint32_t num_frames);
+
+/* Zero-tap-allocation Multi-Bus Post-FX Peak Evaluator (offline engines) */
+SIN_API int32_t    sin_engine_render_bus_peaks(
+                       SinEngine* engine,
+                       double start_sec,
+                       double end_sec,
+                       uint32_t columns,
+                       uint32_t preroll_frames,
+                       uint32_t col_warmup_frames,
+                       const SinBusId* bus_ids,
+                       uint32_t num_buses,
+                       float* out_master_peaks,
+                       float* out_bus_peaks);
 
 #ifdef __cplusplus
 }

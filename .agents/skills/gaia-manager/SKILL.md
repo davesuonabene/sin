@@ -20,7 +20,7 @@ Use this skill when you need to inspect GAIA vaults, query audio items, resolve 
    - If port 8001 is offline, read `gaia.db` using sqlite3 in read-only mode (`SELECT * FROM items WHERE vault_id = ?`).
 3. **Submitting Metadata Proposals**:
    - Never mutate `gaia.db` rows directly from the editor.
-   - Post proposed metadata changes (BPM, key, favourite) to:
+   - Post proposed metadata changes (BPM, key) to:
      `POST http://127.0.0.1:8001/sin-proposals/`
      Payload schema (`SinMetadataProposalCreate`):
      ```json

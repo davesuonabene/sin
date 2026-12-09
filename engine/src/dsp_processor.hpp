@@ -3,7 +3,9 @@
 #include "smoother.hpp"
 #include "sin_fx/clipper.hpp"
 #include "sin_fx/compressor.hpp"
+#include "sin_fx/convolver.hpp"
 #include "sin_fx/limiter.hpp"
+#include "sin_fx/noise_gate.hpp"
 #include "sin_fx/param_eq.hpp"
 #include "sin_fx/utility.hpp"
 #include <algorithm>
@@ -36,6 +38,7 @@ public:
     ) noexcept = 0;
     virtual float get_meter() const noexcept { return 0.0f; }
     virtual float get_input_peak() const noexcept { return -1.0f; }
+    virtual void set_impulse_response(const float* /*ir_l*/, const float* /*ir_r*/, uint32_t /*num_frames*/) noexcept {}
 };
 
 /* Zipper-free Gain stage (param 0 = linear gain). */
@@ -137,6 +140,12 @@ public:
         return mod_.get_input_peak();
     }
 
+    void set_impulse_response(const float* ir_l, const float* ir_r, uint32_t num_frames) noexcept override {
+        if constexpr (requires(ModuleT& m) { m.load_ir(ir_l, ir_r, num_frames); }) {
+            mod_.load_ir(ir_l, ir_r, num_frames);
+        }
+    }
+
 private:
     ModuleT mod_;
 };
@@ -148,8 +157,10 @@ inline std::unique_ptr<DspProcessor> create_processor(SinProcessorType type) {
         case SIN_PROC_COMP:     return std::make_unique<FxModuleAdapter<sin_fx::CompressorModule, SIN_PROC_COMP>>();
         case SIN_PROC_CLIPPER:  return std::make_unique<FxModuleAdapter<sin_fx::ClipperModule, SIN_PROC_CLIPPER>>();
         case SIN_PROC_LIMITER:  return std::make_unique<FxModuleAdapter<sin_fx::LimiterModule, SIN_PROC_LIMITER>>();
-        case SIN_PROC_UTILITY:  return std::make_unique<FxModuleAdapter<sin_fx::UtilityModule, SIN_PROC_UTILITY>>();
-        default:                return nullptr;
+        case SIN_PROC_UTILITY:    return std::make_unique<FxModuleAdapter<sin_fx::UtilityModule, SIN_PROC_UTILITY>>();
+        case SIN_PROC_NOISE_GATE: return std::make_unique<FxModuleAdapter<sin_fx::NoiseGateModule, SIN_PROC_NOISE_GATE>>();
+        case SIN_PROC_CONVOLVER:  return std::make_unique<FxModuleAdapter<sin_fx::ConvolverModule, SIN_PROC_CONVOLVER>>();
+        default:                  return nullptr;
     }
 }
 

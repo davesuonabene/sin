@@ -51,7 +51,12 @@ class ItemUpdate(BaseModel):
     bpm: Optional[int] = None
     key: Optional[str] = None
     is_loop: Optional[bool] = None
-    favourite: Optional[bool] = None
+    lufs_integrated: Optional[float] = None
+    lufs_short_term_max: Optional[float] = None
+    lufs_momentary_max: Optional[float] = None
+    lufs_median: Optional[float] = None
+    true_peak_dbtp: Optional[float] = None
+    loudness_file_hash: Optional[str] = None
     attributes: Optional[dict[str, Any]] = None
     tags: Optional[List[str]] = None
 
@@ -79,11 +84,10 @@ class CollectionContentUpdate(BaseModel):
     bpm: Optional[int] = None
     key: Optional[str] = None
     is_loop: Optional[bool] = None
-    favourite: Optional[bool] = None
     tags: Optional[List[str]] = None
 
 
-ProposalField = Literal["key", "bpm", "favourite"]
+ProposalField = Literal["key", "bpm"]
 
 
 class SinMetadataProposalCreate(BaseModel):
@@ -143,7 +147,11 @@ class CollectionContent(BaseModel):
     bpm: Optional[int] = None
     key: Optional[str] = None
     is_loop: Optional[bool] = None
-    favourite: bool = False
+    lufs_integrated: Optional[float] = None
+    lufs_short_term_max: Optional[float] = None
+    lufs_momentary_max: Optional[float] = None
+    lufs_median: Optional[float] = None
+    true_peak_dbtp: Optional[float] = None
     tags: List[str] = Field(default_factory=list)
     streamable: bool = False
     child_id: Optional[int] = None
@@ -199,7 +207,11 @@ class ItemSummary(BaseModel):
     key: Optional[str] = None
     bpm: Optional[int] = None
     is_loop: Optional[bool] = None
-    favourite: bool = False
+    lufs_integrated: Optional[float] = None
+    lufs_short_term_max: Optional[float] = None
+    lufs_momentary_max: Optional[float] = None
+    lufs_median: Optional[float] = None
+    true_peak_dbtp: Optional[float] = None
     source_kind: Optional[str] = None
     source_path: Optional[str] = None
     project_kind: Optional[str] = None
@@ -230,7 +242,11 @@ class Item(ItemBase):
     key: Optional[str] = None
     bpm: Optional[int] = None
     is_loop: Optional[bool] = None
-    favourite: bool = False
+    lufs_integrated: Optional[float] = None
+    lufs_short_term_max: Optional[float] = None
+    lufs_momentary_max: Optional[float] = None
+    lufs_median: Optional[float] = None
+    true_peak_dbtp: Optional[float] = None
     stems: Optional[List[StemInfo]] = None
     is_valid_length: Optional[bool] = None
     length_variance: Optional[float] = None
@@ -279,7 +295,11 @@ class TrackItemCreate(AudioItemCreate):
     comment: Optional[str] = None
 
 class TrackItem(AudioItem):
-    pass
+    lufs_integrated: Optional[float] = None
+    lufs_short_term_max: Optional[float] = None
+    lufs_momentary_max: Optional[float] = None
+    lufs_median: Optional[float] = None
+    true_peak_dbtp: Optional[float] = None
 
 class SampleItemCreate(AudioItemCreate):
     type: str = "sample"

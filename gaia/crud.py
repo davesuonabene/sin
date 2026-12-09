@@ -172,7 +172,11 @@ def _child_content(
         "bpm": child_bpm if child_bpm is not None else child_analysis.get("bpm"),
         "key": child_key if child_key is not None else child_analysis.get("key"),
         "is_loop": getattr(child, "is_loop", None) if child.type == "sample" else child_analysis.get("is_loop"),
-        "favourite": bool(child_attrs.get("favourite") or existing.get("favourite", False)),
+        "lufs_integrated": getattr(child, "lufs_integrated", None) if getattr(child, "lufs_integrated", None) is not None else existing.get("lufs_integrated"),
+        "lufs_short_term_max": getattr(child, "lufs_short_term_max", None) if getattr(child, "lufs_short_term_max", None) is not None else existing.get("lufs_short_term_max"),
+        "lufs_momentary_max": getattr(child, "lufs_momentary_max", None) if getattr(child, "lufs_momentary_max", None) is not None else existing.get("lufs_momentary_max"),
+        "lufs_median": getattr(child, "lufs_median", None) if getattr(child, "lufs_median", None) is not None else existing.get("lufs_median"),
+        "true_peak_dbtp": getattr(child, "true_peak_dbtp", None) if getattr(child, "true_peak_dbtp", None) is not None else existing.get("true_peak_dbtp"),
         "tags": [tag.name for tag in getattr(child, "tags", [])],
         "streamable": child.type in {"audio", "track", "sample", "video"},
         "child_id": child.id,
@@ -318,7 +322,6 @@ def _populate_item_fields(db_item, *, preloaded_leaves: list[models.Item] | None
                 db_item.stems = []
         else:
             db_item.stems = []
-    db_item.favourite = bool(attributes.get("favourite", False))
     if not isinstance(db_item, models.FolderItem):
         db_item.source_path = _source_path(db_item, attributes)
     return db_item
@@ -453,7 +456,11 @@ def item_summary(item: models.Item, *, content_types=None, content_tags=None, ma
         "key": item_key if item_key is not None else analysis.get("key"),
         "bpm": item_bpm if item_bpm is not None else analysis.get("bpm"),
         "is_loop": item_is_loop if item_is_loop is not None else analysis.get("is_loop"),
-        "favourite": bool(attributes.get("favourite", False)),
+        "lufs_integrated": getattr(item, "lufs_integrated", None),
+        "lufs_short_term_max": getattr(item, "lufs_short_term_max", None),
+        "lufs_momentary_max": getattr(item, "lufs_momentary_max", None),
+        "lufs_median": getattr(item, "lufs_median", None),
+        "true_peak_dbtp": getattr(item, "true_peak_dbtp", None),
         "source_kind": getattr(item, "source_kind", None),
         "source_path": _source_path(item, attributes),
         "project_kind": getattr(item, "project_kind", None),
@@ -786,6 +793,19 @@ def create_item(db: Session, item: schemas.ItemCreate, *, commit: bool = True, f
         db_item.bpm = item.bpm
     if hasattr(item, "is_loop") and hasattr(model_class, "is_loop"):
         db_item.is_loop = bool(item.is_loop)
+
+    if issubclass(model_class, models.TrackItem):
+        for field in (
+            "lufs_integrated",
+            "lufs_short_term_max",
+            "lufs_momentary_max",
+            "lufs_median",
+            "true_peak_dbtp",
+            "loudness_file_hash",
+        ):
+            val = getattr(item, field, None)
+            if val is not None:
+                setattr(db_item, field, val)
 
     if issubclass(model_class, models.FolderItem):
         db_item.title = getattr(item, "title", None)

@@ -1,54 +1,74 @@
-# Live Pre-Mix v4.0 — Vault Rollout Memory
+# Live Pre-Mix v4.1 — Vault Rollout Memory
 
 > Working memory for the `ribes recs (portable)` (`vault_id = 12`, `H:\live-recordings`) selectable-jam pre-mix workflow.
 
-## 1. Campaign Status & Hold Gate
+## 1. Campaign Status & Full-Vault Rollout Summary
 
-- **Goal**: Make every cropped live multitrack cut immediately listenable and selectable with a generalized, punchy all-rounder Base sound and minimal per-cut snapshot deltas (`src-*` Sample Pre/Post Gain + `crop_start`/`crop_end` only), leaving ad-hoc fine mixing and selective Guitar muting to humans after selection.
-- **Dekap Pilot (Completed & Saved)**:
-  - **Project `15706`** (`2026-10-22 23-04`, 15 cuts; reference cut = `song-11` *Jam + Vocals + Glitter*; checkpoint `chk-a46786d6`): Promoted `song-11` topology/DSP into Base with `Utility` OH panning (`-0.5 / +0.5`, track `pan = 0.0`). `M_RMS -11.3..-14.4 dBFS`, `M_PK -1.0 dBFS`, `ch=0, bus=0` overrides on all 14 generalized cuts; `song-11` human Guitar mute preserved (`ch=1`).
-  - **Project `15691`** (`2026-10-22 20-42`, 18 cuts, 4 vocal mics; checkpoint `chk-a62a7b25`): Extended Track 11 schema across all 18 cuts (`M_RMS -11.1..-13.5 dBFS`, `M_PK -1.0 dBFS`, `ch=0, bus=0` on all 18 cuts, Guitar unmuted everywhere).
-- **Current Gate**: **HOLD** before whole-vault rollout (`vault_id = 12`). Waiting for user review and parameter adjustments on the Dekap tracks.
+- **Goal**: Make every cropped live multitrack cut immediately listenable and selectable with a generalized, topologically clean all-rounder Base sound and minimal per-cut deltas (`src-*` Sample Pre/Post Gain + `crop_start`/`crop_end`, plus automatic `grp-vocals` silence muting when no vocals/brass/flute exist).
+- **Status**: **COMPLETE — Full `vault_id = 12` Rollout Finished (`83 / 83` projects, `539 / 539` snapshots at `live_premix_v4_1`)**:
+  - **Pilot Batch (`4` projects, `42` cuts)**: `15706` (`chk-d5e215c1`), `15691` (`chk-a1e6feec`), `15659` (`chk-ac848a9f`), `15676` (`chk-1425dc51`).
+  - **Vault Rollout Batch (`79` remaining projects, `497` cuts)**: Dispatched across 4 balanced `flash_lite` shard workers (`vault12_shard{1..4}.json`) + sequential `P14763` (`chk-0cc2821a`) fix for uneven stem duration summing in QA simulation (`Key` 637s vs others 711s -> padded in `simulate_effective_graph`).
+  - **Aggregate QA & Audit (`83` projects / `539` cuts)**:
+    - `0` graph invariant violations (`0` clippers/limiters on `ch-*`, `0` legacy `fader`/`pre`, Kick peak comp & `grp-drums` start clipper active where present, zero dangling connections).
+    - `0` peak clips across all 539 cuts (`max_pk <= -1.0 dBFS`).
+    - `93` cuts auto-muted `grp-vocals` across the 79-project batch (+`3` auto-muted on `15706` = `96` cuts total).
+    - Quiet/sparse RMS `< -16.5 dBFS` occurred only on acoustic/ambient/no-drums/spoken cuts or quiet intros (e.g. `14712`, `14695`, `15594`, `15465`), and only `15644` reached `max_rms -8.94 dBFS` (limiter held at `-1.0 dBFS`).
+    - Batch anomaly totals (79 remaining projects): `281` `rimshot_or_low_body_snare` (safely capped `<= +10 dB`), `371` `silent_stem` (guarded at `+0.0 dB`), `46` `bass_harsh_highs` (flagged without destructive auto-EQ).
+  - **Native C++ `libsin_dsp` 10s Render Spot-Checks (Post-Rollout)**:
+    - `P14676 song-01`: `RMS -10.8 dBFS, PK -1.00 dBFS, nan=False`
+    - `P15465 song-01` (no drums): `RMS -21.2 dBFS, PK -4.13 dBFS, nan=False`
+    - `P15503 song-01` (no vocals): `RMS -15.7 dBFS, PK -1.00 dBFS, nan=False`
+    - `P15594 song-01` (vocals only): `RMS -18.4 dBFS, PK -4.27 dBFS, nan=False`
+    - `P15864 song-01` (18 stems, MULTI PER ELIO): `RMS -11.2 dBFS, PK -1.00 dBFS, nan=False`
+
+### Verified v4.1 Pilot Projects
+
+| Project | Title | Cuts / Runtime | Checkpoint | Master RMS / Peak | Highlights & Preserved Human Edits |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **`15706`** | `2026-10-22 23-04` (Dekap Ref) | `15` cuts (`6.35s`) | `chk-d5e215c1` | `-13.0..-17.7` / `-1.0 dBFS` | Preserved `song-01` human vocal mute, `song-06` Bass EQ (`ch-1982`), `song-11` Guitar mute (`ch-1983`). Auto-muted `VocBus` on `song-02/03/05`. Restored `song-13` sparse vocals (`OPEN`). C++ 10s renders: `song-02 -13.5 dB` (`grp-vocals -120.0`), `song-05 -16.5`, `song-11 -14.8`, `song-13 -13.1`, all `PK -1.00`. |
+| **`15691`** | `2026-10-22 20-42` (Dekap) | `18` cuts (`8.03s`) | `chk-a1e6feec` | `-12.1..-16.1` / `-1.0..-2.4` | Generalized across 4 vocal mics; `ch=0, bus=0` everywhere; zero Guitar auto-mutes. |
+| **`15659`** | `2026-10-16 00-31` (Ribes Jam) | `4` cuts (`1.51s`) | `chk-ac848a9f` | `-12.8..-15.4` / `-1.0 dBFS` | Legacy `fader`/empty-`src` graph & `/Volumes/Crucial X10/...` paths cleanly upgraded; 3 OHs routed via `grp-ohs` (`post -8.5 dB`); missing `Tom`/`Seq`/`Guitar 2` muted in Base; `song-01` silent Keys/Bass guarded at `+0.0 dB`. C++ `song-02` 10s render: `RMS -11.8 dBFS, PK -1.00 dBFS`. |
+| **`15676`** | `2026-10-16 00-31 (Take 2)` | `5` cuts (`1.90s`) | `chk-1425dc51` | `-12.2..-13.7` / `-1.0 dBFS` | Legacy graph & 3 OHs cleanly upgraded; `VocBus=OPEN` all 5 cuts; missing `Tom`/`Seq`/`Guitar 2` muted in Base. C++ `song-03` 10s render: `RMS -10.9 dBFS, PK -1.00 dBFS`. |
+
+### Reported Spectral & File Anomalies (No Destructive Auto-EQ)
+
+- **`15706`**:
+  - `song-05`: `rimshot_or_low_body_snare` (`Snare Top` raw `-47.5 dBFS`, sample boost safely capped `<= +10 dB`); `bass_harsh_highs` (`Bass` `hf_med=-46.4 vs sess=-61.2 dB`, `hf_p90=-16.1 dB`).
+  - `song-06`: `bass_harsh_highs` (`hf_med=-51.8 vs sess=-61.2 dB`; manual `ch-1982` EQ override preserved).
+  - `song-15`: `rimshot_or_low_body_snare` (`Snare Top` raw `-39.4 dBFS`, capped `<= +10 dB`).
+- **`15691`**: `song-01`: `rimshot_or_low_body_snare` (`Snare Top` raw `-39.6 dBFS`, capped `<= +10 dB`).
+- **`15659`**: `missing_file` (`Tom`, `Seq`, `Guitar 2` muted in Base); `song-01` `silent_stem` (`Keys` `-99.5`, `Bass` `-97.0 dBFS`); `song-01, 04` `rimshot_or_low_body_snare`.
+- **`15676`**: `missing_file` (`Tom`, `Seq`, `Guitar 2` muted in Base); `song-04, 05` `rimshot_or_low_body_snare`.
 
 ---
 
-## 2. v4.0 Reference Topology & Role Targets (Track 11 Anchor)
+## 2. v4.1 Generalized Base Schema & Targets
 
-```text
-Kick / Snare Top / Tom 1 / Tom 2 ──────────────────────┐
-Overhead L (Util pan -0.5) ─┐                          ▼
-Overhead R (Util pan +0.5) ─┴─► OHs sub-bus ─────► grp-drums ────┐
-Bass / Guitar / Keys (Mono Util + Comp) ─────────► grp-melodics ─┼─► Master (Soft Clipper -> -1 dB Limiter)
-Vocal Main / Vocal 1..N (Vocals/Brass/Flute) ────► grp-vocals ───┘
-```
+- **Topological Rule**: Individual `ch-*` channels are clean **stem collectors** (no `clipper`/`limiter`, no `fader`). Group buses (`OHs`, `grp-drums`, `grp-melodics`, `grp-vocals`) and `master` own soft clipping, bus glue, and broad low-end control.
 
-| Role | Base Chain Summary | Target Staged Input RMS | Peak Guard (`p99` / `pk`) |
+| Role / Bus | Base Chain Summary | Staged Target RMS | `max_gain_db` / Guard |
 | :--- | :--- | :--- | :--- |
-| `kick` | Clean-up EQ → drastic `Body Restore` (`~79 Hz +11.1 dB Q0.39`, `212 Hz -3.5 dB`, `3.6 kHz +1.5 dB`) → `Post +0.5 dB` | `-28.0 dBFS` | `-4.0` / `-1.5` |
-| `snare` | Clean-up EQ → `Body Restore` (`176 Hz +2.5 dB`) → `Peak Tamer` (`5:1, 12/70 ms, thr -22, mk +2`) → `Post -5.0 dB` | `-23.7 dBFS` | `-4.0` / `-1.5` |
-| `tom` / `tom_low` | Steep 24 dB/oct Clean-up EQ + LPF `6.5 kHz` → `Post -19.0 dB` (`pan ±0.3`) | bleed-capped (`<= +12 dB`) | `-6.0` / `-1.5` |
-| `overhead_l` / `overhead_r` | Broad mud (`~500 Hz`) & harshness (`~4.5 kHz`) EQ → `Utility (mode=0, pan=-0.5 / +0.5)` → `Post -2.6/-2.4 dB` (track `pan=0.0`) | `-33.0` / `-27.5 dBFS` (bleed-capped `<= +12 dB`) | `-6.0` / `-1.5` |
-| `OHs` sub-bus | `Pre +2.4 dB` → `Comp (4:1, 10/100 ms, thr -38)` → `Post -6.2 dB` | — | — |
-| `bass` | Clean-up EQ → `Body Restore` (`108 Hz +1.5 LowShelf`, `200 Hz -1.5`, `809 Hz +3.5 Q0.57`) → `Comp (4.2:1, 19.4/95 ms, thr -19.5)` → `Post -1.0 dB` | `-23.6 dBFS` | `-6.0` / `-1.5` |
-| `guitar` | Clean-up EQ → `Post -5.0 dB` (**NEVER auto-muted**) | `-25.0 dBFS` | `-6.0` / `-1.5` |
-| `keys` | Clean-up EQ → `Comp (4:1, 10/100 ms, thr -23.5)` → `Utility (mode=1 Mono, pan=0)` → `Post 0.0 dB` | `-28.2 dBFS` | `-6.0` / `-1.5` |
-| `vocal_main` | Clean-up EQ → `Peak Tamer (3.5:1, 8/95 ms, thr -22, mk +1.5)` → `Post -5.0 dB` | `-20.5 dBFS` | `-4.5` / `-2.0` |
-| `vocal_sec` (`1..N`) | Clean-up EQ → `Peak Tamer (3.5:1, 0.4/95 ms, thr -22.5, mk +2.7)` → `Post -3.7 dB` | `-22.5 dBFS` | `-4.5` / `-2.0` |
-| `grp-drums` | `Bus EQ (HPF 30 Hz, 157 Hz -3 dB)` → `Bus Glue (3.5:1, 23.6/75 ms, thr -25.5, mk +1.5)` | — | — |
-| `grp-melodics` | `Bus EQ (HPF 32 Hz)` → `Bus Glue (2.0:1, 22.1/135 ms, thr -22.5, mk 0)` | — | — |
-| `grp-vocals` | `Bus EQ (HPF 100 Hz)` → `Bus Glue (2.2:1, 12/110 ms, thr -30.2, mk +2.4)` | — | — |
-| `master` | `Clipper (mode=1 Soft, drive +9.6 dB, ceil 0, soft 0.67)` → `Safety Limiter (ceil -1.0 dB)` | — | `-1.0 dBFS` |
+| `kick` | EQ → `Body 79 Hz +8.5 dB` → **`Peak Ctrl Comp (4:1, 2.8/80 ms, thr -7)`** → `Post +0.5` | `-28.0 dBFS` | `+12.0 dB` (`p99 -4.5 / pk -1.8`) |
+| `snare` | EQ → `Body 176 Hz +2.5` → `Peak Tamer (5:1, thr -22, mk +2)` → `Post -4.5` | `-24.5 dBFS` | **`+10.0 dB` Rimshot Cap** (`pre=0`) |
+| `overhead_l / r / m` | Mud/harshness EQ → `Utility (pan -0.5 / +0.5 / 0.0, track pan=0)` → `Post -3.0` | `-33.0 / -29.0 / -31.5` | `+10.0 dB` (`p99 -6.5 / pk -2.0`) |
+| `OHs` (`grp-ohs`/`n-38`) | `Pre +1.5` → `Comp (4:1, 10/100 ms, thr -35)` → `Post -7.0` (`-8.5` for 3+ OHs) | — | — |
+| `bass` | EQ → `Body 108 Hz +1.2, 809 Hz +3.5` → `Comp (4.2:1, thr -19.5)` → `Post -1.0` | `-25.0 dBFS` | `+8.0 dB` |
+| `guitar` | EQ (`HPF 165, LPF 9.5k`) → `Post -6.0` (**NEVER auto-muted**) | `-26.5 dBFS` | `+8.0 dB` |
+| `snare_btm` | EQ (`b3 <= 0, b4 <= -1.5`) → `Comp (3.5:1, thr -32)` → **`Utility (Phase Invert L/R=1)`** → **`Post -19.0`** | `-27.5 dBFS` | `Snare Top` sits cleanly above |
+| `keys` | EQ → `Comp (4:1, thr -23.5)` → `Utility (Mono)` → **`Post -3.0`** | `-27.0 dBFS` | `+12.0 dB` |
+| `vocal_main` / `sec` | EQ → `Comp (3.5:1)` → `Post -5.0 / -3.7` | `-19.5 / -20.5` (phrase `p90`) | `+16.0 dB` |
+| `grp-drums` | **`clipper_en2ux (Soft, ceil -6.8, soft 0.90)`** → `HPF 32, LowShelf 115 Hz -1.5, 165 Hz -2.5` → `Glue (mk +2.0)` | — | — |
+| `grp-melodics` | `HPF 34, LowShelf 110 Hz -1.5 dB` → `Glue (2.0:1, mk +1.0)` | — | — |
+| `grp-vocals` | `HPF 100` → `Glue (2.2:1, thr -30.2, mk +2.4)` (**Auto-muted `post=-36 dB` when empty**) | — | — |
+| `master` | `Soft Clipper (drive +9.4, ceil 0, soft 0.70)` → `Safety Limiter (ceil -1.0 dB)` | — | `-1.0 dBFS` |
+
 
 ---
 
-## 3. Non-Negotiable Rules & Platform Notes
+## 3. Post-Rollout Calibration & Export Refinements
 
-1. **Checkpoints & GAIA Persistence**: Always call `checkpoints.create_checkpoint(db, project_id, ...)` before saving via `session_service.save_project_session` + `project_service.sync_project_manifest`.
-2. **Never Auto-Mute Guitar**: Keep Guitar unmuted in Base and all generated cuts; preserve manual Guitar mutes only on explicitly designated reference snapshots (`--preserve-ref-mutes`).
-3. **Minimal Snapshot Deltas**: Emit `src-*` `crop_start`/`crop_end` and Sample `pre_gain_src_*`/`post_gain_src_*` only (`ch=0, bus=0` on generalized cuts).
-4. **Vocals, Brass & Flute Parity**: Stage every foreground-active vocal mic (`active_rms >= -36 dB` or `peak >= -16 dB` or in `active_vocals`) identically into the heavy channel comp + `grp-vocals` glue. Tuck idle bleed-only mics on Sample gain (`pre=0.0`, `post=-3.0 dB` or `<= 0 dB`) without muting or touching channel Post Gain.
-5. **Utility Pan Law & No Double-Pan**: `Utility` param index `3` is `pan` (`-1..+1`, matching `sin_dsp::pan_gains`). Keep track `properties.pan = 0.0` whenever `Utility` pans a channel.
-6. **Windows Compatibility & Graph Hygiene**:
-   - `crop_session.py` falls back to `soundfile.SoundFile` when `os.pread` is unavailable (Windows) and resolves group buses transitively through sub-buses (`OHs -> grp-drums`).
-   - `premix_project.py` skips full-file envelope scans when `not recrop and orig_snaps`.
-   - When promoting an editor-saved cut to Base, prune completely unreferenced orphan `asset_filter` nodes (0 connections, 0 attachments).
+- **Keys `-3.0 dB` Trim (`apply_keys_trim.py`)**: Across all `83` projects (`78` `keys` channels), lowered `post_gain_*` from `0.0 dB` to `-3.0 dB` (`0.707946`) with GAIA checkpoints (`-3.0000 dB` bus-tap verified on `P14676 song-01`).
+- **Snare Bottom Phase Invert & Attenuation (`analyze_and_fix_snare_bottom.py`)**: Raw `snare_btm` had `+12 dB` pre-gain, HF EQ boost (`+1.5 dB @ 2.8k`, `+1.0 dB @ 8.5k`), `post_gain -9.0 dB`, and no phase invert — causing negative correlation (`-0.4` to `-0.72` vs `Snare Top`) and blown brightness on `180` cuts (`82` after 22:50, `98` before 22:50) across `23` projects. Fixed in DB with `utility` (`invert_l=1, invert_r=1`), `post_gain -19.0 dB`, and tamed EQ HF (`b3 <= 0.0, b4 <= -1.5`), and exported all `180` fixed cuts to `H:\live-recordings\Exports\Snare_Bottom_Fixed` preserving original vault-wide filenames.
+- **Vault MP3 128 kbps Export (`export_vault_mp3.py`)**: Exported all `539 / 539` chronological cuts (`001`–`539`, `3.43 GiB` / `63.94h`) to `H:\live-recordings\Exports` via `libsin_dsp` + `ffmpeg` (`libmp3lame -b:a 128k`), auto-registering `track` items in `gaia.db` and syncing `H:\live-recordings\.gaia\vault.json`.
+- **Keys vs Vocals Per-Cut Overrides (`audit_and_fix_keys_vocals.py`)**: Audited `325` active `Keys + Vocals` cuts (`keys_minus_voc_db` median `-4.28 dB`); applied per-snapshot overrides to `59` cuts where `Keys >= Vocals` (`36` after 22:50, `23` before 22:50) across `28` projects (`moderate`: Keys `-4.5` / Vocals `+2.0`; `serious`: `-6.0` / `+3.0`; `severe`: `-7.5` / `+3.5`), and exported all `59` cuts (including `Snare Bottom` fixes) to `H:\live-recordings\Exports\Keys_Vocals_Fixed`.
+- **All-Rounder Surgical Polish (`audit_and_fix_allrounder.py`)**: Audited all `539` cuts and applied per-snapshot overrides to `263` cuts (`147` after 22:50, `116` before 22:50) across `68` projects (`bright_bass`: `29`, `loud_ohs`: `59`, `snare_polish`: `183`, `kick_vs_bass`: `42`); exported the top `90` after-22:50 cuts (prioritizing `bright_bass`, `kick_vs_bass`, `loud_ohs`, and quiet `snare_polish`) to `H:\live-recordings\Exports\AllRounder_Top90`.

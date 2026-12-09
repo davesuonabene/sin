@@ -15,6 +15,8 @@ export interface RealtimeTelemetry {
     stage_meters?: Record<string, Record<number, number>>;
     stage_in_peaks?: Record<string, Record<number, number>>;
     scope?: number[] | null;
+    node_spectra?: Record<string, number[]>;
+    node_peak_freqs?: Record<string, number>;
 }
 
 export interface RealtimePlanLoadedResult {
@@ -34,6 +36,8 @@ export interface RealtimePlanLoadedResult {
     tiled_bus_node_ids?: string[];
     tiled_stage_node_ids?: string[];
     has_peak_pyramid?: boolean;
+    has_dynamic_peaks?: boolean;
+    post_fx?: boolean;
     pack_ms?: number;
 }
 
@@ -45,6 +49,8 @@ export interface RealtimeMasterPeaks {
     tiled_bus_node_ids?: string[];
     tiled_stage_node_ids?: string[];
     has_peak_pyramid?: boolean;
+    has_dynamic_peaks?: boolean;
+    post_fx?: boolean;
     coverage?: {
         num_tiles: number;
         tile_sec: number;
@@ -83,7 +89,9 @@ export interface RealtimePeaksViewport {
     end_sec?: number;
     duration_sec?: number;
     peaks?: number[];
+    bus_peaks?: Record<string, number[]>;
     tiers?: number[];
+    post_fx?: boolean;
     tiled_bus_node_ids?: string[];
     coverage?: RealtimeTileUpdate['coverage'] | null;
 }
@@ -143,6 +151,7 @@ export class RealtimeAudioClient {
     setParam(nodeId: string | number, param: string, value: number, rampMs?: number): boolean;
     setStageParam(nodeId: string | number, stageIndex: number, paramIndex: number, value: number, rampMs?: number): boolean;
     setStageEnabled(nodeId: string | number, stageIndex: number, enabled: boolean): boolean;
+    setProbes(probes: Array<{ node_id: string; stage_index: number }>): boolean;
     setTransport(opts: {
         playing: boolean;
         seekSec?: number;
@@ -169,6 +178,7 @@ export class RealtimeAudioClient {
     onPlanLoaded(cb: (res: RealtimePlanLoadedResult) => void): () => void;
     onMasterPeaks(cb: (res: RealtimeMasterPeaks) => void): () => void;
     onTileUpdate(cb: (msg: RealtimeTileUpdate) => void): () => void;
+    onPeaksViewport(cb: (vp: RealtimePeaksViewport) => void): () => void;
     onEngineSettings(cb: (msg: RealtimeEngineSettings) => void): () => void;
     onProcessorStatus(cb: (msg: Record<string, any>) => void): () => void;
     onPlanHotSwapped(cb: (msg: RealtimePlanLoadedResult & { node_id?: string; stage?: string }) => void): () => void;

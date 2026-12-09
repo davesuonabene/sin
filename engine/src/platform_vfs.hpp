@@ -3,6 +3,7 @@
 #include "../third_party/miniaudio.h"
 #include <cstring>
 #include <new>
+#include <string>
 
 #if defined(_WIN32)
   #ifndef WIN32_LEAN_AND_MEAN
@@ -31,6 +32,70 @@ namespace sin_dsp {
 struct ShareSafeVfs {
     ma_vfs_callbacks cb;
 
+#if defined(_WIN32)
+    static std::wstring normalize_win_long_path(const wchar_t* raw_path) {
+        if (!raw_path || raw_path[0] == L'\0') return {};
+        std::wstring path(raw_path);
+        if (path.size() >= 240 &&
+            path.rfind(L"\\\\?\\", 0) != 0 &&
+            path.rfind(L"\\\\.\\", 0) != 0) {
+            if (path.rfind(L"\\\\", 0) == 0) {
+                path = L"\\\\?\\UNC\\" + path.substr(2);
+            } else {
+                path = L"\\\\?\\" + path;
+            }
+        }
+        return path;
+    }
+
+    static bool is_transient_win_open_error(DWORD err) noexcept {
+        return err == ERROR_SHARING_VIOLATION
+            || err == ERROR_LOCK_VIOLATION
+            || err == ERROR_ACCESS_DENIED
+            || err == ERROR_BUSY
+            || err == ERROR_NOT_READY
+            || err == ERROR_DEV_NOT_EXIST;
+    }
+
+    static ma_result map_win_open_error(DWORD err) noexcept {
+        if (err == ERROR_ACCESS_DENIED || err == ERROR_SHARING_VIOLATION) {
+            return MA_ACCESS_DENIED;
+        }
+        if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) {
+            return MA_DOES_NOT_EXIST;
+        }
+        return MA_IO_ERROR;
+    }
+
+    static ma_result open_win_path(const wchar_t* raw_wpath, ma_vfs_file* pFile) {
+        std::wstring wpath = normalize_win_long_path(raw_wpath);
+        if (wpath.empty()) return MA_INVALID_ARGS;
+        HANDLE h = INVALID_HANDLE_VALUE;
+        DWORD last_err = ERROR_SUCCESS;
+        for (int attempt = 0; attempt < 3; ++attempt) {
+            h = CreateFileW(
+                wpath.c_str(),
+                GENERIC_READ,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                nullptr,
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN,
+                nullptr
+            );
+            if (h != INVALID_HANDLE_VALUE) {
+                *pFile = static_cast<ma_vfs_file>(h);
+                return MA_SUCCESS;
+            }
+            last_err = GetLastError();
+            if (!is_transient_win_open_error(last_err) || attempt == 2) {
+                break;
+            }
+            Sleep(15);
+        }
+        return map_win_open_error(last_err);
+    }
+#endif
+
     static ma_result on_open(ma_vfs* /*pVFS*/, const char* pFilePath, ma_uint32 /*openMode*/, ma_vfs_file* pFile) {
         if (!pFilePath || !pFile) return MA_INVALID_ARGS;
         *pFile = nullptr;
@@ -46,21 +111,9 @@ struct ShareSafeVfs {
             wpath = heap_buf;
         }
         MultiByteToWideChar(CP_UTF8, 0, pFilePath, -1, wpath, wlen);
-        HANDLE h = CreateFileW(
-            wpath,
-            GENERIC_READ,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            nullptr,
-            OPEN_EXISTING,
-            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN,
-            nullptr
-        );
+        ma_result res = open_win_path(wpath, pFile);
         delete[] heap_buf;
-        if (h == INVALID_HANDLE_VALUE) {
-            return MA_DOES_NOT_EXIST;
-        }
-        *pFile = static_cast<ma_vfs_file>(h);
-        return MA_SUCCESS;
+        return res;
 #else
         int fd = ::open(pFilePath, O_RDONLY);
         if (fd < 0) return MA_DOES_NOT_EXIST;
@@ -73,18 +126,7 @@ struct ShareSafeVfs {
         if (!pFilePath || !pFile) return MA_INVALID_ARGS;
         *pFile = nullptr;
 #if defined(_WIN32)
-        HANDLE h = CreateFileW(
-            pFilePath,
-            GENERIC_READ,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            nullptr,
-            OPEN_EXISTING,
-            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN,
-            nullptr
-        );
-        if (h == INVALID_HANDLE_VALUE) return MA_DOES_NOT_EXIST;
-        *pFile = static_cast<ma_vfs_file>(h);
-        return MA_SUCCESS;
+        return open_win_path(pFilePath, pFile);
 #else
         (void)pFilePath;
         return MA_NOT_IMPLEMENTED;
@@ -108,10 +150,17 @@ struct ShareSafeVfs {
 #if defined(_WIN32)
         size_t total_read = 0;
         uint8_t* dst = static_cast<uint8_t*>(pDst);
+        bool retried = false;
         while (total_read < sizeInBytes) {
             DWORD chunk = static_cast<DWORD>((sizeInBytes - total_read) > 0x40000000u ? 0x40000000u : (sizeInBytes - total_read));
             DWORD got = 0;
             if (!ReadFile(static_cast<HANDLE>(file), dst + total_read, chunk, &got, nullptr)) {
+                DWORD err = GetLastError();
+                if (!retried && total_read == 0 && (err == ERROR_NOT_READY || err == ERROR_IO_DEVICE || err == ERROR_SEM_TIMEOUT)) {
+                    retried = true;
+                    Sleep(5);
+                    continue;
+                }
                 if (pBytesRead) *pBytesRead = total_read;
                 return total_read > 0 ? MA_SUCCESS : MA_IO_ERROR;
             }

@@ -191,7 +191,13 @@ inline bool decode_via_ffmpeg_to_pcm(const std::string& utf8_path, PcmBuffer& ou
     std::string cmd = "ffmpeg -v error -nostdin -i \"" + escaped +
                       "\" -f f32le -acodec pcm_f32le -ac 2 -ar " +
                       std::to_string(target_sr) + " pipe:1 2>NUL";
-    FILE* pipe = _popen(cmd.c_str(), "rb");
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, cmd.c_str(), -1, nullptr, 0);
+    FILE* pipe = nullptr;
+    if (wlen > 0) {
+        std::wstring wcmd(static_cast<size_t>(wlen), L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, cmd.c_str(), -1, wcmd.data(), wlen);
+        pipe = _wpopen(wcmd.c_str(), L"rb");
+    }
 #else
     std::string cmd = "ffmpeg -v error -nostdin -i \"" + escaped +
                       "\" -f f32le -acodec pcm_f32le -ac 2 -ar " +
@@ -305,12 +311,20 @@ public:
         if (!decoder_open_) return;
         const int64_t start = std::max<int64_t>(0, initial_frame - kSeekLookbehind);
         play_cursor_.store(std::max<int64_t>(0, initial_frame), std::memory_order_release);
-        refill_from_seek(start, 32768);
+        refill_from_seek(start, 65536);
     }
 
     /* Hint cursor from control thread on seek/scrub so disk buffer stays centered even while paused. */
     void set_hint_cursor(int64_t frame) noexcept {
         play_cursor_.store(std::max<int64_t>(0, frame), std::memory_order_release);
+    }
+
+    bool is_missed() const noexcept {
+        if (!decoder_open_) return false;
+        const int64_t cursor = play_cursor_.load(std::memory_order_acquire);
+        const int64_t w_start = win_start_.load(std::memory_order_acquire);
+        const int64_t w_end   = win_end_.load(std::memory_order_acquire);
+        return cursor < w_start || cursor >= w_end;
     }
 
     bool needs_service() const noexcept {
@@ -386,15 +400,24 @@ public:
         const float frac = static_cast<float>(pos - static_cast<double>(i1));
         play_cursor_.store(i1, std::memory_order_release);
 
-        int64_t w_end   = win_end_.load(std::memory_order_acquire);
-        int64_t w_start = win_start_.load(std::memory_order_acquire);
-
-        if (offline_sync && (i1 - 1 < w_start || i1 + 2 >= w_end)) {
-            const int64_t target_start = std::max<int64_t>(0, i1 - 4);
-            refill_from_seek(target_start, kFillChunk);
-            w_end   = win_end_.load(std::memory_order_acquire);
-            w_start = win_start_.load(std::memory_order_acquire);
+        if (offline_sync) {
+            int64_t w_end   = win_end_.load(std::memory_order_acquire);
+            int64_t w_start = win_start_.load(std::memory_order_acquire);
+            if (i1 - 1 < w_start || i1 + 2 >= w_end) {
+                const int64_t target_start = std::max<int64_t>(0, i1 - 4);
+                refill_from_seek(target_start, kFillChunk);
+            }
         }
+
+        const uint64_t s1 = seq_.load(std::memory_order_acquire);
+        if (s1 & 1u) {
+            out_l = 0.0f;
+            out_r = 0.0f;
+            return false;
+        }
+
+        const int64_t w_end   = win_end_.load(std::memory_order_acquire);
+        const int64_t w_start = win_start_.load(std::memory_order_acquire);
 
         if (i1 < w_start || i1 >= w_end) {
             out_l = 0.0f;
@@ -402,43 +425,64 @@ public:
             return false;
         }
 
+        float tl = 0.0f;
+        float tr = 0.0f;
         if (frac < 1e-6f) {
             const size_t idx = static_cast<size_t>(i1) & kRingMask;
-            out_l = ring_l_[idx];
-            out_r = ring_r_[idx];
-            return true;
+            tl = ring_l_[idx];
+            tr = ring_r_[idx];
+        } else {
+            auto fetch = [&](int64_t f, float& l, float& r) noexcept {
+                int64_t cf = f;
+                if (loop_window && clip_end > clip_start) {
+                    const int64_t len = clip_end - clip_start;
+                    int64_t rel = (cf - clip_start) % len;
+                    if (rel < 0) rel += len;
+                    cf = clip_start + rel;
+                } else {
+                    cf = std::clamp(cf, clip_start, clip_end - 1);
+                }
+                cf = std::clamp(cf, w_start, w_end - 1);
+                const size_t idx = static_cast<size_t>(cf) & kRingMask;
+                l = ring_l_[idx];
+                r = ring_r_[idx];
+            };
+
+            float l0, r0, l1, r1, l2, r2, l3, r3;
+            fetch(i1 - 1, l0, r0);
+            fetch(i1,     l1, r1);
+            fetch(i1 + 1, l2, r2);
+            fetch(i1 + 2, l3, r3);
+            tl = hermite4(l0, l1, l2, l3, frac);
+            tr = hermite4(r0, r1, r2, r3, frac);
         }
 
-        auto fetch = [&](int64_t f, float& l, float& r) noexcept {
-            int64_t cf = f;
-            if (loop_window && clip_end > clip_start) {
-                const int64_t len = clip_end - clip_start;
-                int64_t rel = (cf - clip_start) % len;
-                if (rel < 0) rel += len;
-                cf = clip_start + rel;
-            } else {
-                cf = std::clamp(cf, clip_start, clip_end - 1);
-            }
-            cf = std::clamp(cf, w_start, w_end - 1);
-            const size_t idx = static_cast<size_t>(cf) & kRingMask;
-            l = ring_l_[idx];
-            r = ring_r_[idx];
-        };
-
-        float l0, r0, l1, r1, l2, r2, l3, r3;
-        fetch(i1 - 1, l0, r0);
-        fetch(i1,     l1, r1);
-        fetch(i1 + 1, l2, r2);
-        fetch(i1 + 2, l3, r3);
-        out_l = hermite4(l0, l1, l2, l3, frac);
-        out_r = hermite4(r0, r1, r2, r3, frac);
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (seq_.load(std::memory_order_acquire) != s1) {
+            out_l = 0.0f;
+            out_r = 0.0f;
+            return false;
+        }
+        out_l = tl;
+        out_r = tr;
         return true;
     }
 
 private:
+    struct SeqWriteGuard {
+        std::atomic<uint64_t>& seq;
+        explicit SeqWriteGuard(std::atomic<uint64_t>& s) noexcept : seq(s) {
+            seq.fetch_add(1, std::memory_order_acq_rel);
+        }
+        ~SeqWriteGuard() {
+            seq.fetch_add(1, std::memory_order_release);
+        }
+    };
+
     void refill_from_seek(int64_t start_frame, int64_t frames_to_fill) {
         if (!decoder_open_) return;
         start_frame = std::max<int64_t>(0, start_frame);
+        SeqWriteGuard guard(seq_);
         // Temporarily invalidate window while seeking so audio thread sees empty rather than torn data.
         win_start_.store(start_frame, std::memory_order_release);
         win_end_.store(start_frame, std::memory_order_release);
@@ -498,6 +542,7 @@ private:
     alignas(64) std::atomic<int64_t> win_start_{0};
     alignas(64) std::atomic<int64_t> win_end_{0};
     alignas(64) std::atomic<int64_t> play_cursor_{0};
+    alignas(64) std::atomic<uint64_t> seq_{0};
 };
 
 /*
@@ -511,6 +556,7 @@ public:
 
     int32_t register_file(SinSourceId id, const char* utf8_path, bool force_ram) {
         if (!utf8_path || utf8_path[0] == '\0') return -1;
+        sources_.erase(id);
         std::string path(utf8_path);
 
         ma_decoder dec{};

@@ -85,6 +85,12 @@ class AudioItem(Item):
 class TrackItem(AudioItem):
     __tablename__ = "track_items"
     id = Column(Integer, ForeignKey("audio_items.id"), primary_key=True)
+    lufs_integrated = Column(Float, nullable=True)
+    lufs_short_term_max = Column(Float, nullable=True)
+    lufs_momentary_max = Column(Float, nullable=True)
+    lufs_median = Column(Float, nullable=True)
+    true_peak_dbtp = Column(Float, nullable=True)
+    loudness_file_hash = Column(String, nullable=True)
     
     __mapper_args__ = {
         "polymorphic_identity": "track",

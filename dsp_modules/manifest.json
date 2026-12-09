@@ -613,6 +613,216 @@
           "scale": "linear"
         }
       ]
+    },
+    {
+      "type": "noise_gate",
+      "engineId": 7,
+      "label": "Noise Gate",
+      "addable": true,
+      "meterKind": "gr_db",
+      "params": [
+        {
+          "key": "threshold_db",
+          "label": "Threshold",
+          "unit": "dB",
+          "min": -80,
+          "max": 0,
+          "step": 0.5,
+          "defaultValue": -40,
+          "paramIndex": 0,
+          "kind": "db",
+          "scale": "linear"
+        },
+        {
+          "key": "hysteresis_db",
+          "label": "Hysteresis",
+          "unit": "dB",
+          "min": 0,
+          "max": 24,
+          "step": 0.5,
+          "defaultValue": 3,
+          "paramIndex": 1,
+          "kind": "db",
+          "scale": "linear"
+        },
+        {
+          "key": "ratio",
+          "label": "Ratio",
+          "unit": ":1",
+          "min": 1,
+          "max": 20,
+          "step": 0.1,
+          "defaultValue": 3,
+          "paramIndex": 2,
+          "kind": "ratio",
+          "scale": "log"
+        },
+        {
+          "key": "floor_db",
+          "label": "Floor",
+          "unit": "dB",
+          "min": -96,
+          "max": 0,
+          "step": 0.5,
+          "defaultValue": 0,
+          "paramIndex": 3,
+          "kind": "db",
+          "scale": "linear"
+        },
+        {
+          "key": "knee_db",
+          "label": "Knee",
+          "unit": "dB",
+          "min": 0,
+          "max": 18,
+          "step": 0.5,
+          "defaultValue": 6,
+          "paramIndex": 4,
+          "kind": "db",
+          "scale": "linear"
+        },
+        {
+          "key": "attack_ms",
+          "label": "Attack",
+          "unit": "ms",
+          "min": 0.1,
+          "max": 100,
+          "step": 0.1,
+          "defaultValue": 1,
+          "paramIndex": 5,
+          "kind": "ms",
+          "scale": "log"
+        },
+        {
+          "key": "hold_ms",
+          "label": "Hold",
+          "unit": "ms",
+          "min": 0,
+          "max": 500,
+          "step": 1,
+          "defaultValue": 30,
+          "paramIndex": 6,
+          "kind": "ms",
+          "scale": "linear"
+        },
+        {
+          "key": "release_ms",
+          "label": "Release",
+          "unit": "ms",
+          "min": 5,
+          "max": 1500,
+          "step": 1,
+          "defaultValue": 120,
+          "paramIndex": 7,
+          "kind": "ms",
+          "scale": "log"
+        },
+        {
+          "key": "delta",
+          "label": "Delta",
+          "unit": "",
+          "min": 0,
+          "max": 1,
+          "step": 1,
+          "defaultValue": 0,
+          "paramIndex": 8,
+          "kind": "bool",
+          "scale": "linear"
+        }
+      ]
+    },
+    {
+      "type": "convolver",
+      "engineId": 8,
+      "label": "Convolver",
+      "addable": true,
+      "meterKind": "peak",
+      "params": [
+        {
+          "key": "mix",
+          "label": "Mix",
+          "unit": "%",
+          "min": 0,
+          "max": 100,
+          "step": 1,
+          "defaultValue": 35,
+          "paramIndex": 0,
+          "kind": "percent",
+          "scale": "linear"
+        },
+        {
+          "key": "predelay_ms",
+          "label": "Pre-Delay",
+          "unit": "ms",
+          "min": 0,
+          "max": 250,
+          "step": 0.5,
+          "defaultValue": 0,
+          "paramIndex": 1,
+          "kind": "ms",
+          "scale": "linear"
+        },
+        {
+          "key": "low_cut_hz",
+          "label": "Low Cut",
+          "unit": "Hz",
+          "min": 20,
+          "max": 2000,
+          "step": 1,
+          "defaultValue": 20,
+          "paramIndex": 2,
+          "kind": "hz",
+          "scale": "log"
+        },
+        {
+          "key": "high_cut_hz",
+          "label": "High Cut",
+          "unit": "Hz",
+          "min": 500,
+          "max": 20000,
+          "step": 1,
+          "defaultValue": 20000,
+          "paramIndex": 3,
+          "kind": "hz",
+          "scale": "log"
+        },
+        {
+          "key": "width",
+          "label": "Width",
+          "unit": "%",
+          "min": 0,
+          "max": 200,
+          "step": 1,
+          "defaultValue": 100,
+          "paramIndex": 4,
+          "kind": "percent",
+          "scale": "linear"
+        },
+        {
+          "key": "output_db",
+          "label": "Output",
+          "unit": "dB",
+          "min": -24,
+          "max": 12,
+          "step": 0.1,
+          "defaultValue": 0,
+          "paramIndex": 5,
+          "kind": "db",
+          "scale": "linear"
+        },
+        {
+          "key": "auto_gain",
+          "label": "Auto Gain",
+          "unit": "",
+          "min": 0,
+          "max": 1,
+          "step": 1,
+          "defaultValue": 1,
+          "paramIndex": 6,
+          "kind": "bool",
+          "scale": "linear"
+        }
+      ]
     }
   ]
 }

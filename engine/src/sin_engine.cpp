@@ -82,6 +82,8 @@ struct ClipState {
     uint64_t src_total_frames = 0;
     bool     is_streaming = false;
     bool     was_starved = false;
+    float    starve_fade = 1.0f;
+    float    starve_fade_step = 0.0f;
     bool     was_using_tile = false;
     uint32_t last_tile_gen = 0;
 };
@@ -179,6 +181,71 @@ struct BusTapSlot {
     bool active = false;
 };
 
+struct LiveProbeSlot {
+    std::atomic<uint32_t> bus_id{0};
+    std::atomic<int32_t>  stage_index{-1};
+    std::atomic<uint64_t> clear_gen{0};
+    uint64_t              audio_clear_gen = 0;
+    std::atomic<uint64_t> write_count{0};
+    std::array<float, SIN_PROBE_RING_FRAMES> ring{};
+};
+
+struct PeakCaptureState {
+    uint32_t columns = 0;
+    uint64_t total_frames = 0;
+    uint64_t sample_cursor = 0;
+    uint32_t col_warmup_frames = 0;
+    uint64_t win_frames = 0;
+    float* master_peaks = nullptr;
+    uint32_t num_buses = 0;
+    float* bus_peaks = nullptr;
+    std::array<int32_t, SIN_MAX_BUSES> bus_index_to_capture_slot{};
+};
+
+inline void push_probe_block(LiveProbeSlot& slot, const float* bl, const float* br, uint32_t n) noexcept {
+    if (slot.clear_gen.load(std::memory_order_acquire) != slot.audio_clear_gen) {
+        slot.write_count.store(0, std::memory_order_relaxed);
+        slot.audio_clear_gen = slot.clear_gen.load(std::memory_order_acquire);
+    }
+    const uint64_t wc = slot.write_count.load(std::memory_order_relaxed);
+    constexpr uint64_t mask = static_cast<uint64_t>(SIN_PROBE_RING_FRAMES - 1u);
+    for (uint32_t i = 0; i < n; ++i) {
+        slot.ring[static_cast<size_t>((wc + i) & mask)] = 0.5f * (bl[i] + br[i]);
+    }
+    slot.write_count.store(wc + n, std::memory_order_release);
+}
+
+inline void accumulate_peak_block(
+    const PeakCaptureState& cap,
+    float* dst_interleaved,
+    const float* bl,
+    const float* br,
+    uint32_t n
+) noexcept {
+    if (!dst_interleaved || cap.columns == 0 || cap.total_frames == 0) return;
+    const uint32_t cols = cap.columns;
+    const uint64_t base = cap.sample_cursor;
+    const uint64_t total = cap.total_frames;
+    const uint32_t warmup = cap.col_warmup_frames;
+    const uint64_t win = cap.win_frames;
+    for (uint32_t i = 0; i < n; ++i) {
+        const uint64_t g = base + i;
+        if (g >= total) break;
+        uint32_t col = 0;
+        if (warmup > 0 && win > 0) {
+            col = static_cast<uint32_t>(std::min<uint64_t>(cols - 1u, g / win));
+            const uint64_t in_col = g - static_cast<uint64_t>(col) * win;
+            if (in_col < warmup) continue;
+        } else {
+            col = static_cast<uint32_t>(std::min<uint64_t>(cols - 1u, (g * cols) / total));
+        }
+        const float v = 0.5f * (bl[i] + br[i]);
+        const size_t idx = static_cast<size_t>(col) * 2u;
+        if (v < dst_interleaved[idx]) dst_interleaved[idx] = v;
+        if (v > dst_interleaved[idx + 1u]) dst_interleaved[idx + 1u] = v;
+    }
+}
+
 } // namespace sin_dsp
 
 struct SinEngine {
@@ -230,6 +297,13 @@ struct SinEngine {
     // Offline bus taps (pre-allocated fixed table — zero alloc in process())
     std::array<sin_dsp::BusTapSlot, 64> bus_taps{};
 
+    // Demand-driven live per-node / per-stage signal probes (zero alloc in process())
+    std::array<sin_dsp::LiveProbeSlot, SIN_MAX_LIVE_PROBES> live_probes{};
+    std::atomic<uint32_t> active_probe_count{0};
+
+    // Synchronous offline multi-bus peak capture (nullptr in RT mode)
+    sin_dsp::PeakCaptureState* active_peak_capture = nullptr;
+
     // Device scratch buffers (pre-allocated for miniaudio callback)
     std::vector<float> device_scratch_l;
     std::vector<float> device_scratch_r;
@@ -274,6 +348,13 @@ struct SinEngine {
     ma_device device{};
     bool device_initialized = false;
     std::atomic<bool> device_running{false};
+
+    void clear_active_probes_audio() noexcept {
+        const uint32_t pcount = std::min<uint32_t>(active_probe_count.load(std::memory_order_acquire), SIN_MAX_LIVE_PROBES);
+        for (uint32_t p = 0; p < pcount; ++p) {
+            live_probes[p].write_count.store(0, std::memory_order_release);
+        }
+    }
 
     void trigger_declick(float fade_ms = 4.0f) noexcept {
         if (offline_mode) {
@@ -376,7 +457,14 @@ struct SinEngine {
                 }
                 if (disk_thread_stop.load(std::memory_order_acquire)) break;
                 if (plan && plan->has_streaming_clips) {
-                    // Service misses first with fast bursts, then progressively top up prefetch
+                    // Service missed clips first across all tracks before topping up prefetch buffers
+                    for (auto& clip : plan->clips) {
+                        if (disk_thread_stop.load(std::memory_order_acquire)) break;
+                        if (clip.is_streaming && clip.stream_reader && clip.stream_reader->is_missed()) {
+                            clip.stream_reader->service_disk(false);
+                        }
+                    }
+                    // Then progressively top up forward prefetch
                     for (int pass = 0; pass < 3; ++pass) {
                         bool any_work = false;
                         for (auto& clip : plan->clips) {
@@ -590,6 +678,9 @@ struct SinEngine {
                     jumped = (next_frame != playhead_frame);
                     playhead_frame = next_frame;
                 }
+                if (jumped) {
+                    clear_active_probes_audio();
+                }
                 if (jumped || (was_playing != is_playing)) {
                     trigger_declick(4.0f);
                 }
@@ -616,6 +707,7 @@ struct SinEngine {
                 } else {
                     is_playing = false;
                 }
+                clear_active_probes_audio();
                 trigger_declick(4.0f);
                 if (active_plan) recompute_mutes_audio(*active_plan, 4.0f);
                 break;
@@ -627,6 +719,7 @@ struct SinEngine {
                 playhead_frame = 0;
                 is_playing = false;
                 audition_active = false;
+                clear_active_probes_audio();
                 trigger_declick(4.0f);
                 if (active_plan) recompute_mutes_audio(*active_plan, 0.0f);
                 break;
@@ -643,7 +736,12 @@ struct SinEngine {
             active_plan = incoming;
             active_epoch.store(incoming->epoch, std::memory_order_release);
             if (incoming->bpm > 1.0) bpm = incoming->bpm;
+            const int64_t next_dur = incoming->effective_duration_frames();
+            if (next_dur > 0 && playhead_frame > next_dur) {
+                playhead_frame = 0;
+            }
             recompute_mutes_audio(*active_plan, 0.0f);
+            clear_active_probes_audio();
             trigger_declick(5.0f);
         }
 
@@ -671,6 +769,7 @@ struct SinEngine {
         const double inv_sr = sample_rate > 0 ? (1.0 / static_cast<double>(sample_rate)) : (1.0 / 48000.0);
 
         if (!offline_mode && !is_playing) {
+            clear_active_probes_audio();
             // Smooth 4ms micro-tail fade-out on pause so stopping never clicks!
             if (declick_env > 0.0f) {
                 for (uint32_t i = 0; i < num_frames && declick_env > 0.0f; ++i) {
@@ -929,9 +1028,17 @@ struct SinEngine {
                                                 src_pos, src_win_start, src_win_end, loop_src, offline_mode, s_l, s_r);
                                             if (!hit) {
                                                 clip.was_starved = true;
+                                                clip.starve_fade = 0.0f;
+                                                clip.starve_fade_step = 0.0f;
                                             } else if (clip.was_starved) {
                                                 clip.was_starved = false;
-                                                trigger_declick(4.0f);
+                                                clip.starve_fade = 0.0f;
+                                                clip.starve_fade_step = 1.0f / std::max(1.0f, 0.004f * static_cast<float>(sample_rate > 0 ? sample_rate : SIN_DEFAULT_SAMPLE_RATE));
+                                            }
+                                            if (clip.starve_fade < 1.0f) {
+                                                s_l *= clip.starve_fade;
+                                                s_r *= clip.starve_fade;
+                                                clip.starve_fade = std::min(1.0f, clip.starve_fade + clip.starve_fade_step);
                                             }
                                         } else if (ram_l) {
                                             sin_dsp::read_planar_resampled(
@@ -950,6 +1057,9 @@ struct SinEngine {
 
             // 5. Evaluate buses bottom-up (PreGain -> DspProcessor stages -> Volume -> Pan -> PostGain -> Mute -> Tap -> Parent Sum)
             const size_t num_buses = plan->buses.size();
+            const uint32_t pcount = (!active_peak_capture)
+                ? std::min<uint32_t>(active_probe_count.load(std::memory_order_acquire), SIN_MAX_LIVE_PROBES)
+                : 0u;
             stage_tel_idx = 0;
             for (size_t bi = 0; bi < num_buses; ++bi) {
                 auto& b = *plan->buses[bi];
@@ -992,6 +1102,14 @@ struct SinEngine {
                             const float proc_in_peak = st.processor->get_input_peak();
                             if (proc_in_peak >= 0.0f) {
                                 raw_in_peak = proc_in_peak;
+                            }
+                        }
+                        if (pcount > 0) {
+                            for (uint32_t p = 0; p < pcount; ++p) {
+                                if (live_probes[p].bus_id.load(std::memory_order_relaxed) == b.bus_id &&
+                                    live_probes[p].stage_index.load(std::memory_order_relaxed) == static_cast<int32_t>(st.stage_index)) {
+                                    sin_dsp::push_probe_block(live_probes[p], bl, br, n);
+                                }
                             }
                         }
                         float in_peak_pub = raw_in_peak;
@@ -1104,6 +1222,21 @@ struct SinEngine {
                         tap.written += to_copy;
                     }
                 }
+                if (pcount > 0) {
+                    for (uint32_t p = 0; p < pcount; ++p) {
+                        if (live_probes[p].bus_id.load(std::memory_order_relaxed) == b.bus_id &&
+                            live_probes[p].stage_index.load(std::memory_order_relaxed) < 0) {
+                            sin_dsp::push_probe_block(live_probes[p], bl, br, n);
+                        }
+                    }
+                }
+                if (active_peak_capture && active_peak_capture->bus_peaks && bi < SIN_MAX_BUSES) {
+                    const int32_t slot = active_peak_capture->bus_index_to_capture_slot[bi];
+                    if (slot >= 0) {
+                        float* dst = active_peak_capture->bus_peaks + static_cast<size_t>(slot) * active_peak_capture->columns * 2u;
+                        sin_dsp::accumulate_peak_block(*active_peak_capture, dst, bl, br, n);
+                    }
+                }
 
                 // Sum into parent bus if not root
                 if (b.parent_index >= 0 && static_cast<size_t>(b.parent_index) < num_buses) {
@@ -1158,6 +1291,12 @@ struct SinEngine {
                     last_out_l = ml[n - 1];
                     last_out_r = mr[n - 1];
                 }
+            }
+            if (active_peak_capture) {
+                if (active_peak_capture->master_peaks) {
+                    sin_dsp::accumulate_peak_block(*active_peak_capture, active_peak_capture->master_peaks, ol, or_, n);
+                }
+                active_peak_capture->sample_cursor += n;
             }
 
             // Advance playhead cleanly
@@ -1238,8 +1377,9 @@ struct SinEngine {
         }
 
         const uint32_t scope_n = std::min<uint32_t>(num_frames, SIN_MAX_SCOPE_SAMPLES);
+        const uint32_t scope_off = num_frames - scope_n;
         for (uint32_t i = 0; i < scope_n; ++i) {
-            const uint32_t src_i = (i * num_frames) / scope_n;
+            const uint32_t src_i = scope_off + i;
             tel_scope[i].store(0.5f * (out_l[src_i] + out_r[src_i]), std::memory_order_relaxed);
         }
     }
@@ -1606,6 +1746,72 @@ SIN_API int32_t sin_engine_load_plan_with_chains(
                 auto proc = sin_dsp::create_processor(static_cast<SinProcessorType>(sd->processor_type));
                 if (!proc) continue;
                 proc->prepare(engine->sample_rate, engine->max_block_size);
+                if (sd->processor_type == SIN_PROC_CONVOLVER && sd->resource_source_id != 0) {
+                    auto ir_src = engine->source_pool.find(sd->resource_source_id);
+                    if (ir_src) {
+                        std::vector<float> raw_l;
+                        std::vector<float> raw_r;
+                        uint32_t src_sr = ir_src->sample_rate > 0 ? ir_src->sample_rate : engine->sample_rate;
+                        uint64_t src_frames = 0;
+
+                        if (ir_src->ram_pcm && ir_src->ram_pcm->num_frames > 0 && !ir_src->ram_pcm->ch0.empty()) {
+                            src_sr = ir_src->ram_pcm->sample_rate > 0 ? ir_src->ram_pcm->sample_rate : src_sr;
+                            src_frames = ir_src->ram_pcm->num_frames;
+                            const uint64_t max_src = static_cast<uint64_t>(std::ceil(4.2 * static_cast<double>(src_sr)));
+                            const uint64_t take = std::min(src_frames, max_src);
+                            raw_l.assign(ir_src->ram_pcm->ch0.begin(), ir_src->ram_pcm->ch0.begin() + static_cast<ptrdiff_t>(take));
+                            if (!ir_src->ram_pcm->ch1.empty()) {
+                                raw_r.assign(ir_src->ram_pcm->ch1.begin(), ir_src->ram_pcm->ch1.begin() + static_cast<ptrdiff_t>(take));
+                            }
+                        } else if (!ir_src->filepath.empty()) {
+                            ma_decoder dec{};
+                            ma_decoder_config dec_cfg = ma_decoder_config_init(ma_format_f32, 0, 0);
+                            if (ma_decoder_init_vfs(engine->source_pool.vfs().handle(), ir_src->filepath.c_str(), &dec_cfg, &dec) == MA_SUCCESS) {
+                                src_sr = dec.outputSampleRate > 0 ? dec.outputSampleRate : src_sr;
+                                const uint32_t ch = dec.outputChannels > 0 ? dec.outputChannels : 1u;
+                                const uint64_t max_src = static_cast<uint64_t>(std::ceil(4.2 * static_cast<double>(src_sr)));
+                                std::vector<float> interleaved(static_cast<size_t>(max_src) * ch, 0.0f);
+                                ma_uint64 read_frames = 0;
+                                ma_decoder_read_pcm_frames(&dec, interleaved.data(), max_src, &read_frames);
+                                ma_decoder_uninit(&dec);
+                                raw_l.resize(static_cast<size_t>(read_frames));
+                                if (ch > 1u) {
+                                    raw_r.resize(static_cast<size_t>(read_frames));
+                                }
+                                for (ma_uint64 f = 0; f < read_frames; ++f) {
+                                    raw_l[static_cast<size_t>(f)] = interleaved[static_cast<size_t>(f) * ch];
+                                    if (ch > 1u) {
+                                        raw_r[static_cast<size_t>(f)] = interleaved[static_cast<size_t>(f) * ch + 1u];
+                                    }
+                                }
+                            }
+                        }
+
+                        if (!raw_l.empty()) {
+                            const float* r_ptr = raw_r.empty() ? raw_l.data() : raw_r.data();
+                            if (src_sr == engine->sample_rate) {
+                                proc->set_impulse_response(raw_l.data(), r_ptr, static_cast<uint32_t>(raw_l.size()));
+                            } else {
+                                const double ratio = static_cast<double>(src_sr) / static_cast<double>(engine->sample_rate);
+                                const uint32_t out_n = std::max<uint32_t>(
+                                    1u,
+                                    static_cast<uint32_t>(std::llround(static_cast<double>(raw_l.size()) / ratio))
+                                );
+                                std::vector<float> res_l(out_n, 0.0f);
+                                std::vector<float> res_r(out_n, 0.0f);
+                                const int64_t raw_len = static_cast<int64_t>(raw_l.size());
+                                for (uint32_t fi = 0; fi < out_n; ++fi) {
+                                    const double pos = static_cast<double>(fi) * ratio;
+                                    float sl = 0.0f, sr_val = 0.0f;
+                                    sin_dsp::read_planar_resampled(raw_l.data(), r_ptr, pos, 0, raw_len, false, sl, sr_val);
+                                    res_l[fi] = sl;
+                                    res_r[fi] = sr_val;
+                                }
+                                proc->set_impulse_response(res_l.data(), res_r.data(), out_n);
+                            }
+                        }
+                    }
+                }
                 const uint32_t np = std::min<uint32_t>(sd->num_params, SIN_MAX_PROC_PARAMS);
                 for (uint32_t pi = 0; pi < np; ++pi) {
                     proc->set_param(pi, sd->params[pi], 0.0f);
@@ -1664,8 +1870,37 @@ SIN_API int32_t sin_engine_load_plan_with_chains(
                     if (!cs.layered_tiles) continue;
                     cs.is_streaming = false;
                 } else {
-                    const int64_t init_frame = static_cast<int64_t>(std::floor(
+                    const int64_t src_win_start = static_cast<int64_t>(std::floor(
                         std::clamp(cs.desc.source_start_ratio, 0.0, 1.0) * static_cast<double>(src->num_frames)));
+                    const int64_t src_win_end = std::min<int64_t>(
+                        static_cast<int64_t>(src->num_frames),
+                        static_cast<int64_t>(std::ceil(std::clamp(cs.desc.source_end_ratio, cs.desc.source_start_ratio, 1.0) * static_cast<double>(src->num_frames))));
+                    int64_t init_frame = src_win_start;
+                    if (!engine->offline_mode && src_win_end > src_win_start) {
+                        const double cur_sec = engine->tel_playhead_sec.load(std::memory_order_relaxed);
+                        if (cur_sec > 0.0) {
+                            const int64_t target_tf = static_cast<int64_t>(std::llround(cur_sec * static_cast<double>(engine->sample_rate)));
+                            const sin_dsp::BusState* bus = (b_idx >= 0 && static_cast<size_t>(b_idx) < plan->buses.size())
+                                ? plan->buses[static_cast<size_t>(b_idx)].get()
+                                : nullptr;
+                            const double sr_ratio = (engine->sample_rate > 0 && cs.src_sample_rate > 0)
+                                ? (static_cast<double>(cs.src_sample_rate) / static_cast<double>(engine->sample_rate))
+                                : 1.0;
+                            const double base_rate = cs.desc.playback_rate > 1e-4f ? static_cast<double>(cs.desc.playback_rate) : 1.0;
+                            const double bus_rate = (bus && (cs.desc.flags & SIN_CLIP_LIVE_RATE_BOUND))
+                                ? static_cast<double>(bus->playback_rate)
+                                : 1.0;
+                            const double eff_rate = std::max(1e-4, base_rate * bus_rate * sr_ratio);
+                            const int64_t clip_t0 = (cs.desc.flags & SIN_CLIP_CROP_IN_PLACE)
+                                ? (cs.desc.timeline_start_frame + static_cast<int64_t>(std::floor(static_cast<double>(src_win_start) / eff_rate)))
+                                : cs.desc.timeline_start_frame;
+                            if (target_tf >= clip_t0) {
+                                const int64_t rel_tf = target_tf - clip_t0;
+                                const int64_t est_src = src_win_start + static_cast<int64_t>(std::llround(static_cast<double>(rel_tf) * eff_rate));
+                                init_frame = std::clamp(est_src, src_win_start, src_win_end - 1);
+                            }
+                        }
+                    }
                     reader->prewarm(init_frame);
                     cs.stream_reader = std::move(reader);
                     plan->has_streaming_clips = true;
@@ -1960,6 +2195,225 @@ SIN_API uint32_t sin_engine_read_stage_input_peaks(
         return n;
     }
     return sc;
+}
+
+SIN_API void sin_engine_set_probes(
+    SinEngine* engine,
+    const SinProbeDesc* probes,
+    uint32_t count
+) {
+    if (!engine) return;
+    std::lock_guard<std::mutex> lk(engine->control_mutex);
+    const uint32_t prev_count = std::min<uint32_t>(
+        engine->active_probe_count.load(std::memory_order_relaxed),
+        SIN_MAX_LIVE_PROBES
+    );
+    const uint32_t next_count = (probes && count > 0) ? std::min<uint32_t>(count, SIN_MAX_LIVE_PROBES) : 0u;
+
+    // Disable probing while updating descriptors so audio thread never sees half-updated slot pairs
+    engine->active_probe_count.store(0u, std::memory_order_release);
+
+    for (uint32_t i = 0; i < next_count; ++i) {
+        const SinBusId bid = probes[i].bus_id;
+        const int32_t sidx = probes[i].stage_index;
+        auto& slot = engine->live_probes[i];
+        const bool same = (i < prev_count)
+            && (slot.bus_id.load(std::memory_order_relaxed) == bid)
+            && (slot.stage_index.load(std::memory_order_relaxed) == sidx);
+        if (!same) {
+            slot.bus_id.store(bid, std::memory_order_relaxed);
+            slot.stage_index.store(sidx, std::memory_order_relaxed);
+            slot.clear_gen.fetch_add(1u, std::memory_order_release);
+        }
+    }
+    for (uint32_t i = next_count; i < SIN_MAX_LIVE_PROBES; ++i) {
+        auto& slot = engine->live_probes[i];
+        if (slot.bus_id.load(std::memory_order_relaxed) != 0u) {
+            slot.bus_id.store(0u, std::memory_order_relaxed);
+            slot.stage_index.store(-1, std::memory_order_relaxed);
+            slot.clear_gen.fetch_add(1u, std::memory_order_release);
+        }
+    }
+    engine->active_probe_count.store(next_count, std::memory_order_release);
+}
+
+SIN_API uint32_t sin_engine_read_probe_samples(
+    const SinEngine* engine,
+    SinBusId bus_id,
+    int32_t stage_index,
+    float* out_mono,
+    uint32_t num_frames
+) {
+    if (!engine || !out_mono || num_frames == 0 || bus_id == 0) return 0u;
+    const uint32_t pcount = std::min<uint32_t>(
+        engine->active_probe_count.load(std::memory_order_acquire),
+        SIN_MAX_LIVE_PROBES
+    );
+    const sin_dsp::LiveProbeSlot* matched = nullptr;
+    for (uint32_t i = 0; i < pcount; ++i) {
+        const auto& s = engine->live_probes[i];
+        if (s.bus_id.load(std::memory_order_relaxed) == bus_id &&
+            s.stage_index.load(std::memory_order_relaxed) == stage_index) {
+            matched = &s;
+            break;
+        }
+    }
+    if (!matched) return 0u;
+
+    const uint64_t wc = matched->write_count.load(std::memory_order_acquire);
+    if (wc == 0u) return 0u;
+
+    const uint32_t want = std::min<uint32_t>(num_frames, SIN_PROBE_RING_FRAMES);
+    const uint32_t avail = static_cast<uint32_t>(std::min<uint64_t>(wc, want));
+    const uint32_t pad = want - avail;
+    if (pad > 0) {
+        std::memset(out_mono, 0, sizeof(float) * pad);
+    }
+    constexpr uint64_t mask = static_cast<uint64_t>(SIN_PROBE_RING_FRAMES - 1u);
+    const uint64_t start_pos = wc - avail;
+    for (uint32_t i = 0; i < avail; ++i) {
+        out_mono[pad + i] = matched->ring[static_cast<size_t>((start_pos + i) & mask)];
+    }
+    // Check if audio thread overwrote our read window mid-copy; if > ring capacity elapsed, retry once
+    const uint64_t wc2 = matched->write_count.load(std::memory_order_acquire);
+    if (wc2 - start_pos > SIN_PROBE_RING_FRAMES) {
+        const uint32_t avail2 = static_cast<uint32_t>(std::min<uint64_t>(wc2, want));
+        const uint32_t pad2 = want - avail2;
+        if (pad2 > 0) std::memset(out_mono, 0, sizeof(float) * pad2);
+        const uint64_t sp2 = wc2 - avail2;
+        for (uint32_t i = 0; i < avail2; ++i) {
+            out_mono[pad2 + i] = matched->ring[static_cast<size_t>((sp2 + i) & mask)];
+        }
+        return avail2;
+    }
+    return avail;
+}
+
+SIN_API int32_t sin_engine_render_bus_peaks(
+    SinEngine* engine,
+    double start_sec,
+    double end_sec,
+    uint32_t columns,
+    uint32_t preroll_frames,
+    uint32_t col_warmup_frames,
+    const SinBusId* bus_ids,
+    uint32_t num_buses,
+    float* out_master_peaks,
+    float* out_bus_peaks
+) {
+    if (!engine || columns == 0 || end_sec <= start_sec) return -1;
+    sin_dsp::CompiledPlan* plan = engine->active_plan;
+    if (!plan || plan->buses.empty()) return -2;
+
+    const uint32_t sr = engine->sample_rate > 0 ? engine->sample_rate : SIN_DEFAULT_SAMPLE_RATE;
+    const int64_t start_frame = std::max<int64_t>(0, static_cast<int64_t>(std::llround(start_sec * static_cast<double>(sr))));
+    const int64_t end_frame = std::max<int64_t>(start_frame + 1, static_cast<int64_t>(std::llround(end_sec * static_cast<double>(sr))));
+    const uint64_t total_frames = static_cast<uint64_t>(end_frame - start_frame);
+
+    // Prepare capture state completely on stack (0 heap allocations)
+    sin_dsp::PeakCaptureState cap{};
+    cap.columns = columns;
+    cap.total_frames = total_frames;
+    cap.sample_cursor = 0;
+    cap.col_warmup_frames = col_warmup_frames;
+    cap.win_frames = (col_warmup_frames > 0 && columns > 0) ? (total_frames / columns) : 0u;
+    cap.master_peaks = out_master_peaks;
+    cap.num_buses = num_buses;
+    cap.bus_peaks = out_bus_peaks;
+    cap.bus_index_to_capture_slot.fill(-1);
+
+    if (out_master_peaks) {
+        for (uint32_t c = 0; c < columns; ++c) {
+            out_master_peaks[c * 2u] = 1e9f;
+            out_master_peaks[c * 2u + 1u] = -1e9f;
+        }
+    }
+    if (out_bus_peaks && bus_ids && num_buses > 0) {
+        for (uint32_t s = 0; s < num_buses; ++s) {
+            float* bp = out_bus_peaks + static_cast<size_t>(s) * columns * 2u;
+            for (uint32_t c = 0; c < columns; ++c) {
+                bp[c * 2u] = 1e9f;
+                bp[c * 2u + 1u] = -1e9f;
+            }
+            const int32_t b_idx = plan->find_bus_index(bus_ids[s]);
+            if (b_idx >= 0 && static_cast<size_t>(b_idx) < SIN_MAX_BUSES) {
+                cap.bus_index_to_capture_slot[static_cast<size_t>(b_idx)] = static_cast<int32_t>(s);
+            }
+        }
+    }
+
+    // Drain any queued parameter/stage updates before resetting smoothers & processors
+    sin_dsp::EngineCommand cmd;
+    while (engine->cmd_ring.pop(cmd)) {
+        engine->apply_command_audio(cmd);
+    }
+
+    // Snap smoothers & reset DSP processor histories so evaluation is deterministic
+    for (auto& b_ptr : plan->buses) {
+        auto& b = *b_ptr;
+        b.pre_gain_sm.snap(sin_dsp::db_to_linear(b.pre_gain_db));
+        b.vol_sm.snap(b.volume);
+        b.post_gain_sm.snap(sin_dsp::db_to_linear(b.post_gain_db));
+        float pl = 1.0f, pr = 1.0f;
+        sin_dsp::pan_gains(b.pan, pl, pr);
+        b.pan_l_sm.snap(pl);
+        b.pan_r_sm.snap(pr);
+        for (auto& st : b.stages) {
+            if (st.processor) st.processor->reset();
+        }
+    }
+    engine->recompute_mutes_audio(*plan, 0.0f);
+
+    const uint32_t blk_cap = std::max<uint32_t>(64u, static_cast<uint32_t>(engine->device_scratch_l.size()));
+    float* sl = engine->device_scratch_l.data();
+    float* sr_buf = engine->device_scratch_r.data();
+
+    const int64_t pre_start = std::max<int64_t>(0, start_frame - static_cast<int64_t>(preroll_frames));
+    uint64_t preroll_rem = static_cast<uint64_t>(start_frame - pre_start);
+
+    engine->active_peak_capture = nullptr;
+    engine->audition_active = false;
+    engine->loop_enabled = false;
+    engine->playhead_frame = pre_start;
+    engine->is_playing = true;
+
+    while (preroll_rem > 0) {
+        const uint32_t chunk = static_cast<uint32_t>(std::min<uint64_t>(preroll_rem, blk_cap));
+        engine->process_block(sl, sr_buf, chunk);
+        preroll_rem -= chunk;
+    }
+
+    engine->playhead_frame = start_frame;
+    engine->active_peak_capture = &cap;
+    uint64_t rem = total_frames;
+    while (rem > 0) {
+        const uint32_t chunk = static_cast<uint32_t>(std::min<uint64_t>(rem, blk_cap));
+        engine->process_block(sl, sr_buf, chunk);
+        rem -= chunk;
+    }
+    engine->active_peak_capture = nullptr;
+    engine->is_playing = false;
+
+    if (out_master_peaks) {
+        for (uint32_t c = 0; c < columns; ++c) {
+            if (out_master_peaks[c * 2u] > out_master_peaks[c * 2u + 1u]) {
+                out_master_peaks[c * 2u] = 0.0f;
+                out_master_peaks[c * 2u + 1u] = 0.0f;
+            }
+        }
+    }
+    if (out_bus_peaks && num_buses > 0) {
+        for (uint32_t s = 0; s < num_buses; ++s) {
+            float* bp = out_bus_peaks + static_cast<size_t>(s) * columns * 2u;
+            for (uint32_t c = 0; c < columns; ++c) {
+                if (bp[c * 2u] > bp[c * 2u + 1u]) {
+                    bp[c * 2u] = 0.0f;
+                    bp[c * 2u + 1u] = 0.0f;
+                }
+            }
+        }
+    }
+    return 0;
 }
 
 } // extern "C"

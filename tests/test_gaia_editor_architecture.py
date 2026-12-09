@@ -1368,6 +1368,97 @@ class TestGaiaEditorArchitecture(GaiaTestCase):
         self.assertGreater(half_peak(master_peaks, True), 0.3)
         self.assertGreater(half_peak(master_peaks, False), 0.4)
 
+    def test_extract_sin_snapshot_to_isolated_project_in_same_folder(self):
+        from gaia import reference_service, vaults as gaia_vaults
+        from gaia.editor import checkpoints as editor_checkpoints
+
+        folder_path = gaia_vaults.vault_store(self.vault) / "Nested Jams"
+        folder_path.mkdir(parents=True, exist_ok=True)
+        folder = models.FolderItem(
+            type="folder",
+            title="Nested Jams",
+            source_kind="folder",
+            absolute_path=str(folder_path),
+            vault_id=self.vault.id,
+        )
+        self.db.add(folder)
+        self.db.flush()
+
+        _, audio_item = self._register_external_audio("long_jam.wav", seconds=1.0)
+        created = projects_router.create_projects_from_items(
+            schemas.ProjectFromItemsRequest(
+                item_ids=[audio_item.id],
+                mode="single",
+                name="Long Jam",
+                project_kind="audio",
+                editor_engine="sin",
+                vault_id=self.vault.id,
+                parent_id=folder.id,
+            ),
+            self.db,
+        )
+        proj = created[0]
+        src_id = f"src-{audio_item.id}"
+
+        opened = editor_router.open_editor_session(proj.id, db=self.db)
+        base_graph = opened["session_data"]["graph"]
+        editor_router.save_project_sin_snapshot(
+            proj.id,
+            {
+                "snapshot": {
+                    "format": "sin-snapshot",
+                    "version": 1,
+                    "id": "song-11",
+                    "label": "Song 11",
+                    "overrides": {
+                        src_id: {
+                            "crop_start": 0.25,
+                            "crop_end": 0.75,
+                        }
+                    },
+                },
+                "make_active": True,
+            },
+            db=self.db,
+        )
+
+        res = editor_router.extract_project_sin_snapshot(
+            proj.id,
+            "song-11",
+            {"name": "Isolated Song 11"},
+            db=self.db,
+        )
+        self.assertEqual(res["status"], "ok")
+        new_proj = res["project"]
+        self.assertNotEqual(new_proj["id"], proj.id)
+        self.assertEqual(new_proj["parent_id"], folder.id)
+        self.assertEqual(new_proj["vault_id"], self.vault.id)
+        self.assertEqual(new_proj["title"], "Isolated Song 11")
+
+        # Original project remains intact with its snapshot
+        orig_opened = editor_router.open_editor_session(proj.id, db=self.db)
+        self.assertEqual(len(orig_opened["session_data"]["snapshots"]), 1)
+
+        # Extracted project has baked graph, empty snapshots, provenance, and baseline checkpoint
+        new_opened = editor_router.open_editor_session(new_proj["id"], db=self.db)
+        new_data = new_opened["session_data"]
+        self.assertEqual(new_data["snapshots"], [])
+        self.assertIsNone(new_data["active_snapshot_id"])
+        self.assertEqual(new_data["extracted_from"]["project_id"], proj.id)
+        self.assertEqual(new_data["extracted_from"]["snapshot_id"], "song-11")
+
+        new_nodes = {n["id"]: n for n in new_data["graph"]["nodes"]}
+        self.assertAlmostEqual(new_nodes[src_id]["properties"]["crop_start"], 0.25, places=4)
+        self.assertAlmostEqual(new_nodes[src_id]["properties"]["crop_end"], 0.75, places=4)
+
+        ckpts = editor_checkpoints.list_checkpoints(self.db, new_proj["id"])
+        self.assertEqual(len(ckpts), 1)
+        self.assertIn("Extracted baseline", ckpts[0]["label"])
+
+        # Source audio is linked by reference without duplicating files
+        refs = reference_service.list_references(self.db, new_proj["id"])
+        self.assertTrue(any(r.to_item_id == audio_item.id and r.relation_kind == "use" for r in refs))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -692,3 +692,75 @@ test('TimelineWaveformCache transparently sums contained lanes per group bus and
         clearAudioBufferCache();
     }
 });
+
+test('TimelineWaveformCache prefers C++ evaluated post-FX overview & viewport bus peaks over dry file peaks', async () => {
+    clearAudioBufferCache();
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async () => new Response(JSON.stringify({
+        peaks: new Array(128).fill(0).map((_, i) => (i % 2 === 0 ? -0.9 : 0.9)),
+        duration_seconds: 100,
+        start_sec: 0,
+        end_sec: 100,
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } })) as any;
+
+    try {
+        const graph = makeGraph(
+            [
+                { id: 1, type: 'Audio/Sample', pos: [0, 0], properties: { node_name: 'Kick', filepath: '/stems/kick.wav', duration_seconds: 100 } },
+                { id: 2, type: 'Audio/Track', pos: [120, 0], properties: { node_name: 'Kick' } },
+                { id: 20, type: 'Audio/Track', pos: [260, 0], properties: { node_name: 'Drums' } },
+                { id: 30, type: 'Audio/Track', pos: [420, 0], properties: { node_name: 'Master Output', role: 'master' } },
+            ],
+            [
+                [1, 1, 0, 2, 0, 'audio'],
+                [2, 2, 0, 20, 0, 'audio'],
+                [3, 20, 0, 30, 0, 'audio'],
+            ],
+            { total_bars: -1 }
+        );
+
+        const hierarchy = buildTimelineHierarchy(graph, { globalTotalBars: -1 });
+        const store = new TimelineTileOverlayStore();
+        const cache = new TimelineWaveformCache();
+
+        const makeFlat = (amp: number, cols = 64) => {
+            const arr = new Float32Array(cols * 2);
+            for (let i = 0; i < cols; i++) {
+                arr[i * 2] = -amp;
+                arr[i * 2 + 1] = amp;
+            }
+            return arr;
+        };
+
+        // Tag nodes with C++ post-FX evaluated peaks (e.g. clipped to 0.25 vs dry 0.9)
+        const kickTrack = graph.getNodeById(2) as any;
+        const drumsBus = graph.getNodeById(20) as any;
+        const masterBus = graph.getNodeById(30) as any;
+        kickTrack.realtimePeaks = makeFlat(0.25);
+        kickTrack.realtimePeaksDuration = 100;
+        kickTrack.realtimePeaksPostFx = true;
+        drumsBus.realtimePeaks = makeFlat(0.25);
+        drumsBus.realtimePeaksDuration = 100;
+        drumsBus.realtimePeaksPostFx = true;
+        masterBus.realtimePeaks = makeFlat(0.25);
+        masterBus.realtimePeaksDuration = 100;
+        masterBus.realtimePeaksPostFx = true;
+
+        // Fetch dry peaks — must NOT overwrite or supersede post-FX peaks
+        cache.fetchMissingSamplePeaks(hierarchy.allLanes, store, 0, 100, 64, 1, graph);
+        await new Promise(r => setTimeout(r, 20));
+
+        const kickRes = cache.resolveTrackPeaks(hierarchy.laneByTrackId.get(2)!, kickTrack, store, 100, 0, 100, 64, { hierarchy, graph })!;
+        const drumsRes = cache.resolveTrackPeaks(hierarchy.laneByTrackId.get(20)!, drumsBus, store, 100, 0, 100, 64, { hierarchy, graph })!;
+        assert.ok(Math.abs(kickRes.peaks[1] - 0.25) < 1e-4, `Expected post-FX 0.25 on stem track, got ${kickRes.peaks[1]}`);
+        assert.ok(Math.abs(drumsRes.peaks[1] - 0.25) < 1e-4, `Expected post-FX 0.25 on group bus, got ${drumsRes.peaks[1]}`);
+
+        // Zoomed viewport post-FX peaks override overview peaks inside [20..30]
+        cache.setViewportBusPeaks({ '2': makeFlat(0.12), '20': makeFlat(0.12) }, 20, 30, 100);
+        const kickZoomed = cache.resolveTrackPeaks(hierarchy.laneByTrackId.get(2)!, kickTrack, store, 100, 20, 30, 64, { hierarchy, graph })!;
+        assert.ok(Math.abs(kickZoomed.peaks[1] - 0.12) < 1e-4, `Expected zoomed viewport post-FX 0.12, got ${kickZoomed.peaks[1]}`);
+    } finally {
+        globalThis.fetch = origFetch;
+        clearAudioBufferCache();
+    }
+});

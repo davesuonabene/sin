@@ -17,17 +17,22 @@ const OPENABLE_TYPES = new Set([
 function resolveEntryItemId(entry) {
     if (!entry) return null;
     if (entry.kind === 'content') {
-        return entry.content?.child_id || entry.collection?.id || null;
+        return entry.content?.child_id || entry.itemId || entry.item?.id || entry.collection?.id || null;
+    }
+    if (entry.kind === 'subfolder') {
+        return entry.itemId || entry.item?.id || entry.folderItem?.item?.id || entry.content?.child_id || null;
     }
     return entry.item?.id || entry.itemId || entry.collection?.id || (Number.isFinite(Number(entry.id)) ? Number(entry.id) : null);
 }
 
 function isEntryOpenable(entry) {
     if (!entry) return false;
+    if (!resolveEntryItemId(entry)) return false;
     const item = entry.kind === 'content' ? entry.content : entry.item;
     if (item && (item.availability || 'ready') !== 'ready') return false;
     if (entry.kind === 'content') return Boolean(entry.content?.streamable || entry.content?.child_id);
-    return OPENABLE_TYPES.has(entry.type) || Boolean(entry.item?.id && OPENABLE_TYPES.has(entry.item.type));
+    const entryType = String(entry.type || entry.item?.type || '').toLowerCase();
+    return OPENABLE_TYPES.has(entryType);
 }
 
 export function createEditorHost({ exportModal, transport }) {
@@ -47,15 +52,21 @@ export function createEditorHost({ exportModal, transport }) {
     const saveAsProjectBtn = $('editor-save-as-project-btn');
     const closeBtn = $('media-editor-close');
     const viewport = $('editor-engine-viewport');
+    const lockOverlay = $('editor-external-lock-overlay');
     const toggleBtn = $('media-editor-toggle');
 
     const engines = new Map();
+    const externalLocks = new Map();
     let currentSession = null;
     let currentEntry = null;
     let selectedLibraryEntry = null;
     let mountedEngine = null;
     let dirty = false;
     let opened = false;
+    let isExternallyLocked = false;
+    let lockedProjectId = null;
+    let lockEventSource = null;
+    let lockReconnectTimer = null;
     let statusClearTimer = null;
     let sessionLoadController = null;
     let sessionLoadGen = 0;
@@ -127,6 +138,12 @@ export function createEditorHost({ exportModal, transport }) {
             modePill.className = 'editor-mode-pill ui-badge';
             return;
         }
+        if (isExternallyLocked) {
+            modePill.textContent = 'Locked · SIN';
+            modePill.title = 'This project is currently open in SIN Editor. Close it in SIN to unlock.';
+            modePill.className = 'editor-mode-pill ui-badge is-locked';
+            return;
+        }
         const kindLabel = currentSession.project_kind_label || currentSession.project_kind || 'Media';
         const engLabel = currentSession.editor_engine_label || currentSession.editor_engine || '';
         const isSin = currentSession.editor_engine === 'sin';
@@ -160,15 +177,19 @@ export function createEditorHost({ exportModal, transport }) {
             checkpointSelect.value = previousVal;
         }
         const hasSelection = Boolean(checkpointSelect.value);
+        checkpointSelect.disabled = isExternallyLocked;
         checkpointSelect.classList.toggle('hidden', !hasCheckpoints);
         window.sinUI?.enhanceSelect?.(checkpointSelect, { size: 'sm' })?.sync?.();
+        if (checkpointSaveBtn) {
+            checkpointSaveBtn.disabled = isExternallyLocked;
+        }
         if (checkpointRestoreBtn) {
             checkpointRestoreBtn.classList.toggle('hidden', !hasCheckpoints);
-            checkpointRestoreBtn.disabled = !hasSelection;
+            checkpointRestoreBtn.disabled = isExternallyLocked || !hasSelection;
         }
         if (checkpointDeleteBtn) {
             checkpointDeleteBtn.classList.toggle('hidden', !hasCheckpoints);
-            checkpointDeleteBtn.disabled = !hasSelection;
+            checkpointDeleteBtn.disabled = isExternallyLocked || !hasSelection;
         }
     }
 
@@ -222,6 +243,7 @@ export function createEditorHost({ exportModal, transport }) {
             } else {
                 targetSelect.classList.add('hidden');
             }
+            targetSelect.disabled = isExternallyLocked;
             window.sinUI?.enhanceSelect?.(targetSelect, { size: 'sm' })?.sync?.();
         }
 
@@ -229,17 +251,21 @@ export function createEditorHost({ exportModal, transport }) {
         const canSave = Boolean(currentSession.can_save);
         if (saveBtn) {
             saveBtn.classList.toggle('hidden', !canSave);
-            saveBtn.disabled = !canSave;
+            saveBtn.disabled = !canSave || isExternallyLocked;
             saveBtn.textContent = dirty ? '● Save' : 'Save';
         }
         if (saveAsProjectBtn) {
             saveAsProjectBtn.classList.toggle('hidden', canSave);
-            saveAsProjectBtn.disabled = canSave;
+            saveAsProjectBtn.disabled = canSave || isExternallyLocked;
         }
 
         renderCheckpoints(currentSession.checkpoints || []);
         renderModePill();
         setTrackInfo(formatDefaultTrackInfo(currentSession));
+    }
+
+    function getActiveSelectedEntry() {
+        return window.gaiaAppBridge?.getSelectedEntry?.() || selectedLibraryEntry;
     }
 
     function updateToggleButton() {
@@ -250,15 +276,104 @@ export function createEditorHost({ exportModal, transport }) {
             toggleBtn.title = 'Close editor drawer';
             return;
         }
-        const canOpen = Boolean(currentSession || isEntryOpenable(selectedLibraryEntry));
+        const sel = getActiveSelectedEntry();
+        const canOpen = isEntryOpenable(sel);
         toggleBtn.disabled = !canOpen;
         toggleBtn.textContent = 'Editor';
-        toggleBtn.title = 'Open media editor';
+        toggleBtn.title = canOpen ? 'Open editor for selected item' : 'Select an item to open in editor';
     }
 
     function confirmDiscardIfDirty() {
+        if (isExternallyLocked) return true;
         if (!dirty) return true;
         return window.confirm('Discard unsaved editor changes?');
+    }
+
+    function applyLocksSnapshot(locksObj) {
+        externalLocks.clear();
+        if (locksObj && typeof locksObj === 'object') {
+            for (const [rawPid, info] of Object.entries(locksObj)) {
+                const pid = Number(rawPid);
+                if (Number.isFinite(pid) && info && info.locked !== false) {
+                    externalLocks.set(pid, info);
+                }
+            }
+        }
+    }
+
+    function syncExternalLockState({ allowAutoReload = true } = {}) {
+        const nextProjectId = (opened && currentSession?.persistence === 'project' && currentSession?.project_id != null)
+            ? Number(currentSession.project_id)
+            : null;
+        const nextLocked = Boolean(nextProjectId !== null && externalLocks.has(nextProjectId));
+        const unlockedSameProject = isExternallyLocked
+            && !nextLocked
+            && lockedProjectId !== null
+            && nextProjectId === lockedProjectId
+            && opened;
+
+        isExternallyLocked = nextLocked;
+        lockedProjectId = nextLocked ? nextProjectId : null;
+
+        drawer?.classList.toggle('is-externally-locked', nextLocked);
+        lockOverlay?.classList.toggle('hidden', !nextLocked);
+        if (viewport) {
+            viewport.inert = nextLocked;
+        }
+        mountedEngine?.setExternalLock?.(nextLocked);
+        renderHeaderControls();
+
+        if (nextLocked) {
+            setStatus('Locked — open in SIN Editor');
+        } else if (unlockedSameProject && allowAutoReload) {
+            dirty = false;
+            void reloadCurrentSession().then(() => {
+                if (!isExternallyLocked && opened) {
+                    setStatus('Unlocked — reloaded latest project from SIN.');
+                }
+            });
+        } else if (statusEl?.textContent === 'Locked — open in SIN Editor') {
+            setStatus('');
+        }
+    }
+
+    function connectLockEvents() {
+        fetch('/editor/locks', { cache: 'no-store' })
+            .then(res => (res.ok ? res.json() : null))
+            .then(data => {
+                if (!data?.locks) return;
+                applyLocksSnapshot(data.locks);
+                syncExternalLockState({ allowAutoReload: false });
+            })
+            .catch(() => { });
+
+        if (typeof EventSource === 'undefined' || lockEventSource) return;
+        try {
+            const es = new EventSource('/editor/locks/events');
+            lockEventSource = es;
+            es.addEventListener('locks', event => {
+                try {
+                    const data = JSON.parse(event.data || '{}');
+                    applyLocksSnapshot(data.locks || {});
+                    syncExternalLockState({ allowAutoReload: true });
+                } catch {
+                    // Ignore malformed SSE payload
+                }
+            });
+            es.onerror = () => {
+                if (es.readyState === EventSource.CLOSED) {
+                    lockEventSource = null;
+                    if (!lockReconnectTimer) {
+                        lockReconnectTimer = window.setTimeout(() => {
+                            lockReconnectTimer = null;
+                            connectLockEvents();
+                        }, 3000);
+                    }
+                }
+            };
+        } catch {
+            // EventSource unavailable
+        }
     }
 
     function showDrawer() {
@@ -269,35 +384,66 @@ export function createEditorHost({ exportModal, transport }) {
         updateToggleButton();
     }
 
+    function getRestorableEditorState() {
+        if (!opened || !currentSession || currentSession.root_item_id == null) return null;
+        return {
+            itemId: Number(currentSession.root_item_id),
+            targetId: currentSession.current_target?.id || null,
+            ephemeral: currentSession.persistence === 'ephemeral',
+        };
+    }
+
+    function emitEditorStateChanged() {
+        window.dispatchEvent(new CustomEvent('gaia:editor-state-changed', {
+            detail: getRestorableEditorState(),
+        }));
+    }
+
     function close({ force = false } = {}) {
-        if (!opened) return true;
-        if (!force && !confirmDiscardIfDirty()) return false;
+        if (!opened && !sessionLoadController && !currentSession) return true;
+        if (opened && !force && !confirmDiscardIfDirty()) return false;
+        sessionLoadGen += 1;
+        if (sessionLoadController) {
+            sessionLoadController.abort();
+            sessionLoadController = null;
+        }
         opened = false;
         drawer?.classList.add('hidden');
         if (mountedEngine) {
             mountedEngine.unmount();
             mountedEngine = null;
         }
+        currentSession = null;
+        currentEntry = null;
         dirty = false;
+        syncExternalLockState({ allowAutoReload: false });
         setStatus('');
         setTrackInfo('');
+        renderHeaderControls();
         transport?.setEditorOpen?.(false);
         updateToggleButton();
+        emitEditorStateChanged();
         return true;
     }
 
-    async function loadAndMountSession(url, entry = null) {
+    async function loadAndMountSession(url, entry = null, { silentOnMissing = false } = {}) {
         const gen = ++sessionLoadGen;
         if (sessionLoadController) {
             sessionLoadController.abort();
         }
-        sessionLoadController = new AbortController();
+        const ac = new AbortController();
+        sessionLoadController = ac;
         try {
             setStatus('Loading…');
-            const res = await fetch(url, { signal: sessionLoadController.signal, cache: 'no-store' });
+            const res = await fetch(url, { signal: ac.signal, cache: 'no-store' });
             const session = await res.json().catch(() => ({}));
             if (gen !== sessionLoadGen) return;
             if (!res.ok) {
+                if (silentOnMissing) {
+                    setStatus('');
+                    emitEditorStateChanged();
+                    return;
+                }
                 throw new Error(session.detail || 'Could not open editor session');
             }
 
@@ -322,20 +468,32 @@ export function createEditorHost({ exportModal, transport }) {
             }
             setStatus('');
             renderHeaderControls();
+            syncExternalLockState({ allowAutoReload: false });
+            emitEditorStateChanged();
         } catch (err) {
             if (err?.name === 'AbortError' || gen !== sessionLoadGen) return;
+            if (silentOnMissing) {
+                setStatus('');
+                emitEditorStateChanged();
+                return;
+            }
             setStatus(err.message || 'Could not open editor', true);
             showDrawer();
+        } finally {
+            if (sessionLoadController === ac) {
+                sessionLoadController = null;
+            }
+            updateToggleButton();
         }
     }
 
-    async function openItem(itemId, { targetId = null, ephemeral = false, entry = null } = {}) {
+    async function openItem(itemId, { targetId = null, ephemeral = false, entry = null, silentOnMissing = false } = {}) {
         if (!itemId) return;
         const params = new URLSearchParams();
         if (targetId) params.set('target_id', targetId);
         if (ephemeral) params.set('ephemeral', 'true');
         const qs = params.toString() ? `?${params.toString()}` : '';
-        await loadAndMountSession(`/editor/sessions/${encodeURIComponent(itemId)}${qs}`, entry);
+        await loadAndMountSession(`/editor/sessions/${encodeURIComponent(itemId)}${qs}`, entry, { silentOnMissing });
     }
 
     async function openForEntry(entry, { ephemeral = false } = {}) {
@@ -372,6 +530,10 @@ export function createEditorHost({ exportModal, transport }) {
     }
 
     async function saveCurrentProjectSession() {
+        if (isExternallyLocked) {
+            setStatus('Locked — open in SIN Editor', true);
+            return;
+        }
         if (!currentSession?.can_save || !currentSession?.project_id || !mountedEngine) return;
         const payload = mountedEngine.getSavePayload?.();
         if (!payload) return;
@@ -380,7 +542,10 @@ export function createEditorHost({ exportModal, transport }) {
             setStatus('Saving project session…');
             const res = await fetch(`/projects/${currentSession.project_id}/editor-session`, {
                 method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-Gaia-Editor-Origin': 'gaia-drawer',
+                },
                 body: JSON.stringify(payload),
             });
             const data = await res.json().catch(() => ({}));
@@ -391,7 +556,7 @@ export function createEditorHost({ exportModal, transport }) {
         } catch (err) {
             setStatus(err.message || 'Save failed', true);
         } finally {
-            if (saveBtn) saveBtn.disabled = false;
+            if (saveBtn) saveBtn.disabled = isExternallyLocked || !currentSession?.can_save;
         }
     }
 
@@ -446,6 +611,7 @@ export function createEditorHost({ exportModal, transport }) {
             const nextDesc = (currentSession.targets || []).find(t => t.id === nextId);
             if (nextDesc) currentSession.current_target = nextDesc;
         }
+        emitEditorStateChanged();
     });
 
     checkpointSelect?.addEventListener('change', () => {
@@ -463,6 +629,7 @@ export function createEditorHost({ exportModal, transport }) {
     });
 
     checkpointSaveBtn?.addEventListener('click', async () => {
+        if (isExternallyLocked) return;
         const pid = currentSession?.project_id;
         if (!pid) return;
         if (dirty) {
@@ -490,6 +657,7 @@ export function createEditorHost({ exportModal, transport }) {
     });
 
     checkpointRestoreBtn?.addEventListener('click', async () => {
+        if (isExternallyLocked) return;
         const pid = currentSession?.project_id;
         const cid = checkpointSelect?.value;
         if (!pid || !cid) return;
@@ -513,6 +681,7 @@ export function createEditorHost({ exportModal, transport }) {
     });
 
     checkpointDeleteBtn?.addEventListener('click', async () => {
+        if (isExternallyLocked) return;
         const pid = currentSession?.project_id;
         const cid = checkpointSelect?.value;
         if (!pid || !cid) return;
@@ -547,10 +716,9 @@ export function createEditorHost({ exportModal, transport }) {
             close();
             return;
         }
-        if (selectedLibraryEntry && isEntryOpenable(selectedLibraryEntry)) {
-            void openForEntry(selectedLibraryEntry);
-        } else if (currentSession) {
-            void reloadCurrentSession();
+        const sel = getActiveSelectedEntry();
+        if (isEntryOpenable(sel)) {
+            void openForEntry(sel);
         }
     });
 
@@ -576,10 +744,14 @@ export function createEditorHost({ exportModal, transport }) {
         },
         close,
         isOpen: () => opened,
+        isExternallyLocked: () => isExternallyLocked,
+        isProjectExternallyLocked: (pid) => externalLocks.has(Number(pid)),
         getCurrentSession: () => currentSession,
+        getRestorableEditorState,
         setStatus,
         setTrackInfo,
         setDirty,
+        save: saveCurrentProjectSession,
         openExportModal(options) {
             exportModal?.openExportModal?.(options);
         },
@@ -592,6 +764,7 @@ export function createEditorHost({ exportModal, transport }) {
         refresh: () => api.refresh(),
     };
 
+    connectLockEvents();
     updateToggleButton();
     return api;
 }

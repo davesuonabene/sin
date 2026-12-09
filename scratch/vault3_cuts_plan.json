@@ -1,0 +1,5141 @@
+[
+  {
+    "proj_id": 4712,
+    "mt_id": 4259,
+    "old_title": "260720_194457 park-kids",
+    "new_title": "260720_194457 park-kids",
+    "bpm": null,
+    "key": null,
+    "tags": [
+      "Field Recording",
+      "Urban",
+      "Ambience",
+      "Voice",
+      "One-Shot",
+      "Loop"
+    ],
+    "snapshot_count": 5,
+    "snapshots": [
+      {
+        "id": "cut-01-bed",
+        "label": "Bed 1: Mid Tonal Steady Bed (16.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 5.32,
+          "end_sec": 21.32,
+          "duration_sec": 16.0,
+          "cent_hz": 878,
+          "flatness": 0.022,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-shot",
+        "label": "Shot 1: Deep Tonal Hit (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 12.52,
+          "end_sec": 12.77,
+          "duration_sec": 0.25,
+          "cent_hz": 474,
+          "flatness": 0.031,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-03-shot",
+        "label": "Shot 2: Balanced Mid Hit (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 29.27,
+          "end_sec": 29.52,
+          "duration_sec": 0.25,
+          "cent_hz": 1009,
+          "flatness": 0.047,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-04-bed",
+        "label": "Bed 2: Mid Tonal Active Bed (16.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 34.58,
+          "end_sec": 50.58,
+          "duration_sec": 16.0,
+          "cent_hz": 904,
+          "flatness": 0.022,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-05-shot",
+        "label": "Shot 3: Mid Tonal Hit (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 36.48,
+          "end_sec": 36.73,
+          "duration_sec": 0.25,
+          "cent_hz": 796,
+          "flatness": 0.031,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  },
+  {
+    "proj_id": 4713,
+    "mt_id": 4255,
+    "old_title": "260720_194118 park-busy",
+    "new_title": "260720_194118 park-busy",
+    "bpm": null,
+    "key": null,
+    "tags": [
+      "Field Recording",
+      "Urban",
+      "Ambience",
+      "One-Shot",
+      "Loop"
+    ],
+    "snapshot_count": 6,
+    "snapshots": [
+      {
+        "id": "cut-01-shot",
+        "label": "Shot 1: Deep Tonal Hit (0.7s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 16.47,
+          "end_sec": 17.14,
+          "duration_sec": 0.67,
+          "cent_hz": 452,
+          "flatness": 0.007,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-bed",
+        "label": "Bed 1: Mid Tonal Active Bed (16.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 82.46,
+          "end_sec": 98.46,
+          "duration_sec": 16.0,
+          "cent_hz": 676,
+          "flatness": 0.011,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-03-bed",
+        "label": "Bed 2: Mid Tonal Alt Texture (16.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 95.761,
+          "end_sec": 111.76,
+          "duration_sec": 16.0,
+          "cent_hz": 785,
+          "flatness": 0.011,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-04-shot",
+        "label": "Shot 2: Deep Tonal Hit (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 125.32,
+          "end_sec": 125.57,
+          "duration_sec": 0.25,
+          "cent_hz": 291,
+          "flatness": 0.008,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-05-shot",
+        "label": "Shot 3: Deep Tonal Hit (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 140.799,
+          "end_sec": 141.05,
+          "duration_sec": 0.25,
+          "cent_hz": 427,
+          "flatness": 0.013,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-06-bed",
+        "label": "Bed 3: Mid Tonal Steady Bed (16.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 148.96,
+          "end_sec": 164.96,
+          "duration_sec": 16.0,
+          "cent_hz": 773,
+          "flatness": 0.01,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  },
+  {
+    "proj_id": 4714,
+    "mt_id": 4419,
+    "old_title": "260817_224622 fire",
+    "new_title": "260817_224622 fire",
+    "bpm": null,
+    "key": null,
+    "tags": [
+      "Field Recording",
+      "Nature",
+      "Fire",
+      "Ambience",
+      "One-Shot",
+      "Loop"
+    ],
+    "snapshot_count": 6,
+    "snapshots": [
+      {
+        "id": "cut-01-bed",
+        "label": "Bed 1: Crisp Brittle Steady Bed (16.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 39.9,
+          "end_sec": 55.9,
+          "duration_sec": 16.0,
+          "cent_hz": 5032,
+          "flatness": 0.323,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-bed",
+        "label": "Bed 2: Textured Air Active Bed (16.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 53.2,
+          "end_sec": 69.2,
+          "duration_sec": 16.0,
+          "cent_hz": 3133,
+          "flatness": 0.259,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-03-shot",
+        "label": "Shot 1: Crisp Brittle Snap/Click (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 99.66,
+          "end_sec": 99.91,
+          "duration_sec": 0.25,
+          "cent_hz": 6624,
+          "flatness": 0.42,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-04-shot",
+        "label": "Shot 2: Crisp Brittle Snap/Click (0.3s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 116.68,
+          "end_sec": 116.95,
+          "duration_sec": 0.27,
+          "cent_hz": 4896,
+          "flatness": 0.446,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-05-shot",
+        "label": "Shot 3: Crisp Brittle Snap/Click (0.3s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 132.77,
+          "end_sec": 133.05,
+          "duration_sec": 0.28,
+          "cent_hz": 4667,
+          "flatness": 0.387,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-06-bed",
+        "label": "Bed 3: Textured Air Alt Texture (16.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 162.26,
+          "end_sec": 178.26,
+          "duration_sec": 16.0,
+          "cent_hz": 3076,
+          "flatness": 0.256,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  },
+  {
+    "proj_id": 4715,
+    "mt_id": 4396,
+    "old_title": "260817_150711 forest",
+    "new_title": "260817_150711 forest",
+    "bpm": null,
+    "key": null,
+    "tags": [
+      "Field Recording",
+      "Nature",
+      "One-Shot"
+    ],
+    "snapshot_count": 8,
+    "snapshots": [
+      {
+        "id": "cut-01-bed",
+        "label": "Bed 1: Crisp Brittle Steady Bed (10.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 0.003,
+          "end_sec": 10.0,
+          "duration_sec": 10.0,
+          "cent_hz": 4335,
+          "flatness": 0.344,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-shot",
+        "label": "Shot 1: Crisp Brittle Snap/Click (0.3s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 3.85,
+          "end_sec": 4.18,
+          "duration_sec": 0.33,
+          "cent_hz": 4199,
+          "flatness": 0.377,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-03-phrase",
+        "label": "Phrase 1: Balanced Mid Forest (8.6s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 5.39,
+          "end_sec": 14.0,
+          "duration_sec": 8.61,
+          "cent_hz": 1965,
+          "flatness": 0.137,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-04-shot",
+        "label": "Shot 2: Deep Tonal Hit (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 6.31,
+          "end_sec": 6.56,
+          "duration_sec": 0.25,
+          "cent_hz": 497,
+          "flatness": 0.034,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-05-shot",
+        "label": "Shot 3: Deep Tonal Hit (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 13.53,
+          "end_sec": 13.78,
+          "duration_sec": 0.25,
+          "cent_hz": 285,
+          "flatness": 0.001,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-06-shot",
+        "label": "Shot 4: Balanced Mid Hit (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 14.542,
+          "end_sec": 14.791,
+          "duration_sec": 0.25,
+          "cent_hz": 1651,
+          "flatness": 0.204,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-07-phrase",
+        "label": "Phrase 2: Balanced Mid Forest (4.3s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 14.751,
+          "end_sec": 19.04,
+          "duration_sec": 4.29,
+          "cent_hz": 2200,
+          "flatness": 0.116,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-08-shot",
+        "label": "Shot 5: Balanced Mid Hit (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 16.02,
+          "end_sec": 16.27,
+          "duration_sec": 0.25,
+          "cent_hz": 817,
+          "flatness": 0.044,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  },
+  {
+    "proj_id": 4716,
+    "mt_id": 4452,
+    "old_title": "260817_230016 fire",
+    "new_title": "260817_230016 fire",
+    "bpm": null,
+    "key": null,
+    "tags": [
+      "Field Recording",
+      "Nature",
+      "Fire",
+      "Ambience",
+      "One-Shot",
+      "Loop"
+    ],
+    "snapshot_count": 5,
+    "snapshots": [
+      {
+        "id": "cut-01-bed",
+        "label": "Bed 1: Deep Punchy Steady Bed (10.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 0.003,
+          "end_sec": 10.0,
+          "duration_sec": 10.0,
+          "cent_hz": 875,
+          "flatness": 0.072,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-bed",
+        "label": "Bed 2: Deep Punchy Active Bed (10.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 11.62,
+          "end_sec": 21.62,
+          "duration_sec": 10.0,
+          "cent_hz": 844,
+          "flatness": 0.07,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-03-shot",
+        "label": "Shot 1: Balanced Mid Hit (0.3s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 12.051,
+          "end_sec": 12.39,
+          "duration_sec": 0.34,
+          "cent_hz": 2535,
+          "flatness": 0.241,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-04-shot",
+        "label": "Shot 2: Deep Punchy Hit (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 18.21,
+          "end_sec": 18.46,
+          "duration_sec": 0.25,
+          "cent_hz": 542,
+          "flatness": 0.058,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-05-shot",
+        "label": "Shot 3: Textured Air Snap/Click (0.4s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 29.32,
+          "end_sec": 29.761,
+          "duration_sec": 0.44,
+          "cent_hz": 3078,
+          "flatness": 0.338,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  },
+  {
+    "proj_id": 4717,
+    "mt_id": 4407,
+    "old_title": "260817_151054 birds",
+    "new_title": "260817_151054 birds",
+    "bpm": null,
+    "key": null,
+    "tags": [
+      "Field Recording",
+      "Nature",
+      "Birds",
+      "Ambience",
+      "One-Shot",
+      "Loop"
+    ],
+    "snapshot_count": 6,
+    "snapshots": [
+      {
+        "id": "cut-01-shot",
+        "label": "Shot 1: Balanced Mid Hit (0.9s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 0.05,
+          "end_sec": 1.0,
+          "duration_sec": 0.95,
+          "cent_hz": 1006,
+          "flatness": 0.047,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-bed",
+        "label": "Bed 1: Textured Air Active Bed (16.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 21.28,
+          "end_sec": 37.28,
+          "duration_sec": 16.0,
+          "cent_hz": 3549,
+          "flatness": 0.298,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-03-bed",
+        "label": "Bed 2: Crisp Brittle Alt Texture (16.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 79.8,
+          "end_sec": 95.8,
+          "duration_sec": 16.0,
+          "cent_hz": 4113,
+          "flatness": 0.377,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-04-bed",
+        "label": "Bed 3: Balanced Mid Steady Bed (16.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 154.28,
+          "end_sec": 170.28,
+          "duration_sec": 16.0,
+          "cent_hz": 1658,
+          "flatness": 0.108,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-05-shot",
+        "label": "Shot 2: Crisp High Snap/Click (0.3s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 216.72,
+          "end_sec": 217.0,
+          "duration_sec": 0.28,
+          "cent_hz": 4302,
+          "flatness": 0.094,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-06-shot",
+        "label": "Shot 3: Crisp Brittle Snap/Click (0.4s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 452.95,
+          "end_sec": 453.33,
+          "duration_sec": 0.38,
+          "cent_hz": 8461,
+          "flatness": 0.421,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  },
+  {
+    "proj_id": 4718,
+    "mt_id": 4427,
+    "old_title": "260817_225227 fire",
+    "new_title": "260817_225227 fire",
+    "bpm": null,
+    "key": null,
+    "tags": [
+      "Field Recording",
+      "Nature",
+      "Fire",
+      "Ambience",
+      "One-Shot",
+      "Loop"
+    ],
+    "snapshot_count": 5,
+    "snapshots": [
+      {
+        "id": "cut-01-shot",
+        "label": "Shot 1: Crisp Brittle Snap/Click (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 16.42,
+          "end_sec": 16.669,
+          "duration_sec": 0.25,
+          "cent_hz": 6538,
+          "flatness": 0.463,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-bed",
+        "label": "Bed 1: Crisp Brittle Active Bed (16.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 37.24,
+          "end_sec": 53.24,
+          "duration_sec": 16.0,
+          "cent_hz": 5292,
+          "flatness": 0.331,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-03-shot",
+        "label": "Shot 2: Crisp Brittle Snap/Click (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 50.8,
+          "end_sec": 51.05,
+          "duration_sec": 0.25,
+          "cent_hz": 5872,
+          "flatness": 0.374,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-04-shot",
+        "label": "Shot 3: Crisp Brittle Snap/Click (0.4s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 58.26,
+          "end_sec": 58.63,
+          "duration_sec": 0.37,
+          "cent_hz": 7783,
+          "flatness": 0.414,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-05-bed",
+        "label": "Bed 2: Deep Punchy Steady Bed (16.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 61.18,
+          "end_sec": 77.18,
+          "duration_sec": 16.0,
+          "cent_hz": 2569,
+          "flatness": 0.179,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  },
+  {
+    "proj_id": 4719,
+    "mt_id": 4413,
+    "old_title": "260817_151957 field sounds",
+    "new_title": "260817_151957 field sounds",
+    "bpm": 125.0,
+    "key": null,
+    "tags": [
+      "Field Recording",
+      "Rhythmic",
+      "One-Shot"
+    ],
+    "snapshot_count": 8,
+    "snapshots": [
+      {
+        "id": "cut-01-shot",
+        "label": "Shot 1: Balanced Mid Hit (0.5s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 0.003,
+          "end_sec": 0.48,
+          "duration_sec": 0.48,
+          "cent_hz": 2539,
+          "flatness": 0.136,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-phrase",
+        "label": "Phrase 1: Balanced Mid Field Sounds (3.0s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 0.003,
+          "end_sec": 3.01,
+          "duration_sec": 3.01,
+          "cent_hz": 2345,
+          "flatness": 0.14,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-03-shot",
+        "label": "Shot 2: Crisp Brittle Snap/Click (1.0s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 61.07,
+          "end_sec": 62.05,
+          "duration_sec": 0.98,
+          "cent_hz": 8193,
+          "flatness": 0.414,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-04-bed",
+        "label": "Bed 1: Balanced Mid Alt Texture (16.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 218.12,
+          "end_sec": 234.12,
+          "duration_sec": 16.0,
+          "cent_hz": 2084,
+          "flatness": 0.123,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-05-phrase",
+        "label": "Phrase 2: Balanced Mid Field Sounds (15.6s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 257.49,
+          "end_sec": 273.05,
+          "duration_sec": 15.56,
+          "cent_hz": 2031,
+          "flatness": 0.135,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-06-bed",
+        "label": "Bed 2: Crisp High Active Bed (16.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 369.74,
+          "end_sec": 385.74,
+          "duration_sec": 16.0,
+          "cent_hz": 3020,
+          "flatness": 0.248,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-07-bed",
+        "label": "Bed 3: Balanced Mid Steady Bed (16.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 383.04,
+          "end_sec": 399.04,
+          "duration_sec": 16.0,
+          "cent_hz": 1139,
+          "flatness": 0.077,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-08-phrase",
+        "label": "Phrase 3: Balanced Mid Field Sounds (14.3s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 389.29,
+          "end_sec": 403.59,
+          "duration_sec": 14.3,
+          "cent_hz": 921,
+          "flatness": 0.051,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  },
+  {
+    "proj_id": 4720,
+    "mt_id": 4327,
+    "old_title": "260816_152819 footsteps",
+    "new_title": "260816_152819 footsteps",
+    "bpm": null,
+    "key": null,
+    "tags": [
+      "Field Recording",
+      "Foley",
+      "Percussion",
+      "One-Shot",
+      "Loop"
+    ],
+    "snapshot_count": 4,
+    "snapshots": [
+      {
+        "id": "cut-01-phrase",
+        "label": "Phrase 1: Crisp Brittle Footsteps (8.7s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 0.34,
+          "end_sec": 9.0,
+          "duration_sec": 8.66,
+          "cent_hz": 5658,
+          "flatness": 0.398,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-bed",
+        "label": "Bed 1: Crisp Brittle Steady Bed (6.5s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 2.16,
+          "end_sec": 8.64,
+          "duration_sec": 6.48,
+          "cent_hz": 5070,
+          "flatness": 0.386,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-03-shot",
+        "label": "Shot 1: Deep Tonal Hit (0.6s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 4.87,
+          "end_sec": 5.5,
+          "duration_sec": 0.63,
+          "cent_hz": 165,
+          "flatness": 0.016,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-04-shot",
+        "label": "Shot 2: Textured Air Snap/Click (0.6s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 6.1,
+          "end_sec": 6.69,
+          "duration_sec": 0.59,
+          "cent_hz": 3016,
+          "flatness": 0.368,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  },
+  {
+    "proj_id": 6070,
+    "mt_id": 4247,
+    "old_title": "260719_220242 cicada",
+    "new_title": "260719_220242 cicada",
+    "bpm": null,
+    "key": null,
+    "tags": [
+      "Field Recording",
+      "Nature",
+      "Insects",
+      "Ambience",
+      "Loop",
+      "One-Shot"
+    ],
+    "snapshot_count": 6,
+    "snapshots": [
+      {
+        "id": "cut-01-shot",
+        "label": "Shot 1: Deep Tonal Hit (1.0s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 2.64,
+          "end_sec": 3.64,
+          "duration_sec": 1.0,
+          "cent_hz": 197,
+          "flatness": 0.005,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-shot",
+        "label": "Shot 2: Deep Punchy Hit (1.3s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 22.67,
+          "end_sec": 24.01,
+          "duration_sec": 1.34,
+          "cent_hz": 388,
+          "flatness": 0.04,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-03-shot",
+        "label": "Shot 3: Deep Punchy Hit (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 32.429,
+          "end_sec": 32.68,
+          "duration_sec": 0.25,
+          "cent_hz": 339,
+          "flatness": 0.06,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-04-bed",
+        "label": "Bed 1: Balanced Mid Alt Texture (16.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 39.9,
+          "end_sec": 55.9,
+          "duration_sec": 16.0,
+          "cent_hz": 1327,
+          "flatness": 0.075,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-05-bed",
+        "label": "Bed 2: Balanced Mid Steady Bed (16.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 111.72,
+          "end_sec": 127.72,
+          "duration_sec": 16.0,
+          "cent_hz": 1305,
+          "flatness": 0.087,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-06-bed",
+        "label": "Bed 3: Balanced Mid Active Bed (16.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 125.021,
+          "end_sec": 141.02,
+          "duration_sec": 16.0,
+          "cent_hz": 1455,
+          "flatness": 0.099,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  },
+  {
+    "proj_id": 6071,
+    "mt_id": 4267,
+    "old_title": "260721_194345 calm-road",
+    "new_title": "260721_194345 calm-road",
+    "bpm": null,
+    "key": null,
+    "tags": [
+      "Field Recording",
+      "Urban",
+      "Ambience",
+      "One-Shot",
+      "Loop"
+    ],
+    "snapshot_count": 5,
+    "snapshots": [
+      {
+        "id": "cut-01-bed",
+        "label": "Bed 1: Balanced Mid Active Bed (16.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 0.003,
+          "end_sec": 16.0,
+          "duration_sec": 16.0,
+          "cent_hz": 1697,
+          "flatness": 0.115,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-shot",
+        "label": "Shot 1: Deep Punchy Hit (0.3s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 17.97,
+          "end_sec": 18.25,
+          "duration_sec": 0.28,
+          "cent_hz": 573,
+          "flatness": 0.052,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-03-bed",
+        "label": "Bed 2: Balanced Mid Steady Bed (16.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 61.18,
+          "end_sec": 77.18,
+          "duration_sec": 16.0,
+          "cent_hz": 1281,
+          "flatness": 0.092,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-04-shot",
+        "label": "Shot 2: Deep Tonal Hit (0.7s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 65.78,
+          "end_sec": 66.449,
+          "duration_sec": 0.67,
+          "cent_hz": 225,
+          "flatness": 0.006,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-05-shot",
+        "label": "Shot 3: Balanced Mid Hit (0.3s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 83.13,
+          "end_sec": 83.45,
+          "duration_sec": 0.32,
+          "cent_hz": 1695,
+          "flatness": 0.074,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  },
+  {
+    "proj_id": 6072,
+    "mt_id": 4275,
+    "old_title": "260726_233930 trumpet-di-carlo",
+    "new_title": "260726_233930 trumpet-di-carlo",
+    "bpm": 83.3,
+    "key": "B Minor",
+    "tags": [
+      "Field Recording",
+      "Acoustic",
+      "Tonal",
+      "Melodic",
+      "Brass",
+      "Rhythmic",
+      "One-Shot"
+    ],
+    "snapshot_count": 8,
+    "snapshots": [
+      {
+        "id": "cut-01-shot",
+        "label": "Shot 1: Mid Tonal Hit (0.4s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 37.979,
+          "end_sec": 38.37,
+          "duration_sec": 0.39,
+          "cent_hz": 1081,
+          "flatness": 0.001,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-shot",
+        "label": "Shot 2: Mid Tonal Hit (0.4s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 82.33,
+          "end_sec": 82.69,
+          "duration_sec": 0.36,
+          "cent_hz": 716,
+          "flatness": 0.0,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-03-phrase",
+        "label": "Phrase 1: Mid Tonal Trumpet (10.9s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 143.11,
+          "end_sec": 154.003,
+          "duration_sec": 10.89,
+          "cent_hz": 1099,
+          "flatness": 0.0,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-04-phrase",
+        "label": "Phrase 2: Mid Tonal Trumpet (7.2s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 156.767,
+          "end_sec": 163.95,
+          "duration_sec": 7.18,
+          "cent_hz": 1326,
+          "flatness": 0.001,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-05-shot",
+        "label": "Shot 3: Mid Tonal Hit (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 167.88,
+          "end_sec": 168.13,
+          "duration_sec": 0.25,
+          "cent_hz": 1110,
+          "flatness": 0.012,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-06-shot",
+        "label": "Shot 4: Mid Tonal Hit (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 301.91,
+          "end_sec": 302.16,
+          "duration_sec": 0.25,
+          "cent_hz": 1081,
+          "flatness": 0.004,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-07-phrase",
+        "label": "Phrase 3: Mid Tonal Trumpet (10.3s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 304.05,
+          "end_sec": 314.39,
+          "duration_sec": 10.34,
+          "cent_hz": 1193,
+          "flatness": 0.003,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-08-shot",
+        "label": "Shot 5: Mid Tonal Hit (0.3s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 397.58,
+          "end_sec": 397.887,
+          "duration_sec": 0.31,
+          "cent_hz": 1300,
+          "flatness": 0.001,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  },
+  {
+    "proj_id": 6073,
+    "mt_id": 4278,
+    "old_title": "260726_234933 massi-di-carlo",
+    "new_title": "260726_234933 massi-di-carlo",
+    "bpm": 109.1,
+    "key": "E Major",
+    "tags": [
+      "Field Recording",
+      "Acoustic",
+      "Tonal",
+      "Melodic",
+      "Rhythmic",
+      "One-Shot"
+    ],
+    "snapshot_count": 8,
+    "snapshots": [
+      {
+        "id": "cut-01-shot",
+        "label": "Shot 1: Deep Punchy Hit (0.3s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 4.79,
+          "end_sec": 5.061,
+          "duration_sec": 0.27,
+          "cent_hz": 178,
+          "flatness": 0.044,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-phrase",
+        "label": "Phrase 1: Mid Tonal Massi (15.7s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 115.559,
+          "end_sec": 131.22,
+          "duration_sec": 15.66,
+          "cent_hz": 1523,
+          "flatness": 0.001,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-03-bed",
+        "label": "Bed 1: Mid Tonal Steady Bed (16.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 138.319,
+          "end_sec": 154.32,
+          "duration_sec": 16.0,
+          "cent_hz": 1444,
+          "flatness": 0.001,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-04-bed",
+        "label": "Bed 2: Mid Tonal Alt Texture (16.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 172.9,
+          "end_sec": 188.9,
+          "duration_sec": 16.0,
+          "cent_hz": 656,
+          "flatness": 0.003,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-05-phrase",
+        "label": "Phrase 2: Mid Tonal Massi (14.3s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 180.8,
+          "end_sec": 195.1,
+          "duration_sec": 14.3,
+          "cent_hz": 573,
+          "flatness": 0.003,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-06-shot",
+        "label": "Shot 2: Mid Tonal Hit (0.3s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 306.2,
+          "end_sec": 306.49,
+          "duration_sec": 0.29,
+          "cent_hz": 994,
+          "flatness": 0.001,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-07-bed",
+        "label": "Bed 3: Mid Tonal Active Bed (16.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 335.16,
+          "end_sec": 351.16,
+          "duration_sec": 16.0,
+          "cent_hz": 1301,
+          "flatness": 0.0,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-08-phrase",
+        "label": "Phrase 3: Mid Tonal Massi (14.3s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 497.581,
+          "end_sec": 511.88,
+          "duration_sec": 14.3,
+          "cent_hz": 938,
+          "flatness": 0.001,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  },
+  {
+    "proj_id": 6074,
+    "mt_id": 4286,
+    "old_title": "260727_213939 night-cicada",
+    "new_title": "260727_213939 night-cicada",
+    "bpm": null,
+    "key": null,
+    "tags": [
+      "Field Recording",
+      "Nature",
+      "Insects",
+      "Ambience",
+      "Loop",
+      "One-Shot"
+    ],
+    "snapshot_count": 6,
+    "snapshots": [
+      {
+        "id": "cut-01-shot",
+        "label": "Shot 1: Balanced Mid Hit (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 1.321,
+          "end_sec": 1.569,
+          "duration_sec": 0.25,
+          "cent_hz": 917,
+          "flatness": 0.086,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-bed",
+        "label": "Bed 1: Balanced Mid Steady Bed (16.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 31.92,
+          "end_sec": 47.92,
+          "duration_sec": 16.0,
+          "cent_hz": 1052,
+          "flatness": 0.056,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-03-bed",
+        "label": "Bed 2: Deep Punchy Active Bed (16.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 106.4,
+          "end_sec": 122.4,
+          "duration_sec": 16.0,
+          "cent_hz": 757,
+          "flatness": 0.048,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-04-shot",
+        "label": "Shot 2: Textured Air Snap/Click (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 268.13,
+          "end_sec": 268.381,
+          "duration_sec": 0.25,
+          "cent_hz": 3480,
+          "flatness": 0.321,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-05-bed",
+        "label": "Bed 3: Balanced Mid Alt Texture (16.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 287.28,
+          "end_sec": 303.28,
+          "duration_sec": 16.0,
+          "cent_hz": 1075,
+          "flatness": 0.057,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-06-shot",
+        "label": "Shot 3: Crisp High Snap/Click (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 697.02,
+          "end_sec": 697.27,
+          "duration_sec": 0.25,
+          "cent_hz": 3392,
+          "flatness": 0.248,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  },
+  {
+    "proj_id": 6075,
+    "mt_id": 4305,
+    "old_title": "260731_113508 rhythm-and-rocks",
+    "new_title": "260731_113508 rhythm-and-rocks",
+    "bpm": 153.8,
+    "key": null,
+    "tags": [
+      "Field Recording",
+      "Nature",
+      "Foley",
+      "Percussion",
+      "One-Shot",
+      "Rhythmic"
+    ],
+    "snapshot_count": 8,
+    "snapshots": [
+      {
+        "id": "cut-01-shot",
+        "label": "Shot 1: Deep Tonal Hit (0.4s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 0.049,
+          "end_sec": 0.43,
+          "duration_sec": 0.38,
+          "cent_hz": 541,
+          "flatness": 0.028,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-phrase",
+        "label": "Phrase 1: Deep Punchy Rhythm And Rocks (2.1s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 36.12,
+          "end_sec": 38.18,
+          "duration_sec": 2.06,
+          "cent_hz": 736,
+          "flatness": 0.063,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-03-phrase",
+        "label": "Phrase 2: Balanced Mid Rhythm And Rocks (4.2s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 121.51,
+          "end_sec": 125.72,
+          "duration_sec": 4.21,
+          "cent_hz": 1032,
+          "flatness": 0.073,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-04-shot",
+        "label": "Shot 2: Deep Tonal Hit (0.3s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 139.09,
+          "end_sec": 139.44,
+          "duration_sec": 0.35,
+          "cent_hz": 122,
+          "flatness": 0.007,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-05-phrase",
+        "label": "Phrase 3: Deep Tonal Rhythm And Rocks (14.3s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 151.84,
+          "end_sec": 166.139,
+          "duration_sec": 14.3,
+          "cent_hz": 420,
+          "flatness": 0.004,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-06-shot",
+        "label": "Shot 3: Deep Tonal Hit (0.5s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 198.4,
+          "end_sec": 198.871,
+          "duration_sec": 0.47,
+          "cent_hz": 126,
+          "flatness": 0.003,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-07-shot",
+        "label": "Shot 4: Deep Tonal Hit (0.3s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 266.11,
+          "end_sec": 266.41,
+          "duration_sec": 0.3,
+          "cent_hz": 104,
+          "flatness": 0.003,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-08-shot",
+        "label": "Shot 5: Deep Tonal Hit (0.3s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 281.39,
+          "end_sec": 281.68,
+          "duration_sec": 0.29,
+          "cent_hz": 120,
+          "flatness": 0.007,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  },
+  {
+    "proj_id": 6076,
+    "mt_id": 4330,
+    "old_title": "260816_152853 rain-forest",
+    "new_title": "260816_152853 rain-forest",
+    "bpm": null,
+    "key": null,
+    "tags": [
+      "Field Recording",
+      "Nature",
+      "Rain",
+      "Ambience",
+      "Loop",
+      "One-Shot"
+    ],
+    "snapshot_count": 3,
+    "snapshots": [
+      {
+        "id": "cut-01-shot",
+        "label": "Shot 1: Deep Punchy Hit (0.4s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 0.02,
+          "end_sec": 0.42,
+          "duration_sec": 0.4,
+          "cent_hz": 554,
+          "flatness": 0.193,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-bed",
+        "label": "Bed 1: Crisp Brittle Steady Bed (10.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 6.64,
+          "end_sec": 16.64,
+          "duration_sec": 10.0,
+          "cent_hz": 4043,
+          "flatness": 0.373,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-03-shot",
+        "label": "Shot 2: Crisp Brittle Snap/Click (0.3s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 17.42,
+          "end_sec": 17.76,
+          "duration_sec": 0.34,
+          "cent_hz": 5154,
+          "flatness": 0.453,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  },
+  {
+    "proj_id": 6077,
+    "mt_id": 4348,
+    "old_title": "260816_161340 rock perc",
+    "new_title": "260816_161340 rock perc",
+    "bpm": null,
+    "key": null,
+    "tags": [
+      "Field Recording",
+      "Foley",
+      "Percussion",
+      "One-Shot"
+    ],
+    "snapshot_count": 8,
+    "snapshots": [
+      {
+        "id": "cut-01-phrase",
+        "label": "Phrase 1: Deep Punchy Rock Perc (2.6s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 1.79,
+          "end_sec": 4.42,
+          "duration_sec": 2.63,
+          "cent_hz": 1183,
+          "flatness": 0.222,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-shot",
+        "label": "Shot 1: Crisp High Snap/Click (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 5.92,
+          "end_sec": 6.17,
+          "duration_sec": 0.25,
+          "cent_hz": 3775,
+          "flatness": 0.119,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-03-shot",
+        "label": "Shot 2: Crisp High Snap/Click (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 9.68,
+          "end_sec": 9.93,
+          "duration_sec": 0.25,
+          "cent_hz": 6255,
+          "flatness": 0.21,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-04-shot",
+        "label": "Shot 3: Crisp Brittle Snap/Click (0.3s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 14.241,
+          "end_sec": 14.52,
+          "duration_sec": 0.28,
+          "cent_hz": 5976,
+          "flatness": 0.441,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-05-phrase",
+        "label": "Phrase 2: Deep Punchy Rock Perc (2.1s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 16.68,
+          "end_sec": 18.79,
+          "duration_sec": 2.11,
+          "cent_hz": 413,
+          "flatness": 0.061,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-06-phrase",
+        "label": "Phrase 3: Textured Air Rock Perc (4.3s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 19.93,
+          "end_sec": 24.25,
+          "duration_sec": 4.32,
+          "cent_hz": 2015,
+          "flatness": 0.297,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-07-shot",
+        "label": "Shot 4: Deep Tonal Hit (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 25.98,
+          "end_sec": 26.23,
+          "duration_sec": 0.25,
+          "cent_hz": 135,
+          "flatness": 0.01,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-08-shot",
+        "label": "Shot 5: Textured Air Snap/Click (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 28.5,
+          "end_sec": 28.75,
+          "duration_sec": 0.25,
+          "cent_hz": 3645,
+          "flatness": 0.341,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  },
+  {
+    "proj_id": 6078,
+    "mt_id": 4416,
+    "old_title": "260817_162600 snare",
+    "new_title": "260817_162600 snare",
+    "bpm": null,
+    "key": null,
+    "tags": [
+      "Field Recording",
+      "Foley",
+      "Percussion",
+      "One-Shot",
+      "Snare"
+    ],
+    "snapshot_count": 8,
+    "snapshots": [
+      {
+        "id": "cut-01-phrase",
+        "label": "Phrase 1: Crisp Brittle Snare (2.0s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 10.59,
+          "end_sec": 12.58,
+          "duration_sec": 1.99,
+          "cent_hz": 6112,
+          "flatness": 0.415,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-shot",
+        "label": "Shot 1: Deep Tonal Hit (0.3s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 10.75,
+          "end_sec": 11.03,
+          "duration_sec": 0.28,
+          "cent_hz": 344,
+          "flatness": 0.006,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-03-shot",
+        "label": "Shot 2: Mid Tonal Hit (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 31.99,
+          "end_sec": 32.24,
+          "duration_sec": 0.25,
+          "cent_hz": 852,
+          "flatness": 0.021,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-04-shot",
+        "label": "Shot 3: Deep Tonal Hit (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 37.93,
+          "end_sec": 38.18,
+          "duration_sec": 0.25,
+          "cent_hz": 368,
+          "flatness": 0.001,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-05-shot",
+        "label": "Shot 4: Deep Tonal Hit (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 102.32,
+          "end_sec": 102.57,
+          "duration_sec": 0.25,
+          "cent_hz": 352,
+          "flatness": 0.001,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-06-phrase",
+        "label": "Phrase 2: Crisp Brittle Snare (2.0s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 108.31,
+          "end_sec": 110.35,
+          "duration_sec": 2.04,
+          "cent_hz": 5275,
+          "flatness": 0.403,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-07-shot",
+        "label": "Shot 5: Deep Tonal Hit (0.4s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 108.46,
+          "end_sec": 108.83,
+          "duration_sec": 0.37,
+          "cent_hz": 446,
+          "flatness": 0.02,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-08-phrase",
+        "label": "Phrase 3: Balanced Mid Snare (4.9s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 111.08,
+          "end_sec": 115.998,
+          "duration_sec": 4.92,
+          "cent_hz": 1555,
+          "flatness": 0.081,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  },
+  {
+    "proj_id": 6079,
+    "mt_id": 4384,
+    "old_title": "260817_150039 hits",
+    "new_title": "260817_150039 hits",
+    "bpm": null,
+    "key": null,
+    "tags": [
+      "Field Recording",
+      "Foley",
+      "Percussion",
+      "One-Shot"
+    ],
+    "snapshot_count": 8,
+    "snapshots": [
+      {
+        "id": "cut-01-shot",
+        "label": "Shot 1: Crisp Brittle Snap/Click (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 27.96,
+          "end_sec": 28.21,
+          "duration_sec": 0.25,
+          "cent_hz": 5273,
+          "flatness": 0.421,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-phrase",
+        "label": "Phrase 1: Balanced Mid Hits (2.0s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 34.04,
+          "end_sec": 36.05,
+          "duration_sec": 2.01,
+          "cent_hz": 1338,
+          "flatness": 0.106,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-03-shot",
+        "label": "Shot 2: Crisp Brittle Snap/Click (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 44.23,
+          "end_sec": 44.48,
+          "duration_sec": 0.25,
+          "cent_hz": 6263,
+          "flatness": 0.436,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-04-phrase",
+        "label": "Phrase 2: Balanced Mid Hits (2.1s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 46.01,
+          "end_sec": 48.15,
+          "duration_sec": 2.14,
+          "cent_hz": 1377,
+          "flatness": 0.105,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-05-shot",
+        "label": "Shot 3: Crisp Brittle Snap/Click (0.3s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 51.8,
+          "end_sec": 52.07,
+          "duration_sec": 0.27,
+          "cent_hz": 4012,
+          "flatness": 0.307,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-06-shot",
+        "label": "Shot 4: Crisp Brittle Snap/Click (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 57.86,
+          "end_sec": 58.11,
+          "duration_sec": 0.25,
+          "cent_hz": 6632,
+          "flatness": 0.414,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-07-shot",
+        "label": "Shot 5: Crisp Brittle Snap/Click (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 62.34,
+          "end_sec": 62.59,
+          "duration_sec": 0.25,
+          "cent_hz": 5041,
+          "flatness": 0.387,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-08-phrase",
+        "label": "Phrase 3: Textured Air Hits (4.6s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 74.39,
+          "end_sec": 79.0,
+          "duration_sec": 4.61,
+          "cent_hz": 3107,
+          "flatness": 0.27,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  },
+  {
+    "proj_id": 6080,
+    "mt_id": 4472,
+    "old_title": "raining under tree edits",
+    "new_title": "raining under tree edits",
+    "bpm": null,
+    "key": null,
+    "tags": [
+      "Field Recording",
+      "Nature",
+      "Rain",
+      "Ambience",
+      "Loop",
+      "One-Shot"
+    ],
+    "snapshot_count": 5,
+    "snapshots": [
+      {
+        "id": "cut-01-shot",
+        "label": "Shot 1: Crisp Brittle Snap/Click (3.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 3.53,
+          "end_sec": 6.73,
+          "duration_sec": 3.2,
+          "cent_hz": 4524,
+          "flatness": 0.389,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-shot",
+        "label": "Shot 2: Crisp Brittle Snap/Click (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 25.19,
+          "end_sec": 25.44,
+          "duration_sec": 0.25,
+          "cent_hz": 4045,
+          "flatness": 0.397,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-03-bed",
+        "label": "Bed 1: Textured Air Active Bed (16.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 50.54,
+          "end_sec": 66.54,
+          "duration_sec": 16.0,
+          "cent_hz": 3503,
+          "flatness": 0.318,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-04-shot",
+        "label": "Shot 3: Crisp Brittle Snap/Click (0.7s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 50.74,
+          "end_sec": 51.48,
+          "duration_sec": 0.74,
+          "cent_hz": 5111,
+          "flatness": 0.43,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-05-bed",
+        "label": "Bed 2: Crisp Brittle Steady Bed (16.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 63.84,
+          "end_sec": 79.84,
+          "duration_sec": 16.0,
+          "cent_hz": 3823,
+          "flatness": 0.352,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  },
+  {
+    "proj_id": 16756,
+    "mt_id": 4251,
+    "old_title": "260720_192600 edits",
+    "new_title": "260720_192600 dog breathing",
+    "bpm": 133.3,
+    "key": null,
+    "tags": [
+      "Field Recording",
+      "Animal",
+      "Foley",
+      "Breath",
+      "Voice",
+      "Rhythmic",
+      "One-Shot"
+    ],
+    "snapshot_count": 7,
+    "snapshots": [
+      {
+        "id": "cut-01-phrase",
+        "label": "Phrase 1: Deep Tonal Dog Breathing (14.3s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 0.091,
+          "end_sec": 14.389,
+          "duration_sec": 14.3,
+          "cent_hz": 179,
+          "flatness": 0.001,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-shot",
+        "label": "Shot 1: Deep Tonal Hit (0.7s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 0.201,
+          "end_sec": 0.91,
+          "duration_sec": 0.71,
+          "cent_hz": 173,
+          "flatness": 0.0,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-03-shot",
+        "label": "Shot 2: Deep Tonal Hit (0.6s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 4.81,
+          "end_sec": 5.361,
+          "duration_sec": 0.55,
+          "cent_hz": 188,
+          "flatness": 0.0,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-04-shot",
+        "label": "Shot 3: Deep Tonal Hit (0.6s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 14.03,
+          "end_sec": 14.649,
+          "duration_sec": 0.62,
+          "cent_hz": 188,
+          "flatness": 0.0,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-05-shot",
+        "label": "Shot 4: Deep Tonal Hit (0.6s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 45.57,
+          "end_sec": 46.19,
+          "duration_sec": 0.62,
+          "cent_hz": 197,
+          "flatness": 0.009,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-06-shot",
+        "label": "Shot 5: Deep Tonal Hit (0.4s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 53.168,
+          "end_sec": 53.611,
+          "duration_sec": 0.44,
+          "cent_hz": 154,
+          "flatness": 0.005,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-07-phrase",
+        "label": "Phrase 2: Deep Tonal Dog Breathing (2.8s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 54.601,
+          "end_sec": 57.4,
+          "duration_sec": 2.8,
+          "cent_hz": 198,
+          "flatness": 0.004,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  },
+  {
+    "proj_id": 16757,
+    "mt_id": 4263,
+    "old_title": "260720_194554 edits",
+    "new_title": "260720_194554 park-kids-01",
+    "bpm": null,
+    "key": null,
+    "tags": [
+      "Field Recording",
+      "Ambience",
+      "Urban",
+      "Voice",
+      "One-Shot",
+      "Loop"
+    ],
+    "snapshot_count": 5,
+    "snapshots": [
+      {
+        "id": "cut-01-shot",
+        "label": "Shot 1: Mid Tonal Hit (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 1.21,
+          "end_sec": 1.46,
+          "duration_sec": 0.25,
+          "cent_hz": 751,
+          "flatness": 0.017,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-shot",
+        "label": "Shot 2: Mid Tonal Hit (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 20.17,
+          "end_sec": 20.42,
+          "duration_sec": 0.25,
+          "cent_hz": 899,
+          "flatness": 0.021,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-03-shot",
+        "label": "Shot 3: Mid Tonal Hit (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 32.08,
+          "end_sec": 32.33,
+          "duration_sec": 0.25,
+          "cent_hz": 676,
+          "flatness": 0.015,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-04-bed",
+        "label": "Bed 1: Mid Tonal Steady Bed (16.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 34.58,
+          "end_sec": 50.58,
+          "duration_sec": 16.0,
+          "cent_hz": 724,
+          "flatness": 0.006,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-05-bed",
+        "label": "Bed 2: Mid Tonal Active Bed (16.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 47.88,
+          "end_sec": 63.88,
+          "duration_sec": 16.0,
+          "cent_hz": 753,
+          "flatness": 0.01,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  },
+  {
+    "proj_id": 16758,
+    "mt_id": 4271,
+    "old_title": "260721_194513 edits",
+    "new_title": "260721_194513 sparse-events",
+    "bpm": 85.7,
+    "key": null,
+    "tags": [
+      "Field Recording",
+      "Ambience",
+      "Foley",
+      "Rhythmic",
+      "One-Shot"
+    ],
+    "snapshot_count": 7,
+    "snapshots": [
+      {
+        "id": "cut-01-phrase",
+        "label": "Phrase 1: Deep Punchy Sparse Events (2.9s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 3.86,
+          "end_sec": 6.79,
+          "duration_sec": 2.93,
+          "cent_hz": 1014,
+          "flatness": 0.157,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-shot",
+        "label": "Shot 1: Deep Tonal Hit (0.6s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 3.96,
+          "end_sec": 4.55,
+          "duration_sec": 0.59,
+          "cent_hz": 167,
+          "flatness": 0.015,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-03-phrase",
+        "label": "Phrase 2: Deep Punchy Sparse Events (6.8s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 10.17,
+          "end_sec": 16.961,
+          "duration_sec": 6.79,
+          "cent_hz": 397,
+          "flatness": 0.087,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-04-shot",
+        "label": "Shot 2: Deep Tonal Hit (0.6s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 11.11,
+          "end_sec": 11.68,
+          "duration_sec": 0.57,
+          "cent_hz": 128,
+          "flatness": 0.002,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-05-shot",
+        "label": "Shot 3: Textured Air Hit (0.3s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 16.73,
+          "end_sec": 17.04,
+          "duration_sec": 0.31,
+          "cent_hz": 2747,
+          "flatness": 0.317,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-06-shot",
+        "label": "Shot 4: Deep Punchy Hit (0.4s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 27.169,
+          "end_sec": 27.55,
+          "duration_sec": 0.38,
+          "cent_hz": 930,
+          "flatness": 0.147,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-07-shot",
+        "label": "Shot 5: Deep Tonal Hit (0.4s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 30.83,
+          "end_sec": 31.259,
+          "duration_sec": 0.43,
+          "cent_hz": 191,
+          "flatness": 0.008,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  },
+  {
+    "proj_id": 16759,
+    "mt_id": 4282,
+    "old_title": "260727_004951 edits",
+    "new_title": "260727_004951 tonal-phrases",
+    "bpm": 130.4,
+    "key": null,
+    "tags": [
+      "Field Recording",
+      "Acoustic",
+      "Tonal",
+      "Melodic",
+      "Rhythmic",
+      "One-Shot"
+    ],
+    "snapshot_count": 8,
+    "snapshots": [
+      {
+        "id": "cut-01-phrase",
+        "label": "Phrase 1: Mid Tonal Phrases (7.5s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 0.003,
+          "end_sec": 7.52,
+          "duration_sec": 7.52,
+          "cent_hz": 790,
+          "flatness": 0.014,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-phrase",
+        "label": "Phrase 2: Deep Tonal Phrases (2.6s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 8.469,
+          "end_sec": 11.09,
+          "duration_sec": 2.62,
+          "cent_hz": 159,
+          "flatness": 0.01,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-03-shot",
+        "label": "Shot 1: Deep Tonal Hit (0.7s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 8.61,
+          "end_sec": 9.299,
+          "duration_sec": 0.69,
+          "cent_hz": 136,
+          "flatness": 0.004,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-04-shot",
+        "label": "Shot 2: Deep Tonal Hit (0.5s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 15.32,
+          "end_sec": 15.811,
+          "duration_sec": 0.49,
+          "cent_hz": 219,
+          "flatness": 0.008,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-05-phrase",
+        "label": "Phrase 3: Mid Tonal Phrases (5.4s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 64.319,
+          "end_sec": 69.68,
+          "duration_sec": 5.36,
+          "cent_hz": 558,
+          "flatness": 0.003,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-06-shot",
+        "label": "Shot 3: Deep Tonal Hit (0.3s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 65.59,
+          "end_sec": 65.86,
+          "duration_sec": 0.27,
+          "cent_hz": 479,
+          "flatness": 0.002,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-07-shot",
+        "label": "Shot 4: Deep Tonal Hit (0.3s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 69.829,
+          "end_sec": 70.131,
+          "duration_sec": 0.3,
+          "cent_hz": 160,
+          "flatness": 0.021,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-08-shot",
+        "label": "Shot 5: Deep Tonal Hit (0.3s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 75.29,
+          "end_sec": 75.639,
+          "duration_sec": 0.35,
+          "cent_hz": 134,
+          "flatness": 0.02,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  },
+  {
+    "proj_id": 16760,
+    "mt_id": 4290,
+    "old_title": "260728_220329 edits",
+    "new_title": "260728_220329 sparse-calls",
+    "bpm": 83.3,
+    "key": null,
+    "tags": [
+      "Field Recording",
+      "Nature",
+      "Ambience",
+      "Tonal",
+      "Rhythmic",
+      "One-Shot"
+    ],
+    "snapshot_count": 8,
+    "snapshots": [
+      {
+        "id": "cut-01-phrase",
+        "label": "Phrase 1: Deep Tonal Sparse Calls (4.9s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 91.83,
+          "end_sec": 96.69,
+          "duration_sec": 4.86,
+          "cent_hz": 233,
+          "flatness": 0.008,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-shot",
+        "label": "Shot 1: Balanced Mid Hit (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 101.92,
+          "end_sec": 102.17,
+          "duration_sec": 0.25,
+          "cent_hz": 1561,
+          "flatness": 0.148,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-03-shot",
+        "label": "Shot 2: Deep Tonal Hit (0.3s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 349.97,
+          "end_sec": 350.29,
+          "duration_sec": 0.32,
+          "cent_hz": 390,
+          "flatness": 0.022,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-04-shot",
+        "label": "Shot 3: Deep Punchy Hit (0.3s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 406.86,
+          "end_sec": 407.149,
+          "duration_sec": 0.29,
+          "cent_hz": 1035,
+          "flatness": 0.042,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-05-phrase",
+        "label": "Phrase 2: Deep Tonal Sparse Calls (6.1s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 478.07,
+          "end_sec": 484.179,
+          "duration_sec": 6.11,
+          "cent_hz": 359,
+          "flatness": 0.01,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-06-phrase",
+        "label": "Phrase 3: Deep Tonal Sparse Calls (12.0s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 525.03,
+          "end_sec": 537.01,
+          "duration_sec": 11.98,
+          "cent_hz": 201,
+          "flatness": 0.008,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-07-shot",
+        "label": "Shot 4: Textured Air Hit (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 591.47,
+          "end_sec": 591.72,
+          "duration_sec": 0.25,
+          "cent_hz": 2096,
+          "flatness": 0.26,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-08-shot",
+        "label": "Shot 5: Crisp Brittle Snap/Click (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 715.86,
+          "end_sec": 716.11,
+          "duration_sec": 0.25,
+          "cent_hz": 6822,
+          "flatness": 0.416,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  },
+  {
+    "proj_id": 16761,
+    "mt_id": 4293,
+    "old_title": "260730_195618 edits",
+    "new_title": "260730_195618 mixed-ambience",
+    "bpm": null,
+    "key": null,
+    "tags": [
+      "Field Recording",
+      "Nature",
+      "Ambience",
+      "One-Shot"
+    ],
+    "snapshot_count": 8,
+    "snapshots": [
+      {
+        "id": "cut-01-phrase",
+        "label": "Phrase 1: Balanced Mid Mixed Ambience (3.8s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 1.51,
+          "end_sec": 5.31,
+          "duration_sec": 3.8,
+          "cent_hz": 1194,
+          "flatness": 0.083,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-bed",
+        "label": "Bed 1: Deep Punchy Alt Texture (16.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 10.641,
+          "end_sec": 26.641,
+          "duration_sec": 16.0,
+          "cent_hz": 981,
+          "flatness": 0.088,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-03-shot",
+        "label": "Shot 1: Deep Punchy Hit (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 34.21,
+          "end_sec": 34.46,
+          "duration_sec": 0.25,
+          "cent_hz": 1173,
+          "flatness": 0.091,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-04-bed",
+        "label": "Bed 2: Balanced Mid Active Bed (16.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 53.2,
+          "end_sec": 69.2,
+          "duration_sec": 16.0,
+          "cent_hz": 2108,
+          "flatness": 0.165,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-05-shot",
+        "label": "Shot 2: Mid Tonal Hit (0.3s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 58.48,
+          "end_sec": 58.76,
+          "duration_sec": 0.28,
+          "cent_hz": 655,
+          "flatness": 0.003,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-06-phrase",
+        "label": "Phrase 2: Deep Tonal Mixed Ambience (2.4s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 68.14,
+          "end_sec": 70.501,
+          "duration_sec": 2.36,
+          "cent_hz": 523,
+          "flatness": 0.009,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-07-bed",
+        "label": "Bed 3: Balanced Mid Steady Bed (16.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 140.98,
+          "end_sec": 156.98,
+          "duration_sec": 16.0,
+          "cent_hz": 1612,
+          "flatness": 0.123,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-08-phrase",
+        "label": "Phrase 3: Deep Punchy Mixed Ambience (8.8s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 199.22,
+          "end_sec": 208.0,
+          "duration_sec": 8.78,
+          "cent_hz": 863,
+          "flatness": 0.088,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  },
+  {
+    "proj_id": 16762,
+    "mt_id": 4297,
+    "old_title": "260730_195949 edits",
+    "new_title": "260730_195949 sparse-ambience",
+    "bpm": 136.4,
+    "key": null,
+    "tags": [
+      "Field Recording",
+      "Nature",
+      "Ambience",
+      "Rhythmic",
+      "One-Shot"
+    ],
+    "snapshot_count": 8,
+    "snapshots": [
+      {
+        "id": "cut-01-phrase",
+        "label": "Phrase 1: Deep Tonal Sparse Ambience (2.3s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 2.09,
+          "end_sec": 4.43,
+          "duration_sec": 2.34,
+          "cent_hz": 176,
+          "flatness": 0.007,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-shot",
+        "label": "Shot 1: Mid Tonal Hit (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 23.521,
+          "end_sec": 23.77,
+          "duration_sec": 0.25,
+          "cent_hz": 869,
+          "flatness": 0.032,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-03-phrase",
+        "label": "Phrase 2: Deep Punchy Sparse Ambience (3.9s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 38.76,
+          "end_sec": 42.7,
+          "duration_sec": 3.94,
+          "cent_hz": 314,
+          "flatness": 0.038,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-04-shot",
+        "label": "Shot 2: Deep Tonal Hit (0.4s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 38.91,
+          "end_sec": 39.342,
+          "duration_sec": 0.43,
+          "cent_hz": 106,
+          "flatness": 0.0,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-05-bed",
+        "label": "Bed 1: Deep Punchy Active Bed (16.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 138.321,
+          "end_sec": 154.32,
+          "duration_sec": 16.0,
+          "cent_hz": 1008,
+          "flatness": 0.109,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-06-phrase",
+        "label": "Phrase 3: Balanced Mid Sparse Ambience (9.4s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 149.79,
+          "end_sec": 159.151,
+          "duration_sec": 9.36,
+          "cent_hz": 1109,
+          "flatness": 0.103,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-07-bed",
+        "label": "Bed 2: Deep Punchy Steady Bed (16.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 159.601,
+          "end_sec": 175.6,
+          "duration_sec": 16.0,
+          "cent_hz": 670,
+          "flatness": 0.065,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-08-bed",
+        "label": "Bed 3: Deep Punchy Alt Texture (16.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 191.52,
+          "end_sec": 207.52,
+          "duration_sec": 16.0,
+          "cent_hz": 802,
+          "flatness": 0.093,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  },
+  {
+    "proj_id": 16763,
+    "mt_id": 4301,
+    "old_title": "260731_113111 edits",
+    "new_title": "260731_113111 nature-bed",
+    "bpm": null,
+    "key": null,
+    "tags": [
+      "Field Recording",
+      "Nature",
+      "Ambience",
+      "Loop",
+      "One-Shot"
+    ],
+    "snapshot_count": 6,
+    "snapshots": [
+      {
+        "id": "cut-01-bed",
+        "label": "Bed 1: Balanced Mid Active Bed (16.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 61.18,
+          "end_sec": 77.18,
+          "duration_sec": 16.0,
+          "cent_hz": 2219,
+          "flatness": 0.214,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-shot",
+        "label": "Shot 1: Crisp Brittle Snap/Click (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 78.98,
+          "end_sec": 79.23,
+          "duration_sec": 0.25,
+          "cent_hz": 5948,
+          "flatness": 0.391,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-03-shot",
+        "label": "Shot 2: Deep Punchy Hit (0.3s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 96.85,
+          "end_sec": 97.14,
+          "duration_sec": 0.29,
+          "cent_hz": 846,
+          "flatness": 0.135,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-04-bed",
+        "label": "Bed 2: Crisp Brittle Steady Bed (16.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 133.0,
+          "end_sec": 149.0,
+          "duration_sec": 16.0,
+          "cent_hz": 4014,
+          "flatness": 0.309,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-05-bed",
+        "label": "Bed 3: Balanced Mid Alt Texture (16.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 146.3,
+          "end_sec": 162.3,
+          "duration_sec": 16.0,
+          "cent_hz": 2782,
+          "flatness": 0.202,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-06-shot",
+        "label": "Shot 3: Balanced Mid Hit (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 168.82,
+          "end_sec": 169.07,
+          "duration_sec": 0.25,
+          "cent_hz": 1868,
+          "flatness": 0.158,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  },
+  {
+    "proj_id": 16764,
+    "mt_id": 4309,
+    "old_title": "260731_114054 edits",
+    "new_title": "260731_114054 warm-events",
+    "bpm": null,
+    "key": null,
+    "tags": [
+      "Field Recording",
+      "Nature",
+      "Foley",
+      "One-Shot"
+    ],
+    "snapshot_count": 8,
+    "snapshots": [
+      {
+        "id": "cut-01-shot",
+        "label": "Shot 1: Deep Tonal Hit (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 4.27,
+          "end_sec": 4.52,
+          "duration_sec": 0.25,
+          "cent_hz": 119,
+          "flatness": 0.0,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-bed",
+        "label": "Bed 1: Deep Punchy Active Bed (16.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 5.32,
+          "end_sec": 21.32,
+          "duration_sec": 16.0,
+          "cent_hz": 857,
+          "flatness": 0.072,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-03-shot",
+        "label": "Shot 2: Deep Tonal Hit (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 7.13,
+          "end_sec": 7.38,
+          "duration_sec": 0.25,
+          "cent_hz": 129,
+          "flatness": 0.0,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-04-shot",
+        "label": "Shot 3: Deep Tonal Hit (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 15.59,
+          "end_sec": 15.84,
+          "duration_sec": 0.25,
+          "cent_hz": 100,
+          "flatness": 0.004,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-05-bed",
+        "label": "Bed 2: Balanced Mid Steady Bed (16.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 18.62,
+          "end_sec": 34.62,
+          "duration_sec": 16.0,
+          "cent_hz": 756,
+          "flatness": 0.043,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-06-phrase",
+        "label": "Phrase 1: Balanced Mid Warm Events (4.3s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 33.29,
+          "end_sec": 37.58,
+          "duration_sec": 4.29,
+          "cent_hz": 755,
+          "flatness": 0.041,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-07-phrase",
+        "label": "Phrase 2: Mid Tonal Warm Events (6.3s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 38.24,
+          "end_sec": 44.58,
+          "duration_sec": 6.34,
+          "cent_hz": 749,
+          "flatness": 0.033,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-08-phrase",
+        "label": "Phrase 3: Mid Tonal Warm Events (2.3s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 46.74,
+          "end_sec": 49.0,
+          "duration_sec": 2.26,
+          "cent_hz": 593,
+          "flatness": 0.026,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  },
+  {
+    "proj_id": 16765,
+    "mt_id": 4313,
+    "old_title": "260804_052528 edits",
+    "new_title": "260804_052528 sparse-tonal",
+    "bpm": 83.3,
+    "key": null,
+    "tags": [
+      "Field Recording",
+      "Nature",
+      "Tonal",
+      "One-Shot",
+      "Rhythmic"
+    ],
+    "snapshot_count": 7,
+    "snapshots": [
+      {
+        "id": "cut-01-phrase",
+        "label": "Phrase 1: Mid Tonal Sparse (2.9s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 2.46,
+          "end_sec": 5.34,
+          "duration_sec": 2.88,
+          "cent_hz": 714,
+          "flatness": 0.023,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-shot",
+        "label": "Shot 1: Deep Tonal Hit (0.3s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 2.609,
+          "end_sec": 2.89,
+          "duration_sec": 0.28,
+          "cent_hz": 430,
+          "flatness": 0.0,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-03-shot",
+        "label": "Shot 2: Deep Tonal Hit (0.4s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 7.19,
+          "end_sec": 7.59,
+          "duration_sec": 0.4,
+          "cent_hz": 413,
+          "flatness": 0.001,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-04-phrase",
+        "label": "Phrase 2: Deep Tonal Sparse (8.7s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 43.64,
+          "end_sec": 52.37,
+          "duration_sec": 8.73,
+          "cent_hz": 517,
+          "flatness": 0.028,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-05-shot",
+        "label": "Shot 3: Deep Punchy Hit (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 43.949,
+          "end_sec": 44.2,
+          "duration_sec": 0.25,
+          "cent_hz": 433,
+          "flatness": 0.041,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-06-shot",
+        "label": "Shot 4: Deep Tonal Hit (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 47.908,
+          "end_sec": 48.161,
+          "duration_sec": 0.25,
+          "cent_hz": 409,
+          "flatness": 0.001,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-07-shot",
+        "label": "Shot 5: Deep Tonal Hit (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 51.84,
+          "end_sec": 52.091,
+          "duration_sec": 0.25,
+          "cent_hz": 248,
+          "flatness": 0.003,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  },
+  {
+    "proj_id": 16766,
+    "mt_id": 4316,
+    "old_title": "260804_052647 edits",
+    "new_title": "260804_052647 dawn-ambience",
+    "bpm": 139.5,
+    "key": null,
+    "tags": [
+      "Field Recording",
+      "Nature",
+      "Ambience",
+      "Rhythmic",
+      "One-Shot"
+    ],
+    "snapshot_count": 8,
+    "snapshots": [
+      {
+        "id": "cut-01-phrase",
+        "label": "Phrase 1: Mid Tonal Dawn Ambience (9.8s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 0.41,
+          "end_sec": 10.2,
+          "duration_sec": 9.79,
+          "cent_hz": 974,
+          "flatness": 0.019,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-bed",
+        "label": "Bed 1: Mid Tonal Alt Texture (16.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 15.96,
+          "end_sec": 31.96,
+          "duration_sec": 16.0,
+          "cent_hz": 1073,
+          "flatness": 0.028,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-03-bed",
+        "label": "Bed 2: Mid Tonal Steady Bed (16.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 45.22,
+          "end_sec": 61.22,
+          "duration_sec": 16.0,
+          "cent_hz": 986,
+          "flatness": 0.029,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-04-shot",
+        "label": "Shot 1: Deep Tonal Hit (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 50.419,
+          "end_sec": 50.67,
+          "duration_sec": 0.25,
+          "cent_hz": 485,
+          "flatness": 0.014,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-05-phrase",
+        "label": "Phrase 2: Mid Tonal Dawn Ambience (9.1s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 55.14,
+          "end_sec": 64.22,
+          "duration_sec": 9.08,
+          "cent_hz": 963,
+          "flatness": 0.02,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-06-shot",
+        "label": "Shot 2: Deep Tonal Hit (0.3s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 72.571,
+          "end_sec": 72.92,
+          "duration_sec": 0.35,
+          "cent_hz": 259,
+          "flatness": 0.005,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-07-phrase",
+        "label": "Phrase 3: Mid Tonal Dawn Ambience (8.5s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 89.07,
+          "end_sec": 97.53,
+          "duration_sec": 8.46,
+          "cent_hz": 1031,
+          "flatness": 0.026,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-08-bed",
+        "label": "Bed 3: Balanced Mid Active Bed (16.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 93.1,
+          "end_sec": 109.1,
+          "duration_sec": 16.0,
+          "cent_hz": 1008,
+          "flatness": 0.037,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  },
+  {
+    "proj_id": 16767,
+    "mt_id": 4324,
+    "old_title": "260816_152717 edits",
+    "new_title": "260816_152717 foley-bursts",
+    "bpm": 120.0,
+    "key": null,
+    "tags": [
+      "Field Recording",
+      "Foley",
+      "Percussion",
+      "Noise Texture",
+      "Rhythmic",
+      "One-Shot"
+    ],
+    "snapshot_count": 8,
+    "snapshots": [
+      {
+        "id": "cut-01-shot",
+        "label": "Shot 1: Deep Tonal Hit (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 1.64,
+          "end_sec": 1.89,
+          "duration_sec": 0.25,
+          "cent_hz": 144,
+          "flatness": 0.006,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-phrase",
+        "label": "Phrase 1: Deep Punchy Foley Bursts (11.3s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 7.42,
+          "end_sec": 18.76,
+          "duration_sec": 11.34,
+          "cent_hz": 1092,
+          "flatness": 0.145,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-03-shot",
+        "label": "Shot 2: Deep Tonal Hit (0.6s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 14.6,
+          "end_sec": 15.169,
+          "duration_sec": 0.57,
+          "cent_hz": 186,
+          "flatness": 0.023,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-04-phrase",
+        "label": "Phrase 2: Deep Punchy Foley Bursts (6.7s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 34.2,
+          "end_sec": 40.88,
+          "duration_sec": 6.68,
+          "cent_hz": 384,
+          "flatness": 0.061,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-05-shot",
+        "label": "Shot 3: Deep Tonal Hit (0.6s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 35.499,
+          "end_sec": 36.07,
+          "duration_sec": 0.57,
+          "cent_hz": 151,
+          "flatness": 0.003,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-06-shot",
+        "label": "Shot 4: Deep Tonal Hit (0.5s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 40.12,
+          "end_sec": 40.6,
+          "duration_sec": 0.48,
+          "cent_hz": 292,
+          "flatness": 0.03,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-07-shot",
+        "label": "Shot 5: Deep Punchy Hit (0.4s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 43.602,
+          "end_sec": 43.96,
+          "duration_sec": 0.36,
+          "cent_hz": 316,
+          "flatness": 0.048,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-08-phrase",
+        "label": "Phrase 3: Crisp Brittle Foley Bursts (2.7s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 49.97,
+          "end_sec": 52.69,
+          "duration_sec": 2.72,
+          "cent_hz": 5484,
+          "flatness": 0.337,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  },
+  {
+    "proj_id": 16769,
+    "mt_id": 4345,
+    "old_title": "260816_160234 edits",
+    "new_title": "260816_160234 rain-texture",
+    "bpm": null,
+    "key": null,
+    "tags": [
+      "Field Recording",
+      "Nature",
+      "Rain",
+      "Ambience",
+      "Loop",
+      "One-Shot"
+    ],
+    "snapshot_count": 5,
+    "snapshots": [
+      {
+        "id": "cut-01-bed",
+        "label": "Bed 1: Crisp Brittle Steady Bed (16.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 5.32,
+          "end_sec": 21.32,
+          "duration_sec": 16.0,
+          "cent_hz": 6425,
+          "flatness": 0.468,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-shot",
+        "label": "Shot 1: Textured Air Snap/Click (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 25.83,
+          "end_sec": 26.08,
+          "duration_sec": 0.25,
+          "cent_hz": 3429,
+          "flatness": 0.307,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-03-shot",
+        "label": "Shot 2: Textured Air Snap/Click (0.3s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 36.65,
+          "end_sec": 37.0,
+          "duration_sec": 0.35,
+          "cent_hz": 3045,
+          "flatness": 0.333,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-04-bed",
+        "label": "Bed 2: Balanced Mid Active Bed (16.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 45.22,
+          "end_sec": 61.22,
+          "duration_sec": 16.0,
+          "cent_hz": 2637,
+          "flatness": 0.196,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-05-shot",
+        "label": "Shot 3: Balanced Mid Hit (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 48.85,
+          "end_sec": 49.1,
+          "duration_sec": 0.25,
+          "cent_hz": 2424,
+          "flatness": 0.192,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  },
+  {
+    "proj_id": 16770,
+    "mt_id": 4354,
+    "old_title": "260816_165645 edits",
+    "new_title": "260816_165645 field-events",
+    "bpm": null,
+    "key": null,
+    "tags": [
+      "Field Recording",
+      "Nature",
+      "Foley",
+      "One-Shot"
+    ],
+    "snapshot_count": 7,
+    "snapshots": [
+      {
+        "id": "cut-01-shot",
+        "label": "Shot 1: Balanced Mid Hit (0.4s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 0.003,
+          "end_sec": 0.41,
+          "duration_sec": 0.41,
+          "cent_hz": 1018,
+          "flatness": 0.062,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-phrase",
+        "label": "Phrase 1: Balanced Mid Field Events (14.3s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 0.95,
+          "end_sec": 15.25,
+          "duration_sec": 14.3,
+          "cent_hz": 1211,
+          "flatness": 0.116,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-03-shot",
+        "label": "Shot 2: Deep Punchy Hit (1.4s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 2.211,
+          "end_sec": 3.64,
+          "duration_sec": 1.43,
+          "cent_hz": 775,
+          "flatness": 0.137,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-04-shot",
+        "label": "Shot 3: Balanced Mid Hit (1.0s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 4.21,
+          "end_sec": 5.22,
+          "duration_sec": 1.01,
+          "cent_hz": 2074,
+          "flatness": 0.22,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-05-bed",
+        "label": "Bed 1: Balanced Mid Steady Bed (10.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 8.3,
+          "end_sec": 18.3,
+          "duration_sec": 10.0,
+          "cent_hz": 1191,
+          "flatness": 0.127,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-06-bed",
+        "label": "Bed 2: Balanced Mid Active Bed (10.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 16.601,
+          "end_sec": 26.6,
+          "duration_sec": 10.0,
+          "cent_hz": 2471,
+          "flatness": 0.185,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-07-shot",
+        "label": "Shot 4: Crisp Brittle Snap/Click (0.4s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 21.1,
+          "end_sec": 21.5,
+          "duration_sec": 0.4,
+          "cent_hz": 4638,
+          "flatness": 0.391,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  },
+  {
+    "proj_id": 16771,
+    "mt_id": 4358,
+    "old_title": "260816_170420 edits",
+    "new_title": "260816_170420 crisp-foley",
+    "bpm": 105.3,
+    "key": null,
+    "tags": [
+      "Field Recording",
+      "Foley",
+      "One-Shot",
+      "Percussion",
+      "Rhythmic"
+    ],
+    "snapshot_count": 8,
+    "snapshots": [
+      {
+        "id": "cut-01-shot",
+        "label": "Shot 1: Deep Punchy Hit (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 3.35,
+          "end_sec": 3.6,
+          "duration_sec": 0.25,
+          "cent_hz": 115,
+          "flatness": 0.152,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-phrase",
+        "label": "Phrase 1: Crisp Brittle Foley (12.7s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 14.44,
+          "end_sec": 27.16,
+          "duration_sec": 12.72,
+          "cent_hz": 5711,
+          "flatness": 0.48,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-03-shot",
+        "label": "Shot 2: Crisp Brittle Snap/Click (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 29.58,
+          "end_sec": 29.83,
+          "duration_sec": 0.25,
+          "cent_hz": 4444,
+          "flatness": 0.348,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-04-shot",
+        "label": "Shot 3: Textured Air Snap/Click (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 49.33,
+          "end_sec": 49.58,
+          "duration_sec": 0.25,
+          "cent_hz": 3297,
+          "flatness": 0.257,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-05-phrase",
+        "label": "Phrase 2: Balanced Mid Crisp Foley (11.3s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 104.46,
+          "end_sec": 115.8,
+          "duration_sec": 11.34,
+          "cent_hz": 1559,
+          "flatness": 0.06,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-06-shot",
+        "label": "Shot 4: Crisp Brittle Snap/Click (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 141.61,
+          "end_sec": 141.86,
+          "duration_sec": 0.25,
+          "cent_hz": 4585,
+          "flatness": 0.325,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-07-phrase",
+        "label": "Phrase 3: Crisp Brittle Foley (5.6s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 215.37,
+          "end_sec": 221.0,
+          "duration_sec": 5.63,
+          "cent_hz": 5235,
+          "flatness": 0.42,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-08-shot",
+        "label": "Shot 5: Textured Air Snap/Click (0.3s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 215.51,
+          "end_sec": 215.82,
+          "duration_sec": 0.31,
+          "cent_hz": 3652,
+          "flatness": 0.335,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  },
+  {
+    "proj_id": 16775,
+    "mt_id": 4373,
+    "old_title": "260816_172017 edits",
+    "new_title": "260816_172017 crisp-texture",
+    "bpm": null,
+    "key": null,
+    "tags": [
+      "Field Recording",
+      "Nature",
+      "Noise Texture",
+      "Loop",
+      "One-Shot"
+    ],
+    "snapshot_count": 3,
+    "snapshots": [
+      {
+        "id": "cut-01-shot",
+        "label": "Shot 1: Balanced Mid Hit (0.8s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 0.003,
+          "end_sec": 0.77,
+          "duration_sec": 0.77,
+          "cent_hz": 1197,
+          "flatness": 0.065,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-bed",
+        "label": "Bed 1: Crisp Brittle Steady Bed (10.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 6.64,
+          "end_sec": 16.64,
+          "duration_sec": 10.0,
+          "cent_hz": 3921,
+          "flatness": 0.294,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-03-shot",
+        "label": "Shot 2: Balanced Mid Hit (0.3s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 17.71,
+          "end_sec": 17.99,
+          "duration_sec": 0.28,
+          "cent_hz": 1407,
+          "flatness": 0.118,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  },
+  {
+    "proj_id": 16776,
+    "mt_id": 4376,
+    "old_title": "260816_173351 edits",
+    "new_title": "260816_173351 sparse-field",
+    "bpm": 157.9,
+    "key": null,
+    "tags": [
+      "Field Recording",
+      "Nature",
+      "Ambience",
+      "Rhythmic",
+      "One-Shot"
+    ],
+    "snapshot_count": 8,
+    "snapshots": [
+      {
+        "id": "cut-01-shot",
+        "label": "Shot 1: Balanced Mid Hit (0.4s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 5.23,
+          "end_sec": 5.628,
+          "duration_sec": 0.4,
+          "cent_hz": 2392,
+          "flatness": 0.211,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-phrase",
+        "label": "Phrase 1: Deep Tonal Sparse Field (14.3s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 41.209,
+          "end_sec": 55.511,
+          "duration_sec": 14.3,
+          "cent_hz": 250,
+          "flatness": 0.021,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-03-phrase",
+        "label": "Phrase 2: Deep Punchy Sparse Field (12.2s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 81.3,
+          "end_sec": 93.48,
+          "duration_sec": 12.18,
+          "cent_hz": 793,
+          "flatness": 0.053,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-04-shot",
+        "label": "Shot 2: Deep Tonal Hit (0.5s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 285.58,
+          "end_sec": 286.09,
+          "duration_sec": 0.51,
+          "cent_hz": 154,
+          "flatness": 0.016,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-05-phrase",
+        "label": "Phrase 3: Deep Tonal Sparse Field (14.3s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 295.301,
+          "end_sec": 309.598,
+          "duration_sec": 14.3,
+          "cent_hz": 408,
+          "flatness": 0.026,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-06-shot",
+        "label": "Shot 3: Deep Punchy Hit (0.4s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 336.77,
+          "end_sec": 337.14,
+          "duration_sec": 0.37,
+          "cent_hz": 1537,
+          "flatness": 0.239,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-07-shot",
+        "label": "Shot 4: Deep Tonal Hit (0.7s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 358.1,
+          "end_sec": 358.78,
+          "duration_sec": 0.68,
+          "cent_hz": 288,
+          "flatness": 0.032,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-08-shot",
+        "label": "Shot 5: Deep Tonal Hit (0.5s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 421.88,
+          "end_sec": 422.391,
+          "duration_sec": 0.51,
+          "cent_hz": 452,
+          "flatness": 0.013,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  },
+  {
+    "proj_id": 16777,
+    "mt_id": 4380,
+    "old_title": "260816_174237 edits",
+    "new_title": "260816_174237 airy-ambience",
+    "bpm": null,
+    "key": null,
+    "tags": [
+      "Field Recording",
+      "Nature",
+      "Ambience",
+      "Loop",
+      "One-Shot"
+    ],
+    "snapshot_count": 5,
+    "snapshots": [
+      {
+        "id": "cut-01-bed",
+        "label": "Bed 1: Crisp Brittle Active Bed (10.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 0.003,
+          "end_sec": 10.0,
+          "duration_sec": 10.0,
+          "cent_hz": 4602,
+          "flatness": 0.304,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-shot",
+        "label": "Shot 1: Mid Tonal Hit (0.3s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 0.119,
+          "end_sec": 0.46,
+          "duration_sec": 0.34,
+          "cent_hz": 804,
+          "flatness": 0.035,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-03-shot",
+        "label": "Shot 2: Textured Air Snap/Click (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 7.5,
+          "end_sec": 7.75,
+          "duration_sec": 0.25,
+          "cent_hz": 3779,
+          "flatness": 0.277,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-04-bed",
+        "label": "Bed 2: Crisp Brittle Steady Bed (10.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 26.56,
+          "end_sec": 36.56,
+          "duration_sec": 10.0,
+          "cent_hz": 3863,
+          "flatness": 0.273,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-05-shot",
+        "label": "Shot 3: Deep Punchy Hit (2.7s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 30.82,
+          "end_sec": 33.53,
+          "duration_sec": 2.71,
+          "cent_hz": 1964,
+          "flatness": 0.141,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  },
+  {
+    "proj_id": 16778,
+    "mt_id": 4388,
+    "old_title": "260817_150229 edits",
+    "new_title": "260817_150229 crisp-hits",
+    "bpm": null,
+    "key": null,
+    "tags": [
+      "Field Recording",
+      "Foley",
+      "Percussion",
+      "One-Shot"
+    ],
+    "snapshot_count": 8,
+    "snapshots": [
+      {
+        "id": "cut-01-shot",
+        "label": "Shot 1: Balanced Mid Hit (0.4s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 0.15,
+          "end_sec": 0.541,
+          "duration_sec": 0.39,
+          "cent_hz": 1118,
+          "flatness": 0.084,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-bed",
+        "label": "Bed 1: Balanced Mid Steady Bed (8.6s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 2.88,
+          "end_sec": 11.52,
+          "duration_sec": 8.64,
+          "cent_hz": 2259,
+          "flatness": 0.167,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-03-phrase",
+        "label": "Phrase 1: Balanced Mid Crisp Hits (2.6s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 5.46,
+          "end_sec": 8.07,
+          "duration_sec": 2.61,
+          "cent_hz": 1662,
+          "flatness": 0.119,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-04-shot",
+        "label": "Shot 2: Mid Tonal Hit (0.8s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 5.67,
+          "end_sec": 6.44,
+          "duration_sec": 0.77,
+          "cent_hz": 682,
+          "flatness": 0.017,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-05-shot",
+        "label": "Shot 3: Mid Tonal Hit (0.5s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 6.84,
+          "end_sec": 7.34,
+          "duration_sec": 0.5,
+          "cent_hz": 738,
+          "flatness": 0.026,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-06-shot",
+        "label": "Shot 4: Balanced Mid Hit (0.4s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 8.69,
+          "end_sec": 9.131,
+          "duration_sec": 0.44,
+          "cent_hz": 1224,
+          "flatness": 0.093,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-07-phrase",
+        "label": "Phrase 2: Crisp Brittle Hits (2.4s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 9.59,
+          "end_sec": 12.0,
+          "duration_sec": 2.41,
+          "cent_hz": 4727,
+          "flatness": 0.405,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-08-shot",
+        "label": "Shot 5: Crisp Brittle Snap/Click (0.6s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 9.91,
+          "end_sec": 10.52,
+          "duration_sec": 0.61,
+          "cent_hz": 6444,
+          "flatness": 0.479,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  },
+  {
+    "proj_id": 16779,
+    "mt_id": 4392,
+    "old_title": "260817_150404 edits",
+    "new_title": "260817_150404 foley-hits",
+    "bpm": null,
+    "key": null,
+    "tags": [
+      "Field Recording",
+      "Foley",
+      "Percussion",
+      "One-Shot"
+    ],
+    "snapshot_count": 8,
+    "snapshots": [
+      {
+        "id": "cut-01-phrase",
+        "label": "Phrase 1: Balanced Mid Foley Hits (4.8s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 0.003,
+          "end_sec": 4.75,
+          "duration_sec": 4.75,
+          "cent_hz": 1060,
+          "flatness": 0.098,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-shot",
+        "label": "Shot 1: Deep Punchy Hit (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 23.6,
+          "end_sec": 23.85,
+          "duration_sec": 0.25,
+          "cent_hz": 1580,
+          "flatness": 0.165,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-03-shot",
+        "label": "Shot 2: Deep Punchy Hit (0.3s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 31.21,
+          "end_sec": 31.49,
+          "duration_sec": 0.28,
+          "cent_hz": 680,
+          "flatness": 0.111,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-04-shot",
+        "label": "Shot 3: Balanced Mid Hit (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 41.45,
+          "end_sec": 41.7,
+          "duration_sec": 0.25,
+          "cent_hz": 1600,
+          "flatness": 0.127,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-05-phrase",
+        "label": "Phrase 2: Crisp High Foley Hits (10.2s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 63.91,
+          "end_sec": 74.15,
+          "duration_sec": 10.24,
+          "cent_hz": 3201,
+          "flatness": 0.228,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-06-shot",
+        "label": "Shot 4: Crisp High Snap/Click (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 84.2,
+          "end_sec": 84.45,
+          "duration_sec": 0.25,
+          "cent_hz": 8677,
+          "flatness": 0.234,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-07-phrase",
+        "label": "Phrase 3: Crisp Brittle Foley Hits (8.7s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 109.6,
+          "end_sec": 118.27,
+          "duration_sec": 8.67,
+          "cent_hz": 4072,
+          "flatness": 0.309,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-08-shot",
+        "label": "Shot 5: Balanced Mid Hit (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 112.34,
+          "end_sec": 112.59,
+          "duration_sec": 0.25,
+          "cent_hz": 2645,
+          "flatness": 0.242,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  },
+  {
+    "proj_id": 16780,
+    "mt_id": 4423,
+    "old_title": "260817_225116 edits",
+    "new_title": "260817_225116 fire-crackle",
+    "bpm": null,
+    "key": null,
+    "tags": [
+      "Field Recording",
+      "Nature",
+      "Fire",
+      "Ambience",
+      "Loop",
+      "One-Shot"
+    ],
+    "snapshot_count": 5,
+    "snapshots": [
+      {
+        "id": "cut-01-shot",
+        "label": "Shot 1: Balanced Mid Hit (0.7s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 0.003,
+          "end_sec": 0.67,
+          "duration_sec": 0.67,
+          "cent_hz": 2261,
+          "flatness": 0.18,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-bed",
+        "label": "Bed 1: Textured Air Steady Bed (10.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 0.003,
+          "end_sec": 10.0,
+          "duration_sec": 10.0,
+          "cent_hz": 3659,
+          "flatness": 0.322,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-03-bed",
+        "label": "Bed 2: Crisp Brittle Active Bed (10.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 16.6,
+          "end_sec": 26.6,
+          "duration_sec": 10.0,
+          "cent_hz": 3927,
+          "flatness": 0.322,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-04-shot",
+        "label": "Shot 2: Crisp Brittle Snap/Click (0.3s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 25.34,
+          "end_sec": 25.66,
+          "duration_sec": 0.32,
+          "cent_hz": 5525,
+          "flatness": 0.397,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-05-shot",
+        "label": "Shot 3: Crisp Brittle Snap/Click (0.3s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 28.31,
+          "end_sec": 28.58,
+          "duration_sec": 0.27,
+          "cent_hz": 6611,
+          "flatness": 0.353,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  },
+  {
+    "proj_id": 16781,
+    "mt_id": 4431,
+    "old_title": "260817_225352 edits",
+    "new_title": "260817_225352 fire-bed",
+    "bpm": null,
+    "key": null,
+    "tags": [
+      "Field Recording",
+      "Nature",
+      "Fire",
+      "Ambience",
+      "Loop",
+      "One-Shot"
+    ],
+    "snapshot_count": 3,
+    "snapshots": [
+      {
+        "id": "cut-01-bed",
+        "label": "Bed 1: Deep Punchy Steady Bed (10.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 0.003,
+          "end_sec": 10.0,
+          "duration_sec": 10.0,
+          "cent_hz": 2181,
+          "flatness": 0.161,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-shot",
+        "label": "Shot 1: Crisp Brittle Snap/Click (0.4s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 9.66,
+          "end_sec": 10.09,
+          "duration_sec": 0.43,
+          "cent_hz": 6435,
+          "flatness": 0.363,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-03-shot",
+        "label": "Shot 2: Deep Punchy Hit (0.3s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 13.4,
+          "end_sec": 13.75,
+          "duration_sec": 0.35,
+          "cent_hz": 1677,
+          "flatness": 0.128,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  },
+  {
+    "proj_id": 16782,
+    "mt_id": 4435,
+    "old_title": "260817_225447 edits",
+    "new_title": "260817_225447 fire-warm",
+    "bpm": null,
+    "key": null,
+    "tags": [
+      "Field Recording",
+      "Nature",
+      "Fire",
+      "Ambience",
+      "One-Shot",
+      "Loop"
+    ],
+    "snapshot_count": 4,
+    "snapshots": [
+      {
+        "id": "cut-01-bed",
+        "label": "Bed 1: Deep Punchy Steady Bed (10.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 3.32,
+          "end_sec": 13.32,
+          "duration_sec": 10.0,
+          "cent_hz": 1277,
+          "flatness": 0.135,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-shot",
+        "label": "Shot 1: Deep Punchy Hit (0.8s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 5.158,
+          "end_sec": 5.96,
+          "duration_sec": 0.8,
+          "cent_hz": 469,
+          "flatness": 0.056,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-03-shot",
+        "label": "Shot 2: Deep Punchy Hit (0.3s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 8.5,
+          "end_sec": 8.81,
+          "duration_sec": 0.31,
+          "cent_hz": 606,
+          "flatness": 0.116,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-04-bed",
+        "label": "Bed 2: Deep Punchy Active Bed (10.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 11.62,
+          "end_sec": 21.62,
+          "duration_sec": 10.0,
+          "cent_hz": 1459,
+          "flatness": 0.142,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  },
+  {
+    "proj_id": 16783,
+    "mt_id": 4439,
+    "old_title": "260817_225524 edits",
+    "new_title": "260817_225524 fire-embers",
+    "bpm": null,
+    "key": null,
+    "tags": [
+      "Field Recording",
+      "Nature",
+      "Fire",
+      "Ambience",
+      "Loop",
+      "One-Shot"
+    ],
+    "snapshot_count": 3,
+    "snapshots": [
+      {
+        "id": "cut-01-bed",
+        "label": "Bed 1: Deep Punchy Steady Bed (7.9s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 1.32,
+          "end_sec": 9.24,
+          "duration_sec": 7.92,
+          "cent_hz": 1846,
+          "flatness": 0.167,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-shot",
+        "label": "Shot 1: Deep Punchy Hit (0.6s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 2.371,
+          "end_sec": 2.99,
+          "duration_sec": 0.62,
+          "cent_hz": 1135,
+          "flatness": 0.123,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-03-shot",
+        "label": "Shot 2: Crisp Brittle Snap/Click (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 9.3,
+          "end_sec": 9.549,
+          "duration_sec": 0.25,
+          "cent_hz": 5138,
+          "flatness": 0.404,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  },
+  {
+    "proj_id": 16784,
+    "mt_id": 4443,
+    "old_title": "260817_225609 edits",
+    "new_title": "260817_225609 fire-taps",
+    "bpm": null,
+    "key": null,
+    "tags": [
+      "Field Recording",
+      "Fire",
+      "Percussion",
+      "One-Shot"
+    ],
+    "snapshot_count": 8,
+    "snapshots": [
+      {
+        "id": "cut-01-shot",
+        "label": "Shot 1: Deep Tonal Hit (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 18.83,
+          "end_sec": 19.08,
+          "duration_sec": 0.25,
+          "cent_hz": 478,
+          "flatness": 0.005,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-shot",
+        "label": "Shot 2: Deep Tonal Hit (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 41.09,
+          "end_sec": 41.34,
+          "duration_sec": 0.25,
+          "cent_hz": 422,
+          "flatness": 0.001,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-03-shot",
+        "label": "Shot 3: Crisp High Snap/Click (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 67.29,
+          "end_sec": 67.54,
+          "duration_sec": 0.25,
+          "cent_hz": 3304,
+          "flatness": 0.155,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-04-phrase",
+        "label": "Phrase 1: Crisp High Fire Taps (2.5s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 69.91,
+          "end_sec": 72.41,
+          "duration_sec": 2.5,
+          "cent_hz": 5267,
+          "flatness": 0.147,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-05-phrase",
+        "label": "Phrase 2: Balanced Mid Fire Taps (11.9s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 80.79,
+          "end_sec": 92.65,
+          "duration_sec": 11.86,
+          "cent_hz": 2684,
+          "flatness": 0.225,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-06-shot",
+        "label": "Shot 4: Deep Tonal Hit (0.3s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 106.1,
+          "end_sec": 106.359,
+          "duration_sec": 0.26,
+          "cent_hz": 441,
+          "flatness": 0.0,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-07-phrase",
+        "label": "Phrase 3: Deep Punchy Fire Taps (14.3s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 107.79,
+          "end_sec": 122.089,
+          "duration_sec": 14.3,
+          "cent_hz": 547,
+          "flatness": 0.04,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-08-shot",
+        "label": "Shot 5: Deep Tonal Hit (0.4s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 116.41,
+          "end_sec": 116.81,
+          "duration_sec": 0.4,
+          "cent_hz": 449,
+          "flatness": 0.0,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  },
+  {
+    "proj_id": 16785,
+    "mt_id": 4446,
+    "old_title": "260817_225830 edits",
+    "new_title": "260817_225830 warm-rumble",
+    "bpm": null,
+    "key": null,
+    "tags": [
+      "Field Recording",
+      "Fire",
+      "Ambience",
+      "Texture",
+      "One-Shot",
+      "Loop"
+    ],
+    "snapshot_count": 4,
+    "snapshots": [
+      {
+        "id": "cut-01-shot",
+        "label": "Shot 1: Deep Punchy Hit (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 0.003,
+          "end_sec": 0.25,
+          "duration_sec": 0.25,
+          "cent_hz": 392,
+          "flatness": 0.038,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-bed",
+        "label": "Bed 1: Deep Punchy Steady Bed (10.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 0.003,
+          "end_sec": 10.001,
+          "duration_sec": 10.0,
+          "cent_hz": 485,
+          "flatness": 0.043,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-03-bed",
+        "label": "Bed 2: Deep Punchy Active Bed (10.0s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 11.619,
+          "end_sec": 21.622,
+          "duration_sec": 10.0,
+          "cent_hz": 483,
+          "flatness": 0.038,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-04-shot",
+        "label": "Shot 2: Deep Tonal Hit (0.3s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 18.37,
+          "end_sec": 18.68,
+          "duration_sec": 0.31,
+          "cent_hz": 362,
+          "flatness": 0.023,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  },
+  {
+    "proj_id": 16786,
+    "mt_id": 4449,
+    "old_title": "260817_225857 edits",
+    "new_title": "260817_225857 low-perc-hits",
+    "bpm": null,
+    "key": null,
+    "tags": [
+      "Field Recording",
+      "Fire",
+      "Percussion",
+      "One-Shot"
+    ],
+    "snapshot_count": 7,
+    "snapshots": [
+      {
+        "id": "cut-01-shot",
+        "label": "Shot 1: Textured Air Snap/Click (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 1.96,
+          "end_sec": 2.209,
+          "duration_sec": 0.25,
+          "cent_hz": 2969,
+          "flatness": 0.375,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-phrase",
+        "label": "Phrase 1: Deep Tonal Low Perc Hits (3.9s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 10.802,
+          "end_sec": 14.65,
+          "duration_sec": 3.85,
+          "cent_hz": 503,
+          "flatness": 0.019,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-03-shot",
+        "label": "Shot 2: Balanced Mid Hit (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 19.17,
+          "end_sec": 19.42,
+          "duration_sec": 0.25,
+          "cent_hz": 2754,
+          "flatness": 0.156,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-04-phrase",
+        "label": "Phrase 2: Deep Tonal Low Perc Hits (7.7s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 29.71,
+          "end_sec": 37.45,
+          "duration_sec": 7.74,
+          "cent_hz": 403,
+          "flatness": 0.011,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-05-shot",
+        "label": "Shot 3: Deep Tonal Hit (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 34.608,
+          "end_sec": 34.86,
+          "duration_sec": 0.25,
+          "cent_hz": 336,
+          "flatness": 0.004,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-06-shot",
+        "label": "Shot 4: Crisp Brittle Snap/Click (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 38.91,
+          "end_sec": 39.16,
+          "duration_sec": 0.25,
+          "cent_hz": 5602,
+          "flatness": 0.478,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-07-shot",
+        "label": "Shot 5: Crisp Brittle Snap/Click (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 49.06,
+          "end_sec": 49.31,
+          "duration_sec": 0.25,
+          "cent_hz": 4715,
+          "flatness": 0.356,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  },
+  {
+    "proj_id": 16787,
+    "mt_id": 4455,
+    "old_title": "ROCKS_0 edits",
+    "new_title": "ROCKS_0 edits",
+    "bpm": null,
+    "key": null,
+    "tags": [
+      "Field Recording",
+      "Nature",
+      "Foley",
+      "Percussion",
+      "One-Shot"
+    ],
+    "snapshot_count": 6,
+    "snapshots": [
+      {
+        "id": "cut-01-shot",
+        "label": "Shot 1: Crisp Brittle Snap/Click (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 1.51,
+          "end_sec": 1.76,
+          "duration_sec": 0.25,
+          "cent_hz": 3910,
+          "flatness": 0.271,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-shot",
+        "label": "Shot 2: Crisp Brittle Snap/Click (0.4s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 5.47,
+          "end_sec": 5.89,
+          "duration_sec": 0.42,
+          "cent_hz": 5155,
+          "flatness": 0.423,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-03-phrase",
+        "label": "Phrase 1: Crisp Brittle Rocks (6.1s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 6.46,
+          "end_sec": 12.57,
+          "duration_sec": 6.11,
+          "cent_hz": 4341,
+          "flatness": 0.34,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-04-shot",
+        "label": "Shot 3: Crisp High Snap/Click (0.6s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 6.57,
+          "end_sec": 7.19,
+          "duration_sec": 0.62,
+          "cent_hz": 3606,
+          "flatness": 0.221,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-05-shot",
+        "label": "Shot 4: Crisp Brittle Snap/Click (0.5s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 9.84,
+          "end_sec": 10.36,
+          "duration_sec": 0.52,
+          "cent_hz": 4600,
+          "flatness": 0.433,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-06-shot",
+        "label": "Shot 5: Crisp Brittle Snap/Click (0.5s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 11.17,
+          "end_sec": 11.7,
+          "duration_sec": 0.53,
+          "cent_hz": 4342,
+          "flatness": 0.302,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  },
+  {
+    "proj_id": 16789,
+    "mt_id": 4461,
+    "old_title": "hits and leafs edits",
+    "new_title": "hits and leafs edits",
+    "bpm": null,
+    "key": null,
+    "tags": [
+      "Field Recording",
+      "Foley",
+      "Percussion",
+      "One-Shot"
+    ],
+    "snapshot_count": 8,
+    "snapshots": [
+      {
+        "id": "cut-01-shot",
+        "label": "Shot 1: Crisp Brittle Snap/Click (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 10.07,
+          "end_sec": 10.32,
+          "duration_sec": 0.25,
+          "cent_hz": 5659,
+          "flatness": 0.476,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-shot",
+        "label": "Shot 2: Crisp Brittle Snap/Click (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 16.54,
+          "end_sec": 16.79,
+          "duration_sec": 0.25,
+          "cent_hz": 4089,
+          "flatness": 0.375,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-03-shot",
+        "label": "Shot 3: Crisp Brittle Snap/Click (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 21.2,
+          "end_sec": 21.45,
+          "duration_sec": 0.25,
+          "cent_hz": 6675,
+          "flatness": 0.306,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-04-shot",
+        "label": "Shot 4: Deep Tonal Hit (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 31.75,
+          "end_sec": 32.0,
+          "duration_sec": 0.25,
+          "cent_hz": 474,
+          "flatness": 0.014,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-05-phrase",
+        "label": "Phrase 1: Crisp Brittle Hits & Leafs (4.5s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 36.5,
+          "end_sec": 41.05,
+          "duration_sec": 4.55,
+          "cent_hz": 7456,
+          "flatness": 0.474,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-06-phrase",
+        "label": "Phrase 2: Crisp Brittle Hits & Leafs (2.1s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 41.87,
+          "end_sec": 43.96,
+          "duration_sec": 2.09,
+          "cent_hz": 7459,
+          "flatness": 0.439,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-07-phrase",
+        "label": "Phrase 3: Textured Air Hits & Leafs (4.0s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 44.81,
+          "end_sec": 48.81,
+          "duration_sec": 4.0,
+          "cent_hz": 2912,
+          "flatness": 0.271,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-08-shot",
+        "label": "Shot 5: Deep Tonal Hit (0.3s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 47.88,
+          "end_sec": 48.19,
+          "duration_sec": 0.31,
+          "cent_hz": 446,
+          "flatness": 0.006,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  },
+  {
+    "proj_id": 16790,
+    "mt_id": 4465,
+    "old_title": "hits sampled edits",
+    "new_title": "hits sampled edits",
+    "bpm": null,
+    "key": null,
+    "tags": [
+      "Field Recording",
+      "Foley",
+      "Percussion",
+      "One-Shot"
+    ],
+    "snapshot_count": 8,
+    "snapshots": [
+      {
+        "id": "cut-01-phrase",
+        "label": "Phrase 1: Crisp Brittle Hits Sampled (3.3s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 1.42,
+          "end_sec": 4.72,
+          "duration_sec": 3.3,
+          "cent_hz": 6491,
+          "flatness": 0.476,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-phrase",
+        "label": "Phrase 2: Crisp Brittle Hits Sampled (6.9s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 9.4,
+          "end_sec": 16.27,
+          "duration_sec": 6.87,
+          "cent_hz": 5390,
+          "flatness": 0.465,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-03-shot",
+        "label": "Shot 1: Crisp Brittle Snap/Click (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 10.77,
+          "end_sec": 11.02,
+          "duration_sec": 0.25,
+          "cent_hz": 7691,
+          "flatness": 0.429,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-04-shot",
+        "label": "Shot 2: Crisp Brittle Snap/Click (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 14.95,
+          "end_sec": 15.2,
+          "duration_sec": 0.25,
+          "cent_hz": 7057,
+          "flatness": 0.484,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-05-phrase",
+        "label": "Phrase 3: Crisp Brittle Hits Sampled (2.6s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 16.52,
+          "end_sec": 19.1,
+          "duration_sec": 2.58,
+          "cent_hz": 5925,
+          "flatness": 0.449,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-06-shot",
+        "label": "Shot 3: Crisp Brittle Snap/Click (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 24.76,
+          "end_sec": 25.01,
+          "duration_sec": 0.25,
+          "cent_hz": 5041,
+          "flatness": 0.462,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-07-shot",
+        "label": "Shot 4: Crisp Brittle Snap/Click (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 31.96,
+          "end_sec": 32.21,
+          "duration_sec": 0.25,
+          "cent_hz": 8102,
+          "flatness": 0.436,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-08-shot",
+        "label": "Shot 5: Crisp Brittle Snap/Click (0.2s)",
+        "meta": {
+          "kind": "shot",
+          "start_sec": 34.25,
+          "end_sec": 34.5,
+          "duration_sec": 0.25,
+          "cent_hz": 6468,
+          "flatness": 0.491,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  },
+  {
+    "proj_id": 16791,
+    "mt_id": 4475,
+    "old_title": "truck passing edits",
+    "new_title": "truck passing edits",
+    "bpm": null,
+    "key": null,
+    "tags": [
+      "Field Recording",
+      "Urban",
+      "Ambience",
+      "Vehicle"
+    ],
+    "snapshot_count": 2,
+    "snapshots": [
+      {
+        "id": "cut-01-bed",
+        "label": "Bed 1: Balanced Mid Steady Bed (6.5s)",
+        "meta": {
+          "kind": "bed",
+          "start_sec": 1.08,
+          "end_sec": 7.56,
+          "duration_sec": 6.48,
+          "cent_hz": 1794,
+          "flatness": 0.095,
+          "analyzer": "vault3-content-v1"
+        }
+      },
+      {
+        "id": "cut-02-phrase",
+        "label": "Phrase 1: Balanced Mid Truck Passing (4.3s)",
+        "meta": {
+          "kind": "phrase",
+          "start_sec": 4.68,
+          "end_sec": 9.0,
+          "duration_sec": 4.32,
+          "cent_hz": 1671,
+          "flatness": 0.087,
+          "analyzer": "vault3-content-v1"
+        }
+      }
+    ]
+  }
+]

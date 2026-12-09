@@ -33,6 +33,21 @@ def profiles_directory() -> Path:
     return gaia_home() / "profiles"
 
 
+def irs_directory() -> Path:
+    configured = os.environ.get("SIN_IR_DIR")
+    if configured:
+        return Path(configured).expanduser().resolve()
+    return gaia_home() / "irs"
+
+
+def default_irs_directory() -> Path:
+    return irs_directory() / "defaults"
+
+
+def user_irs_directory() -> Path:
+    return irs_directory() / "user"
+
+
 def vaults_directory() -> Path:
     return asset_store() / "vaults"
 

@@ -9,8 +9,7 @@
     <link rel="stylesheet" href="/packages/ui/src/controls.css">
     <link rel="stylesheet" href="/packages/ui/src/menu.css">
     <link rel="stylesheet" href="/packages/ui/src/transport.css">
-    <link rel="stylesheet" href="/static/styles.css?v=68">
-    <link rel="stylesheet" href="/static/styles.css?v=69">
+    <link rel="stylesheet" href="/static/styles.css?v=72">
     <link rel="stylesheet" href="/static/menu-system.css?v=2">
 </head>
 
@@ -327,6 +326,34 @@
                             </div>
                         </div>
                         <div id="asset-list" class="asset-list" role="list"></div>
+                        <aside id="track-inspector-panel" class="track-inspector-panel hidden" aria-label="Track loudness analysis">
+                            <div class="track-inspector-header">
+                                <span id="track-inspector-title" class="track-inspector-title">Track Loudness</span>
+                                <button id="track-inspector-analyze" class="secondary micro-btn" type="button">Analyze</button>
+                            </div>
+                            <div class="track-inspector-metrics">
+                                <div class="track-inspector-metric">
+                                    <span class="track-inspector-metric-label">Integrated</span>
+                                    <span id="track-metric-integrated" class="track-inspector-metric-value numeric-metric">—</span>
+                                </div>
+                                <div class="track-inspector-metric">
+                                    <span class="track-inspector-metric-label">Max Short-Term (3s)</span>
+                                    <span id="track-metric-short-term-max" class="track-inspector-metric-value numeric-metric">—</span>
+                                </div>
+                                <div class="track-inspector-metric">
+                                    <span class="track-inspector-metric-label">Max Momentary (400ms)</span>
+                                    <span id="track-metric-momentary-max" class="track-inspector-metric-value numeric-metric">—</span>
+                                </div>
+                                <div class="track-inspector-metric">
+                                    <span class="track-inspector-metric-label">Median (3s)</span>
+                                    <span id="track-metric-median" class="track-inspector-metric-value numeric-metric">—</span>
+                                </div>
+                                <div class="track-inspector-metric">
+                                    <span class="track-inspector-metric-label">True Peak</span>
+                                    <span id="track-metric-true-peak" class="track-inspector-metric-value numeric-metric">—</span>
+                                </div>
+                            </div>
+                        </aside>
                         <div id="asset-drop-overlay" class="asset-drop-overlay hidden" aria-hidden="true">
                             <div class="asset-drop-overlay-box">
                                 <span class="asset-drop-overlay-icon" aria-hidden="true">⇩</span>
@@ -395,7 +422,21 @@
                     </button>
                 </div>
             </div>
-            <div id="editor-engine-viewport" class="editor-engine-viewport"></div>
+            <div class="editor-viewport-stage">
+                <div id="editor-engine-viewport" class="editor-engine-viewport"></div>
+                <div id="editor-external-lock-overlay" class="editor-external-lock-overlay hidden" role="status" aria-live="polite">
+                    <div class="editor-external-lock-card">
+                        <svg class="editor-external-lock-icon" viewBox="0 0 24 24" aria-hidden="true">
+                            <rect x="4" y="11" width="16" height="10" rx="2"></rect>
+                            <path d="M8 11V7a4 4 0 0 1 8 0v4"></path>
+                        </svg>
+                        <div class="editor-external-lock-copy">
+                            <strong class="editor-external-lock-title">Open in SIN Editor</strong>
+                            <span class="editor-external-lock-desc">Panel is locked until this project is closed in SIN.</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
             <div id="media-editor-bottom-bar" class="media-editor-bottom-bar">
                 <div class="media-editor-bottom-left">
                     <span id="media-editor-track-info" class="media-editor-track-info"></span>
@@ -1035,12 +1076,11 @@
 
     <script type="module" src="/packages/gaia-catalog-client/src/catalog-store.js?v=2"></script>
     <script type="module" src="/static/audio-preview.js?v=4"></script>
-    <script type="module" src="/static/editor/bootstrap.js?v=7"></script>
-    <script type="module" src="/static/editor/bootstrap.js?v=8"></script>
+    <script type="module" src="/static/editor/bootstrap.js?v=10"></script>
     <script src="/static/virtual-list.js?v=2"></script>
     <script src="/static/vault-reconciler.js?v=4"></script>
     <script src="/static/import-wizard.js?v=6"></script>
-    <script src="/static/app.js?v=97"></script>
+    <script src="/static/app.js?v=99"></script>
 </body>
 
 </html>

@@ -32,7 +32,9 @@ from fastapi import WebSocket, WebSocketDisconnect
 
 from core.audio_engine import SinAudioEngine, is_native_engine_available, render_plan_offline
 from core.env_config import get_env_config
+from core.peak_evaluator import PlanPeakEvaluator
 from core.plan_packer import pack_audio_node_model, pack_canonical_graph
+from core.spectrum import compute_log_spectrum_4096
 from core.processors.cook_scheduler import ProcessorCookScheduler
 from core.processors.tile_cache import (
     GLOBAL_PEAK_PYRAMID_CACHE,
@@ -129,9 +131,61 @@ class RealtimeAudioHost:
         self._active_peak_filepath: Optional[str] = None
         self._active_base_pyramid: Optional[PeakPyramid] = None
         self._active_peak_window: Tuple[float, float, float] = (0.0, 1.0, 0.0)  # (src_s0, rate, tl_dur)
+        self._last_project_id: Optional[int] = None
         # 16-slot LRU of preview source IDs (90001..90016) so re-auditioning recent samples is 0ms RAM hit
         self._preview_lru: OrderedDict[str, int] = OrderedDict()
         self._preview_slot_pool: list[int] = list(range(90001, 90017))
+        # Evaluation-native post-FX peak evaluator & demand-driven live probes
+        self._peak_evaluator = PlanPeakEvaluator()
+        self._active_probe_specs: list[Tuple[str, int]] = []
+        self._active_probes: list[Tuple[str, int, int]] = []
+        self._active_viewport: Optional[Tuple[float, float, int]] = None
+
+    def _apply_active_probes_locked(self) -> None:
+        eng = self._engine
+        if eng is None:
+            self._active_probes = []
+            return
+        bus_map = self._active_plan.bus_id_map if self._active_plan is not None else eng.bus_id_map
+        resolved: list[Tuple[str, int, int]] = []
+        seen: set[Tuple[int, int]] = set()
+        engine_probes: list[Tuple[int, int]] = []
+        for nid, sidx in self._active_probe_specs:
+            bid = bus_map.get(nid)
+            if bid is None:
+                continue
+            pkey = f"{nid}:{sidx}" if sidx >= 0 else nid
+            resolved.append((pkey, int(bid), int(sidx)))
+            pair = (int(bid), int(sidx))
+            if pair not in seen:
+                seen.add(pair)
+                engine_probes.append(pair)
+        self._active_probes = resolved
+        eng.set_probes(engine_probes)
+
+    def set_probes(self, probes: list[Dict[str, Any]]) -> None:
+        specs: list[Tuple[str, int]] = []
+        seen: set[Tuple[str, int]] = set()
+        for p in probes or []:
+            if not isinstance(p, dict):
+                continue
+            nid = str(p.get("node_id") or "").strip()
+            if not nid:
+                continue
+            try:
+                sidx = int(p.get("stage_index", -1))
+            except (TypeError, ValueError):
+                sidx = -1
+            key = (nid, sidx)
+            if key in seen:
+                continue
+            seen.add(key)
+            specs.append(key)
+            if len(specs) >= 16:
+                break
+        with self._lock:
+            self._active_probe_specs = specs
+            self._apply_active_probes_locked()
 
     def _on_layered_tile_publish(self, source_id: int, tile_idx: int, pcm: Optional[np.ndarray], gen: int) -> None:
         eng = self._engine
@@ -183,6 +237,26 @@ class RealtimeAudioHost:
                 "coverage": overlay.coverage_summary(),
                 "tiled_bus_node_ids": list(sess.bus_node_ids) if sess is not None else [],
             }
+        with self._lock:
+            plan_snap = self._snapshot_active_plan_locked()
+            dur_sec = float(self._engine.read_telemetry(include_scope=False).get("duration_sec") or 0.0) if self._engine is not None else 0.0
+            if plan_snap is not None and dur_sec > 0.0:
+                span = max(0.0, float(end_sec) - float(start_sec))
+                self._active_viewport = (float(start_sec), float(end_sec), cols) if (span > 0.0 and span < dur_sec * 0.96) else None
+            else:
+                self._active_viewport = None
+        if plan_snap is not None and dur_sec > 0.0:
+            m_peaks, b_peaks = self._peak_evaluator.evaluate(plan_snap, dur_sec, start_sec, end_sec, cols)
+            if m_peaks or b_peaks:
+                return {
+                    "ok": True,
+                    "start_sec": float(start_sec),
+                    "end_sec": float(end_sec),
+                    "duration_sec": dur_sec,
+                    "peaks": m_peaks,
+                    "bus_peaks": b_peaks,
+                    "post_fx": True,
+                }
         pyr = self._active_base_pyramid
         if pyr is not None:
             win_s0, win_rate, win_dur = self._active_peak_window
@@ -281,33 +355,42 @@ class RealtimeAudioHost:
     def stop_and_release(self) -> None:
         self._cook_scheduler.cancel_all()
         self._tile_scheduler.clear_session()
+        self._peak_evaluator.clear()
         with self._lock:
             self._load_generation += 1
             if self._engine is not None:
                 self._engine.set_transport(playing=False)
+                self._engine.set_probes([])
                 self._engine.release_all_sources()
                 self._engine.stop_device()
             self._active_plan = None
+            self._active_probes = []
+            self._active_viewport = None
             self._last_node_model_payload = None
             self._active_peak_filepath = None
             self._active_base_pyramid = None
             self._active_peak_window = (0.0, 1.0, 0.0)
+            self._last_project_id = None
             self._preview_lru.clear()
             self._preview_slot_pool = list(range(90001, 90017))
 
     def shutdown(self) -> None:
         self._cook_scheduler.cancel_all()
         self._tile_scheduler.shutdown()
+        self._peak_evaluator.close()
         with self._lock:
             self._load_generation += 1
             if self._engine is not None:
                 self._engine.close()
                 self._engine = None
             self._active_plan = None
+            self._active_probes = []
+            self._active_viewport = None
             self._last_node_model_payload = None
             self._active_peak_filepath = None
             self._active_base_pyramid = None
             self._active_peak_window = (0.0, 1.0, 0.0)
+            self._last_project_id = None
             self._preview_lru.clear()
             self._preview_slot_pool = list(range(90001, 90017))
 
@@ -367,6 +450,7 @@ class RealtimeAudioHost:
             if not ok:
                 return {"ok": False, "error": "Failed to decode audio file in libsin_dsp"}
             self._active_plan = plan
+            self._apply_active_probes_locked()
             eng.set_transport(playing=bool(play), seek_sec=0.0, loop_enabled=False)
             tel = eng.read_telemetry(include_scope=False)
 
@@ -445,10 +529,15 @@ class RealtimeAudioHost:
         with self._lock:
             if expected_gen is not None and expected_gen != self._load_generation:
                 return {"ok": False, "superseded": True}
+            if project_id is not None and self._last_project_id is not None and int(project_id) != int(self._last_project_id):
+                eng.set_transport(playing=False, seek_sec=0.0)
             ok = eng.load_plan(plan)
             if not ok:
                 return {"ok": False, "error": "Failed to load plan into libsin_dsp"}
             self._active_plan = plan
+            self._active_viewport = None
+            self._apply_active_probes_locked()
+            self._last_project_id = int(project_id) if project_id is not None else None
             tel = eng.read_telemetry(include_scope=False)
 
         elapsed_ms = round((perf_counter() - t0) * 1000.0, 2)
@@ -507,6 +596,8 @@ class RealtimeAudioHost:
             if not ok:
                 return {"ok": False, "error": "Failed to load node model plan into libsin_dsp"}
             self._active_plan = plan
+            self._active_viewport = None
+            self._apply_active_probes_locked()
             if isinstance(model_payload, dict):
                 self._last_node_model_payload = copy.deepcopy(model_payload)
             tel = eng.read_telemetry(include_scope=False)
@@ -573,8 +664,10 @@ class RealtimeAudioHost:
 
         master_peaks: list[float] = []
         bus_peaks: Dict[str, list[float]] = {}
-        if compute_peaks and not has_tiled and 0.0 < duration_sec <= 60.0:
-            master_peaks, bus_peaks = self._compute_plan_peaks(plan, sr, peak_columns)
+        if compute_peaks and not has_tiled and duration_sec > 0.0:
+            master_peaks, bus_peaks = self._peak_evaluator.evaluate(
+                plan, duration_sec, 0.0, duration_sec, peak_columns
+            )
 
         active_tiled = self._tile_scheduler.active_session
         elapsed_ms = round((perf_counter() - t0) * 1000.0, 2)
@@ -592,6 +685,8 @@ class RealtimeAudioHost:
             "processor_statuses": dict(sys_obj.processor_statuses),
             "master_peaks": master_peaks,
             "bus_peaks": bus_peaks,
+            "post_fx": bool(not has_tiled and (master_peaks or bus_peaks)),
+            "has_dynamic_peaks": bool(not has_tiled and (master_peaks or bus_peaks)),
             "tiled": has_tiled,
             "tiled_bus_node_ids": list(active_tiled.bus_node_ids) if active_tiled is not None else [],
             "tiled_stage_node_ids": [st.node_id for st in active_tiled.stages] if active_tiled is not None else [],
@@ -932,6 +1027,10 @@ class RealtimeAudioHost:
                             self._active_peak_window = (s.crop_start_sec, max(0.05, float(s.playback_rate or 1.0)), s.active_timeline_sec)
                         elif self._active_base_pyramid is not None:
                             self._active_peak_window = (self._active_peak_window[0], b.playback_rate, tl_dur or self._active_peak_window[2])
+            if pid in (SIN_PARAM_CROP_START, SIN_PARAM_CROP_END, SIN_PARAM_PLAYBACK_RATE):
+                self._peak_evaluator.invalidate_geometry()
+            else:
+                self._peak_evaluator.set_param(target_bids, pid, fval)
             return True
 
     def set_stage_param(
@@ -961,6 +1060,7 @@ class RealtimeAudioHost:
                         if pidx >= len(st.params):
                             st.params.extend([0.0] * (pidx + 1 - len(st.params)))
                         st.params[pidx] = fval
+            self._peak_evaluator.set_stage_param(target_bids, sidx, pidx, fval)
             return True
 
     def set_stage_enabled(self, node_id: str, stage_index: int, enabled: bool) -> bool:
@@ -979,6 +1079,7 @@ class RealtimeAudioHost:
                 for st in self._active_plan.stages:
                     if st.bus_id in bid_set and st.stage_index == sidx:
                         st.enabled = flag
+            self._peak_evaluator.set_stage_enabled(target_bids, sidx, flag)
             return True
 
     def set_transport(
@@ -1034,7 +1135,9 @@ class RealtimeAudioHost:
 
     def read_telemetry(self) -> Dict[str, Any]:
         # Grab reference under brief lock; C++ read_telemetry only reads atomics!
-        eng = self._engine
+        with self._lock:
+            eng = self._engine
+            probes_snap = list(self._active_probes)
         if eng is None:
             return {
                 "playhead_sec": 0.0,
@@ -1052,8 +1155,28 @@ class RealtimeAudioHost:
                 "bus_rms": {},
                 "stage_meters": {},
                 "stage_in_peaks": {},
+                "node_spectra": {},
+                "node_peak_freqs": {},
             }
-        return eng.read_telemetry(include_scope=self._include_scope)
+        tel = eng.read_telemetry(include_scope=self._include_scope)
+        if tel.get("is_playing") and probes_snap:
+            sr = int(tel.get("sample_rate") or self._requested_sr)
+            node_spectra: Dict[str, list[int]] = {}
+            node_peak_freqs: Dict[str, float] = {}
+            for pkey, bid, sidx in probes_snap:
+                samples = eng.read_probe_samples(bid, sidx, 4096)
+                if samples is not None:
+                    bands, peak_hz = compute_log_spectrum_4096(samples, sr)
+                    if bands:
+                        node_spectra[pkey] = bands
+                    if peak_hz > 0.0:
+                        node_peak_freqs[pkey] = peak_hz
+            tel["node_spectra"] = node_spectra
+            tel["node_peak_freqs"] = node_peak_freqs
+        else:
+            tel["node_spectra"] = {}
+            tel["node_peak_freqs"] = {}
+        return tel
 
     async def handle_websocket(self, websocket: WebSocket) -> None:
         await websocket.accept()
@@ -1142,31 +1265,17 @@ class RealtimeAudioHost:
                         if self._load_generation != expected_g:
                             return
                         plan_snap = self._snapshot_active_plan_locked()
-                        sr = self._engine.sample_rate if self._engine is not None else self._requested_sr
+                        vp_range = self._active_viewport
                     if plan_snap is None:
                         return
                     dur_sec = float(self.read_telemetry().get("duration_sec") or 0.0)
                     if dur_sec <= 0.0:
                         return
                     sess = self._tile_scheduler.active_session
-                    if sess is not None or dur_sec > 60.0:
-                        file_sources = [s.filepath for s in plan_snap.sources if s.filepath]
-                        if sess is None and len(file_sources) > 1:
-                            m_peaks, b_peaks = await asyncio.to_thread(
-                                self._compute_multistem_quick_peaks, plan_snap, dur_sec, peak_cols
-                            )
-                            if (m_peaks or b_peaks) and self._load_generation == expected_g:
-                                await _send_json({
-                                    "type": "master_peaks",
-                                    "duration_sec": dur_sec,
-                                    "master_peaks": m_peaks,
-                                    "bus_peaks": b_peaks,
-                                    "has_peak_pyramid": False,
-                                })
-                            return
+                    if sess is not None:
                         # Fast pyramid / quick-overview refresh on live crop or rate edits (zero offline full-track render!)
                         ov = self._tile_scheduler.overlay
-                        if sess is not None and ov is not None and ov.base_pyramid is None and self._active_peak_filepath:
+                        if ov is not None and ov.base_pyramid is None and self._active_peak_filepath:
                             src_s0 = sess.crop_start_sec
                             rate = max(0.05, float(sess.playback_rate or 1.0))
                             quick = await asyncio.to_thread(
@@ -1180,9 +1289,7 @@ class RealtimeAudioHost:
                                 ov.set_quick_raw_peaks(quick[0])
                         vp = await asyncio.to_thread(self.query_viewport_peaks, 0.0, dur_sec, peak_cols)
                         if vp.get("ok") and vp.get("peaks") and self._load_generation == expected_g:
-                            bus_keys = list(sess.bus_node_ids) if sess is not None else [
-                                k for k in plan_snap.bus_id_map.keys() if k != "__monitor__"
-                            ]
+                            bus_keys = list(sess.bus_node_ids)
                             await _send_json({
                                 "type": "master_peaks",
                                 "duration_sec": dur_sec,
@@ -1191,17 +1298,37 @@ class RealtimeAudioHost:
                                 "peak_tiers": vp.get("tiers"),
                                 "has_peak_pyramid": True,
                                 "coverage": vp.get("coverage"),
-                                "tiled_bus_node_ids": list(sess.bus_node_ids) if sess is not None else [],
-                                "tiled_stage_node_ids": [s.node_id for s in sess.stages] if sess is not None else [],
+                                "tiled_bus_node_ids": list(sess.bus_node_ids),
+                                "tiled_stage_node_ids": [s.node_id for s in sess.stages],
                             })
                         return
-                    peaks, bus_peaks = await asyncio.to_thread(self._compute_plan_peaks, plan_snap, sr, peak_cols)
+                    if vp_range is not None:
+                        vs, ve, vcols = vp_range
+                        vp_m, vp_b = await asyncio.to_thread(
+                            self._peak_evaluator.evaluate, plan_snap, dur_sec, vs, ve, vcols
+                        )
+                        if (vp_m or vp_b) and self._load_generation == expected_g:
+                            await _send_json({
+                                "type": "peaks_viewport",
+                                "ok": True,
+                                "start_sec": vs,
+                                "end_sec": ve,
+                                "duration_sec": dur_sec,
+                                "peaks": vp_m,
+                                "bus_peaks": vp_b,
+                                "post_fx": True,
+                            })
+                    peaks, bus_peaks = await asyncio.to_thread(
+                        self._peak_evaluator.evaluate, plan_snap, dur_sec, 0.0, dur_sec, peak_cols
+                    )
                     if (peaks or bus_peaks) and self._load_generation == expected_g:
                         await _send_json({
                             "type": "master_peaks",
                             "duration_sec": dur_sec,
                             "master_peaks": peaks,
                             "bus_peaks": bus_peaks,
+                            "post_fx": True,
+                            "has_dynamic_peaks": True,
                         })
                 except asyncio.CancelledError:
                     return
@@ -1223,7 +1350,12 @@ class RealtimeAudioHost:
                 mtype = str(msg.get("type") or "")
                 req_id = msg.get("req_id")
 
-                if mtype == "set_param":
+                if mtype == "set_probes":
+                    self.set_probes(msg.get("probes") or [])
+                    if req_id is not None:
+                        await _send_json({"type": "ack", "req_id": req_id, "ok": True})
+
+                elif mtype == "set_param":
                     node_key = str(msg.get("node_id") or "")
                     ok = self.set_param(
                         node_id=node_key,
@@ -1356,15 +1488,19 @@ class RealtimeAudioHost:
                         peak_fp = self._active_peak_filepath
 
                         if result.get("ok") and want_peaks and plan_obj is not None and dur_sec > 0.0:
-                            if not is_tiled and dur_sec <= 60.0:
-                                async def _run_peaks(p=plan_obj, p_sr=sr, p_cols=cols, p_dur=dur_sec, p_g=g) -> None:
-                                    peaks, bus_peaks = await asyncio.to_thread(self._compute_plan_peaks, p, p_sr, p_cols)
+                            if not is_tiled:
+                                async def _run_peaks(p=plan_obj, p_cols=cols, p_dur=dur_sec, p_g=g) -> None:
+                                    peaks, bus_peaks = await asyncio.to_thread(
+                                        self._peak_evaluator.evaluate, p, p_dur, 0.0, p_dur, p_cols
+                                    )
                                     if (peaks or bus_peaks) and self._load_generation == p_g:
                                         await _send_json({
                                             "type": "master_peaks",
                                             "duration_sec": p_dur,
                                             "master_peaks": peaks,
                                             "bus_peaks": bus_peaks,
+                                            "post_fx": True,
+                                            "has_dynamic_peaks": True,
                                         })
 
                                 active_peaks_task = asyncio.create_task(_run_peaks())

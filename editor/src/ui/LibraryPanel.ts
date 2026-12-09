@@ -9,7 +9,7 @@ import {
     normalizeFacetValue,
 } from './libraryFilters';
 import { drawNeonIcon, type NeonIcon } from '../nodes/NodeVisuals';
-import { clearLibraryCache, fetchLibrary as fetchCachedLibrary, submitLibraryMetadataProposal } from '../api';
+import { clearLibraryCache, fetchLibrary as fetchCachedLibrary } from '../api';
 import { groupFileVersions, type GroupedFileVersion } from '../libraryVersioning';
 import { attachLibraryDragData, clearActiveLibraryDragData } from './dragPayload';
 import { showFloatingContextMenu } from './snapshotDeltaUi';
@@ -109,8 +109,6 @@ export class LibraryPanel {
     private currentAudio: HTMLAudioElement | null = null;
     private playingRow: HTMLElement | null = null;
     private renderLimit: number = LibraryPanel.INITIAL_RENDER_LIMIT;
-    private onlyFavourites: boolean = false;
-    private favFilterBtn: HTMLButtonElement | null = null;
     private refreshBtn: HTMLButtonElement | null = null;
     private isRefreshing: boolean = false;
     private fileVersionSelections = new Map<string, string>();
@@ -146,20 +144,6 @@ export class LibraryPanel {
             void this.refresh();
         };
 
-        this.favFilterBtn = document.createElement('button');
-        this.favFilterBtn.type = 'button';
-        this.favFilterBtn.className = 'td-library-fav-filter-btn';
-        this.favFilterBtn.innerHTML = '★';
-        this.favFilterBtn.title = 'Filter by favourites only';
-        this.favFilterBtn.onclick = () => {
-            this.onlyFavourites = !this.onlyFavourites;
-            this.favFilterBtn?.classList.toggle('active', this.onlyFavourites);
-            this.favFilterBtn?.setAttribute('title', this.onlyFavourites ? 'Show all assets' : 'Filter by favourites only');
-            this.renderLimit = LibraryPanel.INITIAL_RENDER_LIMIT;
-            this.reconcileFilterSelection();
-            this.refreshView();
-        };
-
         const closeBtn = document.createElement('button');
         closeBtn.type = 'button';
         closeBtn.className = 'td-library-close-btn';
@@ -176,7 +160,6 @@ export class LibraryPanel {
 
         searchRow.appendChild(this.searchInput);
         searchRow.appendChild(this.refreshBtn);
-        searchRow.appendChild(this.favFilterBtn);
         searchRow.appendChild(closeBtn);
 
         // Filter Bar
@@ -243,28 +226,6 @@ export class LibraryPanel {
             );
             if (item) {
                 item.bpm = bpm;
-                this.renderList();
-            }
-        });
-        window.addEventListener('library-favourite-changed', (event: Event) => {
-            const { item, favourite } = (event as CustomEvent).detail || {};
-            if (!item) return;
-            const key = this.getItemKey(item);
-            const found = this.items.find(candidate => this.getItemKey(candidate) === key);
-            if (found) {
-                found.favourite = favourite;
-                if (found.attributes) found.attributes.favourite = favourite;
-            }
-            this.items.forEach(parent => {
-                if (Array.isArray(parent.contents)) {
-                    const child = parent.contents.find((c: any) => this.getItemKey(c) === key);
-                    if (child) {
-                        child.favourite = favourite;
-                        if (child.attributes) child.attributes.favourite = favourite;
-                    }
-                }
-            });
-            if (this.onlyFavourites) {
                 this.renderList();
             }
         });
@@ -471,7 +432,7 @@ export class LibraryPanel {
         const typesInVault = new Set(
             this.items
                 .flatMap(getFilterableAssetItems)
-                .filter(item => assetMatchesFilters(item, { vaultIds, onlyFavourites: this.onlyFavourites }))
+                .filter(item => assetMatchesFilters(item, { vaultIds }))
                 .map(getAssetType),
         );
         this.selectedTypes.forEach(type => {
@@ -485,7 +446,6 @@ export class LibraryPanel {
                 vaultIds,
                 types: this.selectedTypes,
                 tags: candidateTags,
-                onlyFavourites: this.onlyFavourites,
             }));
             if (hasMatch) compatibleTags.add(tag);
         });
@@ -494,7 +454,7 @@ export class LibraryPanel {
         const compatibleTypes = new Set(
             this.items
                 .flatMap(getFilterableAssetItems)
-                .filter(item => assetMatchesFilters(item, { vaultIds, tags: this.selectedTags, onlyFavourites: this.onlyFavourites }))
+                .filter(item => assetMatchesFilters(item, { vaultIds, tags: this.selectedTags }))
                 .map(getAssetType),
         );
         this.selectedTypes.forEach(type => {
@@ -517,7 +477,6 @@ export class LibraryPanel {
             vaultIds: this.getSelectedVaultIds(),
             types: this.selectedTypes,
             tags: this.selectedTags,
-            onlyFavourites: this.onlyFavourites,
         });
 
         this.updateVaultUI(facets.vaultIds);
@@ -675,7 +634,6 @@ export class LibraryPanel {
                 vaultIds: this.getSelectedVaultIds(),
                 types: this.selectedTypes,
                 tags: this.selectedTags,
-                onlyFavourites: this.onlyFavourites,
             });
         });
     }
@@ -739,7 +697,6 @@ export class LibraryPanel {
         folder: ContainerTreeFolder,
         container: HTMLElement,
         isSearchActive: boolean,
-        parentOrganizerItem: any,
         depth: number = 0,
     ): void {
         const subfolderWrapper = document.createElement('div');
@@ -782,10 +739,10 @@ export class LibraryPanel {
             );
             const frag = document.createDocumentFragment();
             for (const childFolder of childFolders) {
-                this.renderSubfolder(childFolder, frag as unknown as HTMLElement, isSearchActive, parentOrganizerItem, depth + 1);
+                this.renderSubfolder(childFolder, frag as unknown as HTMLElement, isSearchActive, depth + 1);
             }
             for (const file of folder.files) {
-                frag.appendChild(this.createOrganizerFileRow(file, parentOrganizerItem));
+                frag.appendChild(this.createOrganizerFileRow(file));
             }
             subfolderContents.appendChild(frag);
         };
@@ -817,7 +774,6 @@ export class LibraryPanel {
 
     private createOrganizerFileRow(
         versionedContent: GroupedFileVersion<any>,
-        parentOrganizerItem: any,
     ): HTMLElement {
         const content = versionedContent.record;
         const isProject = getAssetType(content) === 'project';
@@ -832,7 +788,6 @@ export class LibraryPanel {
         if (content.key) contentMeta.push(content.key);
         const metaInfo = contentMeta.length ? ` (${contentMeta.join(' • ')})` : '';
 
-        const isContentFav = Boolean(content.favourite ?? content.attributes?.favourite);
         const externalBadge = content.is_external ? '<span class="td-library-external-badge" title="External vault reference">↗ ext</span>' : '';
         const snapCount = Number(content.snapshot_count || 0);
         const projectBadge = isProject && snapCount > 0
@@ -845,18 +800,7 @@ export class LibraryPanel {
             </span>
             <span class="stem-name" title="${isProject ? `${displayName} — Right-click to open in SIN` : (content.absolute_path || content.relative_path)}">${displayName}${metaInfo}${projectBadge}${externalBadge}</span>
             <span class="stem-duration">${!isProject && content.duration_seconds ? content.duration_seconds + 's' : ''}</span>
-            <button class="td-library-row-fav-btn${isContentFav ? ' active' : ''}" type="button" title="${isContentFav ? 'Remove from favourites' : 'Add to favourites'}" aria-label="Favourite">${isContentFav ? '★' : '☆'}</button>
         `;
-
-        const contentFavBtn = contentRow.querySelector('.td-library-row-fav-btn') as HTMLButtonElement | null;
-        if (contentFavBtn) {
-            contentFavBtn.onmousedown = (e) => e.stopPropagation();
-            contentFavBtn.onclick = (e) => {
-                e.stopPropagation();
-                e.preventDefault();
-                void this.toggleFavourite(content, contentFavBtn, parentOrganizerItem);
-            };
-        }
 
         const contentVersionSelector = this.createFileVersionSelector(versionedContent);
         if (contentVersionSelector) {
@@ -999,16 +943,14 @@ export class LibraryPanel {
                 vaultIds: this.getSelectedVaultIds(),
                 types: this.selectedTypes,
                 tags: this.selectedTags,
-                onlyFavourites: this.onlyFavourites,
             });
         });
         const visibleItems = this.groupFileVersions(filtered, 'root');
 
-        const activeFilterCount = this.selectedTypes.size + this.selectedTags.size + (this.onlyFavourites ? 1 : 0);
+        const activeFilterCount = this.selectedTypes.size + this.selectedTags.size;
         this.filterStatus.replaceChildren();
         const summary = document.createElement('span');
-        const favSuffix = this.onlyFavourites ? ' · ★ favourites only' : '';
-        summary.textContent = `${visibleItems.length} logical assets (${filtered.length} files) of ${this.items.length} files${activeFilterCount ? favSuffix + ' · types match any, tags match all' : ''}`;
+        summary.textContent = `${visibleItems.length} logical assets (${filtered.length} files) of ${this.items.length} files${activeFilterCount ? ' · types match any, tags match all' : ''}`;
         this.filterStatus.appendChild(summary);
         if (activeFilterCount) {
             const clearButton = document.createElement('button');
@@ -1017,9 +959,6 @@ export class LibraryPanel {
             clearButton.onclick = () => {
                 this.selectedTypes.clear();
                 this.selectedTags.clear();
-                this.onlyFavourites = false;
-                this.favFilterBtn?.classList.remove('active');
-                this.favFilterBtn?.setAttribute('title', 'Filter by favourites only');
                 this.renderLimit = LibraryPanel.INITIAL_RENDER_LIMIT;
                 this.refreshView();
             };
@@ -1083,7 +1022,6 @@ export class LibraryPanel {
                 multitrackToggle = `<button class="multitrack-toggle-btn" title="Toggle Stem List" aria-label="Toggle stem list">▼</button>`;
             }
 
-            const isFav = Boolean(item.favourite ?? item.attributes?.favourite);
             const externalBadge = item.is_external ? '<span class="td-library-external-badge" title="External vault reference">↗ ext</span>' : '';
             const isProjectRow = getAssetType(item) === 'project';
             const rootSnapCount = Number(item.snapshot_count || 0);
@@ -1101,20 +1039,9 @@ export class LibraryPanel {
                 ${iconHtml}
                 <span class="item-label" title="${isProjectRow ? `${displayName} — Right-click to open in SIN` : item.absolute_path}">${displayName}${metaStr}${projectBadge} ${lengthBadge}${externalBadge}</span>
                 ${multitrackToggle}
-                <button class="td-library-row-fav-btn${isFav ? ' active' : ''}" type="button" title="${isFav ? 'Remove from favourites' : 'Add to favourites'}" aria-label="Favourite">${isFav ? '★' : '☆'}</button>
             `;
             if (isProjectRow) {
                 this.attachProjectContextMenu(el, item, displayName);
-            }
-
-            const favBtn = el.querySelector('.td-library-row-fav-btn') as HTMLButtonElement | null;
-            if (favBtn) {
-                favBtn.onmousedown = (e) => e.stopPropagation();
-                favBtn.onclick = (e) => {
-                    e.stopPropagation();
-                    e.preventDefault();
-                    void this.toggleFavourite(item, favBtn);
-                };
             }
 
             const versionSelector = this.createFileVersionSelector(versionedItem);
@@ -1287,10 +1214,10 @@ export class LibraryPanel {
                     );
                     const frag = document.createDocumentFragment();
                     for (const subfolder of subfolders) {
-                        this.renderSubfolder(subfolder, frag as unknown as HTMLElement, isSearchActive, item);
+                        this.renderSubfolder(subfolder, frag as unknown as HTMLElement, isSearchActive);
                     }
                     for (const versionedContent of rootFiles) {
-                        frag.appendChild(this.createOrganizerFileRow(versionedContent, item));
+                        frag.appendChild(this.createOrganizerFileRow(versionedContent));
                     }
                     packContainer.appendChild(frag);
                 };
@@ -1316,41 +1243,6 @@ export class LibraryPanel {
                 this.renderList();
             };
             this.listContainer.appendChild(loadMore);
-        }
-    }
-
-    private async toggleFavourite(item: any, btn: HTMLElement, _parentItem?: any) {
-        const currentFav = Boolean(item.favourite ?? item.attributes?.favourite);
-        const newFav = !currentFav;
-
-        item.favourite = newFav;
-        if (item.attributes) item.attributes.favourite = newFav;
-        btn.classList.toggle('active', newFav);
-        btn.innerHTML = newFav ? '★' : '☆';
-        btn.title = newFav ? 'Remove from favourites' : 'Add to favourites';
-
-        try {
-            await submitLibraryMetadataProposal({
-                fileId: item.id,
-                filepath: item.absolute_path || item.filepath,
-                field: 'favourite',
-                value: newFav,
-                previousValue: currentFav,
-            });
-            window.dispatchEvent(new CustomEvent('library-favourite-changed', {
-                detail: { item, favourite: newFav },
-            }));
-        } catch (err) {
-            console.error('Failed to toggle favourite', err);
-            item.favourite = currentFav;
-            if (item.attributes) item.attributes.favourite = currentFav;
-            btn.classList.toggle('active', currentFav);
-            btn.innerHTML = currentFav ? '★' : '☆';
-            btn.title = currentFav ? 'Remove from favourites' : 'Add to favourites';
-        }
-
-        if (this.onlyFavourites && !newFav) {
-            this.renderList();
         }
     }
 }

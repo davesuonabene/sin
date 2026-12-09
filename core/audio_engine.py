@@ -84,6 +84,7 @@ class _SinChainStageDesc(ctypes.Structure):
         ("processor_type", ctypes.c_uint32),
         ("enabled", ctypes.c_uint32),
         ("num_params", ctypes.c_uint32),
+        ("resource_source_id", ctypes.c_uint32),
         ("params", ctypes.c_float * SIN_MAX_PROC_PARAMS),
     ]
 
@@ -134,6 +135,13 @@ class _SinSourceInfo(ctypes.Structure):
         ("num_frames", ctypes.c_uint64),
         ("is_streaming", ctypes.c_uint8),
         ("_pad", ctypes.c_uint8 * 7),
+    ]
+
+
+class _SinProbeDesc(ctypes.Structure):
+    _fields_ = [
+        ("bus_id", ctypes.c_uint32),
+        ("stage_index", ctypes.c_int32),
     ]
 
 
@@ -298,6 +306,39 @@ def _bind_functions(lib: ctypes.CDLL) -> None:
             ctypes.POINTER(_SinStageMeter), ctypes.c_uint32,
         ]
         lib.sin_engine_read_stage_input_peaks.restype = ctypes.c_uint32
+
+    if hasattr(lib, "sin_engine_set_probes"):
+        lib.sin_engine_set_probes.argtypes = [
+            c_void_p,
+            ctypes.POINTER(_SinProbeDesc),
+            ctypes.c_uint32,
+        ]
+        lib.sin_engine_set_probes.restype = None
+
+    if hasattr(lib, "sin_engine_read_probe_samples"):
+        lib.sin_engine_read_probe_samples.argtypes = [
+            c_void_p,
+            ctypes.c_uint32,
+            ctypes.c_int32,
+            c_f_p,
+            ctypes.c_uint32,
+        ]
+        lib.sin_engine_read_probe_samples.restype = ctypes.c_uint32
+
+    if hasattr(lib, "sin_engine_render_bus_peaks"):
+        lib.sin_engine_render_bus_peaks.argtypes = [
+            c_void_p,
+            ctypes.c_double,
+            ctypes.c_double,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+            ctypes.POINTER(ctypes.c_uint32),
+            ctypes.c_uint32,
+            c_f_p,
+            c_f_p,
+        ]
+        lib.sin_engine_render_bus_peaks.restype = ctypes.c_int32
 
 
 def load_native_library(reload_if_missing: bool = False) -> Optional[ctypes.CDLL]:
@@ -586,12 +627,14 @@ class SinAudioEngine:
 
         # Register / refresh sources cleanly (cache files by path + mtime_ns + size)
         active_source_ids = set()
+        failed_sources = 0
         for src in plan.sources:
             sid = int(src.source_id)
             active_source_ids.add(sid)
+            reg_ok = True
             if getattr(src, "layered_tile_frames", 0) > 0 and getattr(src, "layered_num_tiles", 0) > 0:
                 if self.supports_layered_tiles():
-                    self.register_layered_source(
+                    reg_ok = self.register_layered_source(
                         sid,
                         src.filepath,
                         int(src.layered_tile_frames),
@@ -602,13 +645,21 @@ class SinAudioEngine:
                 elif src.filepath:
                     sig = self._file_signature(str(src.filepath))
                     if self._file_sigs.get(sid) != sig:
-                        self.register_file_source(sid, src.filepath, force_ram=False)
+                        reg_ok = self.register_file_source(sid, src.filepath, force_ram=False)
             elif src.pcm is not None:
-                self.register_pcm_source(sid, src.pcm, src.sample_rate, src.content_hash)
+                reg_ok = self.register_pcm_source(sid, src.pcm, src.sample_rate, src.content_hash)
             elif src.filepath:
                 sig = self._file_signature(str(src.filepath))
                 if self._file_sigs.get(sid) != sig:
-                    self.register_file_source(sid, src.filepath, force_ram=src.force_ram)
+                    reg_ok = self.register_file_source(sid, src.filepath, force_ram=src.force_ram)
+            if not reg_ok:
+                failed_sources += 1
+                self._registered_sources.pop(sid, None)
+                self._file_sigs.pop(sid, None)
+                logger.warning("Failed to register source %s (%s)", sid, src.filepath)
+
+        if plan.sources and failed_sources == len(plan.sources):
+            return False
 
         # Pack buses into flat C struct array
         n_buses = len(plan.buses)
@@ -662,6 +713,7 @@ class SinAudioEngine:
                 processor_type=int(st.processor_type),
                 enabled=1 if st.enabled else 0,
                 num_params=np_count,
+                resource_source_id=int(st.resource_source_id or 0),
                 params=p_arr,
             )
 
@@ -783,6 +835,81 @@ class SinAudioEngine:
 
     def read_stage_input_peaks(self) -> Dict[str, Dict[int, float]]:
         return self._read_stage_table("sin_engine_read_stage_input_peaks", 4)
+
+    def set_probes(self, probes: List[Tuple[int, int]]) -> None:
+        if not self._handle or not hasattr(self._lib, "sin_engine_set_probes"):
+            return
+        n = min(len(probes), 16)
+        if n == 0:
+            self._lib.sin_engine_set_probes(self._handle, None, 0)
+            return
+        arr = (_SinProbeDesc * n)()
+        for i in range(n):
+            arr[i] = _SinProbeDesc(bus_id=int(probes[i][0]), stage_index=int(probes[i][1]))
+        self._lib.sin_engine_set_probes(self._handle, arr, n)
+
+    def read_probe_samples(
+        self, bus_id: int, stage_index: int = -1, num_frames: int = 4096
+    ) -> Optional[np.ndarray]:
+        if not self._handle or not hasattr(self._lib, "sin_engine_read_probe_samples"):
+            return None
+        nf = max(1, min(int(num_frames), 4096))
+        out = np.zeros(nf, dtype=np.float32)
+        got = int(
+            self._lib.sin_engine_read_probe_samples(
+                self._handle,
+                int(bus_id),
+                int(stage_index),
+                out.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+                nf,
+            )
+        )
+        if got <= 0:
+            return None
+        if got < nf:
+            return out[nf - got :]
+        return out
+
+    def render_bus_peaks(
+        self,
+        start_sec: float,
+        end_sec: float,
+        columns: int,
+        bus_ids: List[int],
+        preroll_frames: int = 0,
+        col_warmup_frames: int = 0,
+    ) -> Tuple[List[float], Dict[str, List[float]]]:
+        if not self._handle or not hasattr(self._lib, "sin_engine_render_bus_peaks"):
+            return [], {}
+        cols = max(1, int(columns))
+        nb = len(bus_ids)
+        master_arr = np.zeros(cols * 2, dtype=np.float32)
+        bus_arr = np.zeros((max(1, nb), cols * 2), dtype=np.float32)
+        c_bids = (ctypes.c_uint32 * max(1, nb))()
+        for i, bid in enumerate(bus_ids):
+            c_bids[i] = int(bid)
+        rc = int(
+            self._lib.sin_engine_render_bus_peaks(
+                self._handle,
+                float(start_sec),
+                float(end_sec),
+                cols,
+                max(0, int(preroll_frames)),
+                max(0, int(col_warmup_frames)),
+                c_bids if nb > 0 else None,
+                nb,
+                master_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+                bus_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_float)) if nb > 0 else None,
+            )
+        )
+        if rc != 0:
+            return [], {}
+        master_list = np.round(master_arr, 4).tolist()
+        bus_peaks: Dict[str, List[float]] = {}
+        for i, bid in enumerate(bus_ids):
+            key = self._bus_key_map.get(int(bid), str(bid))
+            bus_peaks[key] = np.round(bus_arr[i], 4).tolist()
+        return master_list, bus_peaks
 
     def read_telemetry(self, include_scope: bool = False) -> Dict[str, object]:
         hdr = _SinTelemetry()

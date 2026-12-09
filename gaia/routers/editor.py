@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 from pathlib import Path
-from fastapi import APIRouter, Depends, HTTPException, WebSocket
+from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -11,6 +14,7 @@ from core.realtime_host import RealtimeAudioHost
 from .. import catalog, crud, database, graph_builder, models, portable_vaults, project_service, schemas, vaults
 from ..editor import checkpoints, registry, session_service
 from ..editor.engines import simple_media, sin_engine
+from ..editor.project_locks import project_locks
 
 
 def _resolve_gaia_project_root(project_id: int | None) -> Path | None:
@@ -50,6 +54,12 @@ class GraphAddItemRequest(BaseModel):
     layers: list[dict] | None = None
 
 
+class ProjectLockRequest(BaseModel):
+    client_id: str
+    owner: str = "sin"
+    ttl_seconds: float | None = None
+
+
 router = APIRouter(tags=["editor"])
 
 
@@ -74,6 +84,85 @@ async def realtime_ws(websocket: WebSocket):
     await gaia_realtime_host.handle_websocket(websocket)
 
 
+@router.get("/editor/locks")
+def list_editor_locks():
+    return {"locks": project_locks.list_locks()}
+
+
+@router.post("/editor/locks/{project_id}/acquire")
+def acquire_editor_lock(project_id: int, req: ProjectLockRequest):
+    ttl = 15.0 if req.ttl_seconds is None else max(5.0, min(60.0, float(req.ttl_seconds)))
+    try:
+        return project_locks.acquire(
+            project_id,
+            req.client_id,
+            owner=req.owner,
+            ttl_seconds=ttl,
+        )
+    except ValueError as exc:
+        _bad_request(exc)
+
+
+@router.post("/editor/locks/{project_id}/release")
+async def release_editor_lock(
+    project_id: int,
+    request: Request,
+    client_id: str | None = None,
+):
+    resolved_client_id = (client_id or "").strip()
+    if not resolved_client_id:
+        raw_body = (await request.body()).decode("utf-8", errors="ignore").strip()
+        if raw_body:
+            if raw_body.startswith("{"):
+                try:
+                    parsed = json.loads(raw_body)
+                    if isinstance(parsed, dict):
+                        resolved_client_id = str(parsed.get("client_id") or "").strip()
+                except Exception:
+                    resolved_client_id = ""
+            else:
+                resolved_client_id = raw_body
+    if not resolved_client_id:
+        raise HTTPException(status_code=400, detail="client_id is required")
+    return project_locks.release(project_id, resolved_client_id)
+
+
+@router.get("/editor/locks/events")
+async def stream_editor_lock_events(request: Request):
+    loop = asyncio.get_running_loop()
+    queue = project_locks.subscribe(loop)
+
+    async def _event_generator():
+        try:
+            yield f"event: locks\ndata: {json.dumps({'locks': project_locks.list_locks()})}\n\n"
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    snapshot = await asyncio.wait_for(queue.get(), timeout=3.0)
+                    yield f"event: locks\ndata: {json.dumps({'locks': snapshot})}\n\n"
+                except asyncio.TimeoutError:
+                    expired_snapshot = project_locks.prune_and_notify()
+                    if expired_snapshot is not None:
+                        yield f"event: locks\ndata: {json.dumps({'locks': expired_snapshot})}\n\n"
+                    else:
+                        yield ": keepalive\n\n"
+        except asyncio.CancelledError:
+            pass
+        finally:
+            project_locks.unsubscribe(loop, queue)
+
+    return StreamingResponse(
+        _event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
 @router.get("/editor/sessions/{item_id}")
 def open_editor_session(
     item_id: int,
@@ -92,7 +181,12 @@ def save_project_editor_session(
     project_id: int,
     req: schemas.ProjectSessionSaveRequest,
     db: Session = Depends(database.get_db),
+    request: Request = None,
 ):
+    if request is not None:
+        editor_origin = (request.headers.get("x-gaia-editor-origin") or "").strip().lower()
+        if editor_origin == "gaia-drawer" and project_locks.is_locked(project_id):
+            raise HTTPException(status_code=423, detail="Project is currently open in SIN Editor")
     try:
         return session_service.save_project_session(db, project_id, req.engine, req.data)
     except ValueError as exc:
@@ -265,6 +359,41 @@ def delete_project_sin_snapshot(
             "status": "ok",
             "snapshots": data.get("snapshots", []),
             "active_snapshot_id": data.get("active_snapshot_id"),
+        }
+    except ValueError as exc:
+        _bad_request(exc)
+
+
+@router.post("/projects/{project_id}/snapshots/{snapshot_id}/extract")
+def extract_project_sin_snapshot(
+    project_id: int,
+    snapshot_id: str,
+    request: dict | None = None,
+    db: Session = Depends(database.get_db),
+):
+    project = db.query(models.ProjectItem).filter(models.ProjectItem.id == project_id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    portable_vaults.ensure_vault_online(db, project.vault_id)
+    if getattr(project, "editor_engine", "sin") != "sin":
+        raise HTTPException(status_code=400, detail="SIN snapshots are only supported on SIN projects")
+    name = request.get("name") if isinstance(request, dict) else None
+    try:
+        new_project = sin_engine.sin_engine.extract_snapshot_to_project(
+            db,
+            project,
+            snapshot_id,
+            name=name,
+        )
+        return {
+            "status": "ok",
+            "project": {
+                "id": new_project.id,
+                "title": getattr(new_project, "title", None),
+                "vault_id": new_project.vault_id,
+                "parent_id": new_project.parent_id,
+                "absolute_path": new_project.absolute_path,
+            },
         }
     except ValueError as exc:
         _bad_request(exc)

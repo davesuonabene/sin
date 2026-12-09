@@ -118,7 +118,13 @@ def _chain_to_bus_gains(chain: Optional[List[Dict[str, Any]]], top_gain_db: Opti
     return pre_db, volume, post_db, muted
 
 
-def _pack_chain_stages(bus_id: int, chain: Optional[List[Dict[str, Any]]]) -> List[ChainStageSpec]:
+def _pack_chain_stages(
+    bus_id: int,
+    chain: Optional[List[Dict[str, Any]]],
+    *,
+    register_ir_source: Optional[Any] = None,
+    project_root: Optional[Path] = None,
+) -> List[ChainStageSpec]:
     """Emit ordered `ChainStageSpec` entries for user FX modules (excluding fixed Pre/Post Gain endpoints)."""
     if not chain:
         return []
@@ -136,13 +142,28 @@ def _pack_chain_stages(bus_id: int, chain: Optional[List[Dict[str, Any]]]) -> Li
         proc_id = PROCESSOR_TYPE_TO_ID.get(mod_type, SIN_PROC_NONE)
         if proc_id == SIN_PROC_NONE:
             continue
-        params_list = pack_processor_params(mod_type, mod.get("params") or {})
+        mod_params = mod.get("params") or {}
+        params_list = pack_processor_params(mod_type, mod_params)
+        resource_source_id = 0
+        resource_filepath: Optional[str] = None
+        if mod_type == "convolver":
+            from core.ir_library import resolve_ir_path
+
+            ir_id = str(mod_params.get("ir_id") or mod_params.get("ir_path") or "").strip()
+            if ir_id:
+                resolved_ir = resolve_ir_path(ir_id, project_root=project_root)
+                if resolved_ir is not None:
+                    resource_filepath = str(resolved_ir)
+                    if register_ir_source is not None:
+                        resource_source_id = int(register_ir_source(resource_filepath))
         stages.append(ChainStageSpec(
             bus_id=int(bus_id),
             stage_index=stage_idx,
             processor_type=int(proc_id),
             enabled=bool(mod.get("enabled", True)),
             params=params_list,
+            resource_source_id=resource_source_id,
+            resource_filepath=resource_filepath,
         ))
         stage_idx += 1
     return stages
@@ -686,6 +707,21 @@ def pack_canonical_graph(
         plan.bus_id_map[nid] = bid
         plan.bus_key_map[bid] = nid
 
+    # Shared source allocator & deduplicated IR source registry
+    src_alloc = {"next": 1}
+    ir_source_ids: Dict[str, int] = {}
+
+    def _register_ir_source(ir_filepath: str) -> int:
+        key = os.path.normcase(os.path.abspath(ir_filepath))
+        existing = ir_source_ids.get(key)
+        if existing is not None:
+            return existing
+        sid = src_alloc["next"]
+        src_alloc["next"] += 1
+        ir_source_ids[key] = sid
+        plan.sources.append(SourceSpec(source_id=sid, filepath=ir_filepath, force_ram=True))
+        return sid
+
     # Build BusSpecs + ordered ChainStageSpecs
     bus_by_id: Dict[int, BusSpec] = {}
     for nid in bus_node_ids:
@@ -712,10 +748,14 @@ def pack_canonical_graph(
         )
         plan.buses.append(bs)
         bus_by_id[bid] = bs
-        plan.stages.extend(_pack_chain_stages(bid, props.get("chain")))
+        plan.stages.extend(_pack_chain_stages(
+            bid,
+            props.get("chain"),
+            register_ir_source=_register_ir_source,
+            project_root=project_root,
+        ))
 
     # Register sample nodes as sources + clips attached to their parent bus (or own bus if FX present)
-    next_src_id = 1
     next_clip_id = 1
     for nid in reachable:
         node = nodes_by_id[nid]
@@ -733,7 +773,12 @@ def pack_canonical_graph(
 
         parent_nid = parent_of.get(nid, output_root_id)
         parent_bid = plan.bus_id_map.get(parent_nid, 1)
-        sample_stages = _pack_chain_stages(0, props.get("chain"))
+        sample_stages = _pack_chain_stages(
+            0,
+            props.get("chain"),
+            register_ir_source=_register_ir_source,
+            project_root=project_root,
+        )
         sample_pre, sample_vol, sample_post, sample_muted = _chain_to_bus_gains(props.get("chain"), props.get("gain"))
         sample_muted = bool(sample_muted or props.get("muted", False))
         # Always allocate a dedicated Sample BusSpec when the sample has FX stages OR its own gain chain/gain,
@@ -771,8 +816,8 @@ def pack_canonical_graph(
                 bus_by_id[target_bid].solo = True
             clip_gain = (0.0 if sample_muted else 1.0) * sample_vol * (10.0 ** ((sample_pre + sample_post) / 20.0))
 
-        src_id = next_src_id
-        next_src_id += 1
+        src_id = src_alloc["next"]
+        src_alloc["next"] += 1
 
         crop_start = max(0.0, min(1.0, float(props.get("crop_start") or 0.0)))
         crop_end = max(crop_start, min(1.0, float(props.get("crop_end") if props.get("crop_end") is not None else 1.0)))
@@ -1068,6 +1113,18 @@ def pack_audio_object(root_obj: Any, system: System) -> SinRenderPlan:
     plan.bus_key_map[1] = "__monitor__"
 
     state = {"bus_id": 2, "src_id": 1, "clip_id": 1}
+    ir_source_ids_obj: Dict[str, int] = {}
+
+    def _register_ir_source_obj(ir_filepath: str) -> int:
+        key = os.path.normcase(os.path.abspath(ir_filepath))
+        existing = ir_source_ids_obj.get(key)
+        if existing is not None:
+            return existing
+        sid = state["src_id"]
+        state["src_id"] += 1
+        ir_source_ids_obj[key] = sid
+        plan.sources.append(SourceSpec(source_id=sid, filepath=ir_filepath, force_ram=True))
+        return sid
 
     def _alloc_bus(obj: Any, parent_bus_id: int) -> BusSpec:
         bid = state["bus_id"]
@@ -1094,7 +1151,11 @@ def pack_audio_object(root_obj: Any, system: System) -> SinRenderPlan:
         plan.buses.append(bs)
         plan.bus_id_map[node_key] = bid
         plan.bus_key_map[bid] = node_key
-        plan.stages.extend(_pack_chain_stages(bid, getattr(obj, "chain", None)))
+        plan.stages.extend(_pack_chain_stages(
+            bid,
+            getattr(obj, "chain", None),
+            register_ir_source=_register_ir_source_obj,
+        ))
         return bs
 
     def _pack_node(

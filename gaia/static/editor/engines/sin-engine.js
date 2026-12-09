@@ -104,6 +104,7 @@ export class SinEngine {
         this._viewDragInfo = null;
         this._suppressNextContextMenu = false;
         this.dirty = false;
+        this._externallyLocked = false;
         this.abortController = null;
         this.loadDialogCleanup = null;
     }
@@ -114,11 +115,20 @@ export class SinEngine {
         this.session = session;
         this.host = host;
         this.dirty = false;
+        this._externallyLocked = false;
         this.abortController = new AbortController();
         this.hydrateFromSession(session);
         this.renderShell();
         this.bindEvents();
         this.registerTransport();
+        if (!this.selectedSnapshot()) {
+            const baseRange = this.getBaseCropRangeSec();
+            if (baseRange) {
+                this._cueTimelineSec = baseRange.startSec;
+                window.gaiaTransport?.setCuePoint?.(0);
+                this.focusRange(baseRange.startSec, baseRange.endSec);
+            }
+        }
         this._unsubCue = window.gaiaTransport?.onCueChange?.(() => this.requestDraw(false)) || null;
         void this.loadLayerWaveforms();
         void this.initRealtimeEngine();
@@ -206,6 +216,9 @@ export class SinEngine {
         if (this.realtime) {
             try {
                 this.realtime.setTransport({ playing: false });
+                if (this.liveLoaded || this.livePlaying) {
+                    this.realtime.release();
+                }
             } catch { /* ignore */ }
             this.realtime.disconnect();
             this.realtime = null;
@@ -231,10 +244,34 @@ export class SinEngine {
         }
         this.session = null;
         this.host = null;
+        this._externallyLocked = false;
+    }
+
+    setExternalLock(locked) {
+        this._externallyLocked = Boolean(locked);
+        if (!this._externallyLocked) return;
+        this.stopPreviewAudio();
+        if (this.realtime) {
+            try {
+                this.realtime.setTransport({ playing: false });
+            } catch { /* ignore */ }
+        }
+        this.livePlaying = false;
+        this._auditionStopSec = null;
+        this.dragState = null;
+        this.viewDragState = false;
+        this._viewDragInfo = null;
+        this._stopEdgeAutoScroll?.();
+        this.requestDraw(false);
+        window.gaiaTransport?.render?.();
     }
 
     onSessionUpdated(session) {
         this.stopPreviewAudio();
+        if (this.abortController) {
+            this.abortController.abort();
+        }
+        this.abortController = new AbortController();
         if (this._syncAbort) {
             this._syncAbort.abort();
             this._syncAbort = null;
@@ -283,6 +320,14 @@ export class SinEngine {
         this.renderShell();
         this.bindEvents();
         this.registerTransport();
+        if (!this.selectedSnapshot()) {
+            const baseRange = this.getBaseCropRangeSec();
+            if (baseRange) {
+                this._cueTimelineSec = baseRange.startSec;
+                window.gaiaTransport?.setCuePoint?.(0);
+                this.focusRange(baseRange.startSec, baseRange.endSec);
+            }
+        }
         if (this._unsubCue) {
             try { this._unsubCue(); } catch { /* ignore */ }
         }
@@ -353,6 +398,38 @@ export class SinEngine {
         };
     }
 
+    getBaseCropRangeSec() {
+        if (!this.layers.length) return null;
+        let minStart = Infinity;
+        let maxEnd = 0;
+        let hasCrop = false;
+        let refLayer = null;
+        let refDur = 0;
+        for (const layer of this.layers) {
+            const wf = this.overviewWaveforms.get(layer.item_id);
+            const dur = Number(layer.duration_seconds) || Number(wf?.duration_seconds) || 0;
+            if (!(dur > 0)) continue;
+            const c0 = clamp(Number(layer.crop_start ?? 0), 0, 1);
+            const c1 = clamp(Number(layer.crop_end ?? 1), c0, 1);
+            if (c0 > 0.0005 || c1 < 0.9995) hasCrop = true;
+            const s0 = c0 * dur;
+            const s1 = c1 * dur;
+            if (s0 < minStart) minStart = s0;
+            if (s1 > maxEnd) maxEnd = s1;
+            if (!refLayer) {
+                refLayer = layer;
+                refDur = dur;
+            }
+        }
+        if (!hasCrop || !refLayer || !(maxEnd > minStart)) return null;
+        return {
+            layer: refLayer,
+            layerDur: refDur,
+            startSec: minStart,
+            endSec: maxEnd,
+        };
+    }
+
     activeTransportWindow() {
         const fullDur = this.realTimelineDurationSec() || (this.liveLoaded ? this.liveDurationSec : 0) || 0;
         const activeSnap = this.selectedSnapshot();
@@ -370,6 +447,19 @@ export class SinEngine {
             };
         }
         const selected = this.selectedLayer() || this.layers[0] || null;
+        const baseRange = this.getBaseCropRangeSec();
+        if (baseRange && baseRange.endSec > baseRange.startSec) {
+            return {
+                isCut: true,
+                snapshotId: null,
+                label: selected?.label || this.session?.title || 'SIN Live',
+                layer: baseRange.layer,
+                startSec: baseRange.startSec,
+                endSec: baseRange.endSec,
+                durationSec: Math.max(0.01, baseRange.endSec - baseRange.startSec),
+                fullDurationSec: Math.max(fullDur, baseRange.endSec),
+            };
+        }
         return {
             isCut: false,
             snapshotId: null,
@@ -1041,6 +1131,7 @@ export class SinEngine {
                 };
             },
             async playPause() {
+                if (self._externallyLocked) return;
                 const cueOn = Boolean(window.gaiaTransport?.isCueEnabled?.());
                 const dur = self.maxTimelineDurationSec();
                 const win = self.activeTransportWindow();
@@ -1141,6 +1232,7 @@ export class SinEngine {
                 window.gaiaTransport?.render?.();
             },
             seek(transportSeconds, opts = {}) {
+                if (self._externallyLocked) return;
                 const win = self.activeTransportWindow();
                 const fullDur = self.maxTimelineDurationSec();
                 const keepPlaying = opts?.keepPlaying != null ? Boolean(opts.keepPlaying) : Boolean(self.livePlaying);
@@ -1260,6 +1352,14 @@ export class SinEngine {
         this.renderSnapshotsSelect();
         this.renderMixerRail();
         this.renderCuts();
+        if (!this.selectedSnapshot() && this.zoom <= 1.001) {
+            const baseRange = this.getBaseCropRangeSec();
+            if (baseRange) {
+                this._cueTimelineSec = baseRange.startSec;
+                window.gaiaTransport?.setCuePoint?.(0);
+                this.focusRange(baseRange.startSec, baseRange.endSec);
+            }
+        }
         this.updateViewSlider();
         this.updateHostTrackInfo();
         this.syncTransportWaveform({ fetchHiRes: true });
@@ -1392,6 +1492,7 @@ export class SinEngine {
                     <input class="media-cut-label" type="text" data-snap-label value="${escapeHtml(snap.label || `Cut ${idx + 1}`)}" aria-label="Cut label">
                     <span class="media-cut-range">${rangeText}</span>
                     <button class="secondary micro-btn" type="button" data-snap-play title="Play cut">▶</button>
+                    <button class="secondary micro-btn" type="button" data-snap-extract title="Extract cut to isolated project">↗</button>
                     <button class="secondary icon-button" type="button" data-snap-delete aria-label="Delete cut" title="Delete">×</button>
                 </div>
             `;
@@ -1399,22 +1500,52 @@ export class SinEngine {
     }
 
     async loadLayerWaveforms() {
-        await Promise.all(this.layers.map(async layer => {
-            if (!layer.waveform_url) return;
-            try {
-                const res = await fetch(`${layer.waveform_url}?resolution=1400`);
-                if (res.ok) {
-                    const wf = await res.json();
-                    this.overviewWaveforms.set(layer.item_id, wf);
-                    if (!layer.duration_seconds && wf.duration_seconds) layer.duration_seconds = wf.duration_seconds;
-                    if (!layer.frames && wf.frames) layer.frames = wf.frames;
-                    if (!layer.sample_rate && wf.sample_rate) layer.sample_rate = wf.sample_rate;
+        const signal = this.abortController?.signal || null;
+        if (!this.layers.length) return;
+
+        // Prioritize currently selected layer first, then fetch remaining layers with bounded concurrency (4)
+        const order = [];
+        const selIdx = clamp(Number(this.selectedLayerIdx) || 0, 0, this.layers.length - 1);
+        order.push(this.layers[selIdx]);
+        for (let i = 0; i < this.layers.length; i += 1) {
+            if (i !== selIdx) order.push(this.layers[i]);
+        }
+
+        let cursor = 0;
+        const workerCount = Math.min(4, order.length);
+        const runWorker = async () => {
+            while (cursor < order.length) {
+                if (signal?.aborted) return;
+                const layer = order[cursor++];
+                if (!layer?.waveform_url) continue;
+                try {
+                    const res = await fetch(`${layer.waveform_url}?resolution=1400`, { signal });
+                    if (signal?.aborted) return;
+                    if (res.ok) {
+                        const wf = await res.json();
+                        if (signal?.aborted) return;
+                        this.overviewWaveforms.set(layer.item_id, wf);
+                        if (!layer.duration_seconds && wf.duration_seconds) layer.duration_seconds = wf.duration_seconds;
+                        if (!layer.frames && wf.frames) layer.frames = wf.frames;
+                        if (!layer.sample_rate && wf.sample_rate) layer.sample_rate = wf.sample_rate;
+                    }
+                } catch {
+                    // Ignore abort / transient errors
                 }
-            } catch {
-                // Ignore transient errors
             }
-        }));
+        };
+
+        await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+        if (signal?.aborted) return;
         this.renderCuts();
+        if (!this.selectedSnapshot() && this.zoom <= 1.001) {
+            const baseRange = this.getBaseCropRangeSec();
+            if (baseRange) {
+                this._cueTimelineSec = baseRange.startSec;
+                window.gaiaTransport?.setCuePoint?.(0);
+                this.focusRange(baseRange.startSec, baseRange.endSec);
+            }
+        }
         this.updateViewSlider();
         this.updateHostTrackInfo();
         this.syncTransportWaveform({ fetchHiRes: true });
@@ -1896,6 +2027,38 @@ export class SinEngine {
         window.gaiaTransport?.render?.();
     }
 
+    async extractSnapshotToProject(snapshotId) {
+        const projectId = this.session?.project_id;
+        if (!projectId || !snapshotId) return;
+        if (this.isDirty()) {
+            const shouldSave = window.confirm('You have unsaved changes. Save the current project before extracting this cut? (Cancel to abort)');
+            if (!shouldSave) return;
+            await this.host?.save?.();
+            if (this.isDirty()) return;
+        }
+        const snaps = this.session?.session_data?.snapshots || [];
+        const snap = snaps.find(s => s && s.id === snapshotId);
+        const snapLabel = (snap?.label || snapshotId).trim() || snapshotId;
+        const projTitle = (this.session?.title || `Project ${projectId}`).trim();
+        const defaultName = `${projTitle} - ${snapLabel}`;
+        const chosenName = window.prompt('New isolated project name:', defaultName);
+        if (chosenName === null) return;
+        try {
+            this.host?.setStatus?.('Extracting cut into isolated project…');
+            const res = await fetch(`/projects/${projectId}/snapshots/${encodeURIComponent(snapshotId)}/extract`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name: chosenName.trim() || null }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data.detail || 'Could not extract cut');
+            window.dispatchEvent(new CustomEvent('gaia:library-refresh'));
+            this.host?.setStatus?.(`Extracted "${data.project?.title || chosenName}"`);
+        } catch (err) {
+            this.host?.setStatus?.(err.message || 'Extract failed', true);
+        }
+    }
+
     async activateSnapshot(snapshotId, { autoPlay = false, focusView = true, markDirty = false } = {}) {
         const sdata = this.session?.session_data;
         if (!sdata) return;
@@ -2003,6 +2166,14 @@ export class SinEngine {
             }
             this.previewAudio = audio;
             this.registerTransport();
+        if (!this.selectedSnapshot()) {
+            const baseRange = this.getBaseCropRangeSec();
+            if (baseRange) {
+                this._cueTimelineSec = baseRange.startSec;
+                window.gaiaTransport?.setCuePoint?.(0);
+                this.focusRange(baseRange.startSec, baseRange.endSec);
+            }
+        }
             await audio.play();
             this.host?.setStatus?.(snapshotId ? 'Playing cut snapshot via SIN backend' : 'Playing full SIN graph preview');
         } catch (err) {
@@ -2162,12 +2333,23 @@ export class SinEngine {
         this.container.querySelector('#sin-load-sample-btn')?.addEventListener('click', () => void this.openLoadSampleDialog(), sig);
         this.container.querySelector('#sin-empty-load-btn')?.addEventListener('click', () => void this.openLoadSampleDialog(), sig);
 
-        const openSinUrl = () => {
+        const openSinUrl = async () => {
             const pid = this.session?.project_id;
-            if (pid) window.open(`${sinEditorBaseUrl()}/?gaia_project=${encodeURIComponent(pid)}`, '_blank', 'noopener');
+            if (!pid) return;
+            const targetUrl = `${sinEditorBaseUrl()}/?gaia_project=${encodeURIComponent(pid)}`;
+            if (this.dirty && this.host?.save) {
+                const win = window.open('', '_blank');
+                if (win) win.opener = null;
+                await this.host.save();
+                if (win && !win.closed) {
+                    win.location.href = targetUrl;
+                    return;
+                }
+            }
+            window.open(targetUrl, '_blank', 'noopener');
         };
-        this.container.querySelector('#sin-open-external')?.addEventListener('click', openSinUrl, sig);
-        this.container.querySelector('#sin-empty-open-btn')?.addEventListener('click', openSinUrl, sig);
+        this.container.querySelector('#sin-open-external')?.addEventListener('click', () => void openSinUrl(), sig);
+        this.container.querySelector('#sin-empty-open-btn')?.addEventListener('click', () => void openSinUrl(), sig);
 
         this.container.querySelector('#sin-render-preview')?.addEventListener('click', () => {
             void this.renderAndPlaySinPreview(this.selectedSnapshot()?.id || null);
@@ -2400,18 +2582,27 @@ export class SinEngine {
             }
 
             if (this.dragState.mode === 'crop-start') {
-                layer.crop_start = Math.min(ratio, Number(layer.crop_end ?? 1) - 0.002);
+                const nextStart = Math.min(ratio, Number(layer.crop_end ?? 1) - 0.002);
+                for (const l of this.layers) {
+                    l.crop_start = Math.min(nextStart, Number(l.crop_end ?? 1) - 0.002);
+                    this.realtime?.setParam(l.ch_node_id || l.src_node_id, 'crop_start', l.crop_start, 0);
+                    this.applyLayerControlToGraph(l);
+                }
                 this._planOriginSec = this._baseOriginSec();
-                this.realtime?.setParam(layer.ch_node_id || layer.src_node_id, 'crop_start', layer.crop_start, 0);
-                this._scrubCursorPos = { x: clientX - rect.left, sec: layer.crop_start * layerDur };
+                this._scrubCursorPos = { x: clientX - rect.left, sec: nextStart * layerDur };
             } else if (this.dragState.mode === 'crop-end') {
-                layer.crop_end = Math.max(ratio, Number(layer.crop_start ?? 0) + 0.002);
-                this.realtime?.setParam(layer.ch_node_id || layer.src_node_id, 'crop_end', layer.crop_end, 0);
-                this._scrubCursorPos = { x: clientX - rect.left, sec: layer.crop_end * layerDur };
+                const nextEnd = Math.max(ratio, Number(layer.crop_start ?? 0) + 0.002);
+                for (const l of this.layers) {
+                    l.crop_end = Math.max(nextEnd, Number(l.crop_start ?? 0) + 0.002);
+                    this.realtime?.setParam(l.ch_node_id || l.src_node_id, 'crop_end', l.crop_end, 0);
+                    this.applyLayerControlToGraph(l);
+                }
+                this._scrubCursorPos = { x: clientX - rect.left, sec: nextEnd * layerDur };
             }
-            this.applyLayerControlToGraph(layer);
             this.markDirty();
+            this.syncTransportWaveform({ fetchHiRes: false });
             this.requestDraw(true);
+            window.gaiaTransport?.render?.();
         };
 
         const tickEdgeAutoScroll = ts => {
@@ -2722,6 +2913,10 @@ export class SinEngine {
             if (!card || !this.session?.session_data) return;
             const sid = card.dataset.snapId;
             const sdata = this.session.session_data;
+            if (event.target.closest('[data-snap-extract]')) {
+                void this.extractSnapshotToProject(sid);
+                return;
+            }
             if (event.target.closest('[data-snap-delete]')) {
                 const wasActive = sdata.active_snapshot_id === sid;
                 sdata.snapshots = (sdata.snapshots || []).filter(s => s.id !== sid);

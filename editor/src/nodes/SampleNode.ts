@@ -2547,6 +2547,9 @@ export class SampleNode extends BaseNode {
         );
 
         return {
+            nodeId: this.id != null ? String(this.id) : undefined,
+            probeKey: this.id != null ? String(this.id) : undefined,
+            isMaster: false,
             buffer: usePostFxPeaks ? undefined : displayBuffer,
             peaks: resolvedPeaks,
             duration: sampleActiveDuration,

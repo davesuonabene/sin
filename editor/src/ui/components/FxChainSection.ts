@@ -16,7 +16,12 @@ import {
 import { getParameterWheelStep, registerParameterWheelControl, roundStepValue } from '../ParameterWheelMenu.ts';
 import { WidgetFactory } from '../WidgetFactory.ts';
 import { attachSnapshotDeltaIndicator } from '../snapshotDeltaUi.ts';
-import { createFxVisualWidget, readStageMeterDetail, type FxVisualHandle } from './fx/FxVisualWidgets.ts';
+import {
+    createConvolverIrSelectorBar,
+    createFxVisualWidget,
+    readStageMeterDetail,
+    type FxVisualHandle,
+} from './fx/FxVisualWidgets.ts';
 import { renderIcon } from '../../../../packages/ui/src/icons.js';
 
 const containerCleanups = new WeakMap<HTMLElement, () => void>();
@@ -456,6 +461,28 @@ export class FxChainSection {
                     if (mod.viewMode === 'numeric') {
                         const fieldsWrap = document.createElement('div');
                         fieldsWrap.className = 'fx-numeric-fields';
+                        if (def.type === 'convolver') {
+                            const selectorBar = createConvolverIrSelectorBar({
+                                getIrId: () => String((mod.params as any)?.ir_id || '').trim(),
+                                onSelectIr: (nextId) => {
+                                    mod.params = { ...(mod.params || {}), ir_id: nextId };
+                                    node.updateProperty(
+                                        'chain',
+                                        chain.map((m: any) =>
+                                            m && typeof m === 'object' ? { ...m, params: { ...(m.params || {}) } } : m
+                                        )
+                                    );
+                                    windowContext?.refreshAudioPreview?.();
+                                },
+                            });
+                            fieldsWrap.appendChild(selectorBar.element);
+                            activeVisualHandles.set(stageIndex, {
+                                element: selectorBar.element,
+                                syncFromParams: () => selectorBar.sync(),
+                                updateMeter: () => { },
+                                destroy: () => selectorBar.destroy(),
+                            });
+                        }
                         for (const pDef of def.params) {
                             const schema = paramDefToFieldSchema(mod.id, pDef);
                             const fieldRow = WidgetFactory.createRow(schema, node, () => {
@@ -470,6 +497,7 @@ export class FxChainSection {
                             node,
                             module: mod as ChainModuleInstance,
                             def: def as DspProcessorDef,
+                            stageIndex,
                             onParamChange: (paramKey, value) => {
                                 mod.params = { ...(mod.params || {}), [paramKey]: value };
                                 node.updateProperty(

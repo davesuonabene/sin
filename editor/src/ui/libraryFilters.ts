@@ -2,7 +2,6 @@ export type AssetFilterSelection = {
     vaultIds?: Iterable<number | string>;
     types?: Iterable<string>;
     tags?: Iterable<string>;
-    onlyFavourites?: boolean;
 };
 
 export type CompatibleAssetFacets = {
@@ -118,16 +117,10 @@ export function assetMatchesFilters(item: any, selection: AssetFilterSelection):
         const hasSelection = Boolean(
             [...(selection.vaultIds || [])].length
             || [...(selection.types || [])].some(value => normalizeFacetValue(value))
-            || [...(selection.tags || [])].some(value => normalizeFacetValue(value))
-            || selection.onlyFavourites,
+            || [...(selection.tags || [])].some(value => normalizeFacetValue(value)),
         );
         if (candidates.length === 0) return !hasSelection;
         return candidates.some(candidate => assetMatchesFilters(candidate, selection));
-    }
-
-    if (selection.onlyFavourites) {
-        const isFav = Boolean(item?.favourite ?? item?.attributes?.favourite);
-        if (!isFav) return false;
     }
 
     const selectedVaultIds = [...(selection.vaultIds || [])]
@@ -167,10 +160,10 @@ export function getCompatibleAssetFacets(
     });
 
     allFacetCandidates.forEach(item => {
-        if (assetMatchesFilters(item, { types: selection.types, tags: selection.tags, onlyFavourites: selection.onlyFavourites })) {
+        if (assetMatchesFilters(item, { types: selection.types, tags: selection.tags })) {
             getAssetVaultIds(item).forEach(vaultId => vaultIds.add(vaultId));
         }
-        if (assetMatchesFilters(item, { vaultIds: selection.vaultIds, tags: selection.tags, onlyFavourites: selection.onlyFavourites })) {
+        if (assetMatchesFilters(item, { vaultIds: selection.vaultIds, tags: selection.tags })) {
             types.add(getAssetType(item));
         }
         if (assetMatchesFilters(item, selection)) {

@@ -22,6 +22,7 @@ import {
     type VisualizationTypeOption
 } from '../../../packages/iride/src/index.ts';
 import { globalAudioScheduler } from '../audioScheduler.ts';
+import { irideProbeRegistry } from '../irideProbeRegistry.ts';
 import {
     evaluateNumericFieldOperator,
     evaluateSelectFieldOperator,
@@ -1690,7 +1691,7 @@ export abstract class BaseNode extends LGraphNode {
                 : (manifestStem || lastRenderedBuf || (isMainPreview && activePreviewId == null && !isInvalidated ? masterBuf : undefined)));
 
         // Only evaluate JS client-side buffer synthesis if we don't already have rendered buffer or native C++ peaks!
-        if (!displayBuffer && !resolvedPeaks) {
+        if (!displayBuffer && !resolvedPeaks && !nativeRealtimeLoaded) {
             displayBuffer = this.getAudioBuffer() || undefined;
         }
 
@@ -1734,6 +1735,9 @@ export abstract class BaseNode extends LGraphNode {
             : undefined;
 
         return {
+            nodeId: this.id != null ? String(this.id) : undefined,
+            probeKey: this.id != null ? String(this.id) : undefined,
+            isMaster: Boolean(isPreviewTarget || isMainPreview),
             buffer: displayBuffer,
             peaks: (!displayBuffer && resolvedPeaks) ? resolvedPeaks : undefined,
             duration: expectedDuration,
@@ -1764,6 +1768,9 @@ export abstract class BaseNode extends LGraphNode {
             return;
         }
         if (vizType === 'spectrum') {
+            if (this.id != null) {
+                irideProbeRegistry.touch(String(this.id), -1);
+            }
             const signal = this.resolveVisualizationSignal(telemetry);
             const scopeGain = Number(this.properties?.scope_gain) || 1.0;
             this.sharedSpectrumRenderer.setOptions({

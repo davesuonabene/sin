@@ -425,6 +425,266 @@ class UtilityProcessor(DspProcessor):
         return out
 
 
+class NoiseGateProcessor(DspProcessor):
+    """Lightweight stereo-linked downward expander + noise gate fallback (`type_id = "noise_gate"`)."""
+
+    type_id: str = "noise_gate"
+
+    def process(
+        self,
+        audio_in: np.ndarray,
+        params: Dict[str, Any],
+        sample_rate: int = 44100,
+    ) -> np.ndarray:
+        buf, was_1d = _ensure_planar(audio_in)
+        n = buf.shape[-1]
+        if n == 0:
+            return audio_in
+
+        sr = max(1000, int(sample_rate))
+        open_thresh = max(-80.0, min(0.0, float(params.get("threshold_db", -40.0))))
+        hysteresis = max(0.0, min(24.0, float(params.get("hysteresis_db", 3.0))))
+        ratio = max(1.0, min(20.0, float(params.get("ratio", 3.0))))
+        floor_db = max(-96.0, min(0.0, float(params.get("floor_db", 0.0))))
+        knee = max(0.0, min(18.0, float(params.get("knee_db", 6.0))))
+        attack_ms = max(0.1, min(100.0, float(params.get("attack_ms", 1.0))))
+        hold_ms = max(0.0, min(500.0, float(params.get("hold_ms", 30.0))))
+        release_ms = max(5.0, min(1500.0, float(params.get("release_ms", 120.0))))
+        delta = 1.0 if float(params.get("delta", 0.0)) >= 0.5 else 0.0
+
+        att_c = math.exp(-1.0 / max(1.0, (attack_ms * 0.001) * sr))
+        rel_c = math.exp(-1.0 / max(1.0, (release_ms * 0.001) * sr))
+        det_rel_ms = max(2.0, min(15.0, release_ms * 0.5))
+        det_rel_c = math.exp(-1.0 / max(1.0, (det_rel_ms * 0.001) * sr))
+        dc_r = math.exp(-2.0 * math.pi * 10.0 / sr)
+        hold_samples = int(round((hold_ms * 0.001) * sr))
+
+        close_thresh = open_thresh - hysteresis
+        use_hyst = hysteresis > 1e-4
+        is_kill = floor_db <= -95.5
+        is_hard_gate = ratio >= 19.95
+        exp_slope = max(0.0, ratio - 1.0)
+        neutral_floor = floor_db >= -1e-4
+
+        try:
+            from scipy.signal import lfilter
+            det_buf = lfilter([1.0, -1.0], [1.0, -dc_r], buf, axis=-1)
+        except Exception:
+            det_buf = np.empty_like(buf, dtype=np.float32)
+            for ch in range(buf.shape[0]):
+                x1 = 0.0
+                y1 = 0.0
+                row = buf[ch]
+                out_row = det_buf[ch]
+                for i in range(n):
+                    xi = float(row[i])
+                    yi = xi - x1 + dc_r * y1
+                    x1 = xi
+                    y1 = yi
+                    out_row[i] = yi
+
+        det_lin_arr = np.max(np.abs(det_buf), axis=0)
+
+        det_env = 0.0
+        gate_open = False
+        hold_counter = 0
+        gain_env = 1.0
+        eff_gains = np.empty(n, dtype=np.float32)
+
+        for i in range(n):
+            dl = float(det_lin_arr[i])
+            if dl >= det_env:
+                det_env = dl
+            else:
+                det_env = det_rel_c * det_env + (1.0 - det_rel_c) * dl
+
+            det_db = -120.0 if det_env <= 1e-6 else 20.0 * math.log10(det_env)
+
+            if use_hyst:
+                if gate_open:
+                    if det_db >= close_thresh:
+                        hold_counter = hold_samples
+                    elif hold_counter > 0:
+                        hold_counter -= 1
+                    else:
+                        gate_open = False
+                else:
+                    if det_db >= open_thresh:
+                        gate_open = True
+                        hold_counter = hold_samples
+            else:
+                if det_db >= open_thresh:
+                    gate_open = True
+                    hold_counter = hold_samples
+                elif hold_counter > 0:
+                    hold_counter -= 1
+                else:
+                    gate_open = False
+
+            target_gain = 1.0
+            if not neutral_floor and not gate_open:
+                under = open_thresh - det_db
+                target_gr_db = 0.0
+                if under > 0.0:
+                    if is_hard_gate:
+                        if knee > 1e-4 and under < knee:
+                            t = under / knee
+                            target_gr_db = floor_db * (t * t)
+                        else:
+                            target_gr_db = floor_db
+                    else:
+                        if knee > 1e-4 and under < knee:
+                            target_gr_db = -0.5 * exp_slope * (under * under) / knee
+                        else:
+                            target_gr_db = -exp_slope * (under - 0.5 * knee)
+                if target_gr_db < floor_db:
+                    target_gr_db = floor_db
+                elif target_gr_db > 0.0:
+                    target_gr_db = 0.0
+
+                if is_kill and target_gr_db <= -95.5:
+                    target_gain = 0.0
+                elif target_gr_db >= -1e-5:
+                    target_gain = 1.0
+                else:
+                    target_gain = _db_to_lin(target_gr_db)
+
+            if target_gain > gain_env:
+                gain_env = att_c * gain_env + (1.0 - att_c) * target_gain
+                if target_gain == 1.0 and (1.0 - gain_env) < 1e-6:
+                    gain_env = 1.0
+            elif target_gain < gain_env:
+                gain_env = rel_c * gain_env + (1.0 - rel_c) * target_gain
+                if target_gain == 0.0 and gain_env < 1e-6:
+                    gain_env = 0.0
+            if gain_env < 0.0:
+                gain_env = 0.0
+            elif gain_env > 1.0:
+                gain_env = 1.0
+
+            eff_gains[i] = gain_env + delta * (1.0 - 2.0 * gain_env)
+
+        out = (buf * eff_gains[np.newaxis, :]).astype(np.float32, copy=False)
+        return out[0] if was_1d else out
+
+
+class ConvolverProcessor(DspProcessor):
+    """Lightweight zero-latency stereo partitioned-FFT convolver fallback (`type_id = "convolver"`)."""
+
+    type_id: str = "convolver"
+
+    def process(
+        self,
+        audio_in: np.ndarray,
+        params: Dict[str, Any],
+        sample_rate: int = 44100,
+    ) -> np.ndarray:
+        buf, was_1d = _ensure_planar(audio_in)
+        n = buf.shape[-1]
+        if n == 0:
+            return audio_in
+
+        sr = max(1000, int(sample_rate))
+        out_gain = _db_to_lin(max(-24.0, min(12.0, float(params.get("output_db", 0.0)))))
+
+        ir_id = str(params.get("ir_id") or params.get("ir_path") or "").strip()
+        if not ir_id:
+            if out_gain == 1.0:
+                return audio_in
+            out = (buf * out_gain).astype(np.float32, copy=False)
+            return out[0] if was_1d else out
+
+        from core.ir_library import MAX_IR_DURATION_SEC, load_ir_audio, resolve_ir_path
+
+        resolved = resolve_ir_path(ir_id)
+        if resolved is None:
+            if out_gain == 1.0:
+                return audio_in
+            out = (buf * out_gain).astype(np.float32, copy=False)
+            return out[0] if was_1d else out
+
+        ir_planar, auto_gain_lin = load_ir_audio(resolved, target_sr=sr, max_duration_sec=MAX_IR_DURATION_SEC)
+        if ir_planar.shape[-1] == 0:
+            if out_gain == 1.0:
+                return audio_in
+            out = (buf * out_gain).astype(np.float32, copy=False)
+            return out[0] if was_1d else out
+
+        mix = max(0.0, min(1.0, float(params.get("mix", 35.0)) * 0.01))
+        predelay_ms = max(0.0, min(250.0, float(params.get("predelay_ms", 0.0))))
+        low_cut_hz = max(20.0, min(2000.0, float(params.get("low_cut_hz", 20.0))))
+        high_cut_hz = max(500.0, min(20000.0, float(params.get("high_cut_hz", 20000.0))))
+        width = max(0.0, min(2.0, float(params.get("width", 100.0)) * 0.01))
+        auto_gain = float(params.get("auto_gain", 1.0)) >= 0.5
+
+        dry_l = buf[0]
+        dry_r = buf[1] if buf.shape[0] > 1 else buf[0]
+
+        # Pre-delay wet input
+        pd_samples = int(round((predelay_ms * 0.001) * sr))
+        if pd_samples > 0:
+            pd_l = np.zeros(n, dtype=np.float32)
+            pd_r = np.zeros(n, dtype=np.float32)
+            if pd_samples < n:
+                pd_l[pd_samples:] = dry_l[: n - pd_samples]
+                pd_r[pd_samples:] = dry_r[: n - pd_samples]
+        else:
+            pd_l = dry_l
+            pd_r = dry_r
+
+        from scipy.signal import oaconvolve
+
+        wet_l = oaconvolve(pd_l, ir_planar[0], mode="full")[:n].astype(np.float32, copy=False)
+        wet_r = oaconvolve(pd_r, ir_planar[1], mode="full")[:n].astype(np.float32, copy=False)
+
+        if auto_gain:
+            wet_l = wet_l * auto_gain_lin
+            wet_r = wet_r * auto_gain_lin
+
+        butter_q = 0.7071067811865476
+        if low_cut_hz > 20.5:
+            f0 = max(20.0, min(0.45 * sr, low_cut_hz))
+            w0 = 2.0 * math.pi * (f0 / float(sr))
+            cw, sw = math.cos(w0), math.sin(w0)
+            alpha = sw / (2.0 * butter_q)
+            inv_a0 = 1.0 / max(1e-12, 1.0 + alpha)
+            c = 0.5 * (1.0 + cw)
+            coeffs = (c * inv_a0, -(1.0 + cw) * inv_a0, c * inv_a0, (-2.0 * cw) * inv_a0, (1.0 - alpha) * inv_a0)
+            wet_l = _apply_biquad_1d(wet_l, *coeffs)
+            wet_r = _apply_biquad_1d(wet_r, *coeffs)
+        if high_cut_hz < 19950.0:
+            f0 = max(20.0, min(0.45 * sr, high_cut_hz))
+            w0 = 2.0 * math.pi * (f0 / float(sr))
+            cw, sw = math.cos(w0), math.sin(w0)
+            alpha = sw / (2.0 * butter_q)
+            inv_a0 = 1.0 / max(1e-12, 1.0 + alpha)
+            c = 0.5 * (1.0 - cw)
+            coeffs = (c * inv_a0, (1.0 - cw) * inv_a0, c * inv_a0, (-2.0 * cw) * inv_a0, (1.0 - alpha) * inv_a0)
+            wet_l = _apply_biquad_1d(wet_l, *coeffs)
+            wet_r = _apply_biquad_1d(wet_r, *coeffs)
+
+        if abs(width - 1.0) > 1e-5:
+            mid = 0.5 * (wet_l + wet_r)
+            side = 0.5 * (wet_l - wet_r) * width
+            wet_l = mid + side
+            wet_r = mid - side
+
+        out_l = ((1.0 - mix) * dry_l + mix * wet_l) * out_gain
+        out_r = ((1.0 - mix) * dry_r + mix * wet_r) * out_gain
+
+        if was_1d:
+            return out_l.astype(np.float32, copy=False)
+        if buf.shape[0] == 1:
+            # Preserve stereo wet width if stereo IR was applied, or keep 2ch if input was planar
+            return np.stack([out_l, out_r], axis=0).astype(np.float32, copy=False)
+        out = np.empty_like(buf, dtype=np.float32)
+        out[0] = out_l
+        out[1] = out_r
+        if buf.shape[0] > 2:
+            out[2:] = buf[2:] * out_gain
+        return out
+
+
 class ProcessorRegistry:
     """Single source of truth for registered offline/real-time DSP processors."""
 
@@ -451,6 +711,8 @@ PROCESSOR_REGISTRY.register(CompressorProcessor())
 PROCESSOR_REGISTRY.register(ClipperProcessor())
 PROCESSOR_REGISTRY.register(LimiterProcessor())
 PROCESSOR_REGISTRY.register(UtilityProcessor())
+PROCESSOR_REGISTRY.register(NoiseGateProcessor())
+PROCESSOR_REGISTRY.register(ConvolverProcessor())
 KNOWN_PROCESSOR_TYPES = PROCESSOR_REGISTRY.types()
 _GAIN_PROCESSOR = PROCESSOR_REGISTRY.get("gain")
 

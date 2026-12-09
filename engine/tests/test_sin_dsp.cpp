@@ -423,7 +423,7 @@ static int test_multi_producer_cmd_and_live_crop_seek() {
         clip.playback_rate = 1.0f;
         clip.flags = SIN_CLIP_LIVE_CROP_BOUND | SIN_CLIP_LIVE_RATE_BOUND;
 
-        SinChainStageDesc stage{1, 0, SIN_PROC_GAIN, 1, 1, {1.0f}};
+        SinChainStageDesc stage{1, 0, SIN_PROC_GAIN, 1, 1, 0, {1.0f}};
         CHECK(sin_engine_load_plan_with_chains(eng, &master, 1, &clip, 1, &stage, 1, 0.0, 120.0) == 0, "load mt plan");
 
         std::vector<std::thread> workers;
@@ -1093,6 +1093,386 @@ static int test_compressor_dc_immunity_and_param_eq_double_precision() {
     return 0;
 }
 
+static int test_live_probes_and_render_bus_peaks() {
+    const uint32_t sr = 48000;
+    // 1. Live probes: isolated per-bus & post-stage capture with ZERO allocations in sin_engine_process()
+    {
+        SinEngineConfig cfg{sr, 512, 1};
+        SinEngine* eng = sin_engine_create(&cfg);
+        CHECK(eng != nullptr, "probe engine create failed");
+
+        constexpr uint32_t N = 4096;
+        std::vector<float> s_bass(N), s_high(N);
+        for (uint32_t i = 0; i < N; ++i) {
+            s_bass[i] = 0.5f * std::sin(2.0f * 3.14159265f * 60.0f * static_cast<float>(i) / static_cast<float>(sr));
+            s_high[i] = 0.4f * std::sin(2.0f * 3.14159265f * 4000.0f * static_cast<float>(i) / static_cast<float>(sr));
+        }
+        CHECK(sin_engine_register_pcm_source(eng, 1, s_bass.data(), s_bass.data(), N, sr, 971) == 0, "reg bass");
+        CHECK(sin_engine_register_pcm_source(eng, 2, s_high.data(), s_high.data(), N, sr, 972) == 0, "reg high");
+
+        // Bus 10 (bass) + Bus 11 (high) -> Master (1); Bus 10 has a Hard Clipper at -12 dB (~0.2512)
+        SinBusDesc buses[3] = {
+            {10, 1, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0, 0, {0, 0}},
+            {11, 1, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0, 0, {0, 0}},
+            {1,  0, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0, 0, {0, 0}},
+        };
+        SinClipDesc clips[2] = {
+            {1, 1, 10, 0, N, 0.0, 1.0, 1.0f, 1.0f, 0, 0, 0, 0},
+            {2, 2, 11, 0, N, 0.0, 1.0, 1.0f, 1.0f, 0, 0, 0, 0},
+        };
+        SinChainStageDesc clip_stage{};
+        clip_stage.bus_id = 10;
+        clip_stage.stage_index = 0;
+        clip_stage.processor_type = SIN_PROC_CLIPPER;
+        clip_stage.enabled = 1;
+        clip_stage.num_params = 5;
+        clip_stage.params[0] = 0.0f;   // Hard
+        clip_stage.params[1] = 0.0f;   // Drive
+        clip_stage.params[2] = -12.0f; // Ceiling -12 dB (~0.251)
+        clip_stage.params[3] = 0.5f;
+        clip_stage.params[4] = 0.0f;
+
+        CHECK(sin_engine_load_plan_with_chains(eng, buses, 3, clips, 2, &clip_stage, 1, 0.0, 120.0) == 0, "load probe plan");
+
+        SinProbeDesc probes[2] = {
+            {10, 0},  // post-clipper stage 0 on bus 10
+            {11, -1}, // post-FX output on bus 11
+        };
+        sin_engine_set_probes(eng, probes, 2);
+
+        std::vector<float> out_l(512), out_r(512);
+        g_trapped_count.store(0, std::memory_order_relaxed);
+        g_trap_allocs.store(true, std::memory_order_release);
+        for (int b = 0; b < 8; ++b) {
+            sin_engine_process(eng, out_l.data(), out_r.data(), 512);
+        }
+        g_trap_allocs.store(false, std::memory_order_release);
+        CHECK(g_trapped_count.load() == 0, "ZERO heap allocs allowed when active probes capture audio");
+
+        std::vector<float> p10(4096, 0.0f), p11(4096, 0.0f), p_unprobed(4096, 0.0f);
+        const uint32_t r10 = sin_engine_read_probe_samples(eng, 10, 0, p10.data(), 4096);
+        const uint32_t r11 = sin_engine_read_probe_samples(eng, 11, -1, p11.data(), 4096);
+        const uint32_t r1  = sin_engine_read_probe_samples(eng, 1, -1, p_unprobed.data(), 4096);
+        CHECK(r10 == 4096 && r11 == 4096, "expected 4096 probe samples for active probes");
+        CHECK(r1 == 0, "unprobed master bus must return 0 samples");
+
+        float max10 = 0.0f, max11 = 0.0f;
+        for (float v : p10) max10 = std::max(max10, std::abs(v));
+        for (float v : p11) max11 = std::max(max11, std::abs(v));
+        CHECK(max10 > 0.22f && max10 < 0.27f, "bus 10 post-clipper probe must reflect -12dB ceiling (~0.251) and not leak 4kHz");
+        CHECK(max11 > 0.36f && max11 < 0.43f, "bus 11 probe must reflect isolated 0.4 amplitude 4kHz signal");
+
+        // Verify clearing probes detaches cleanly
+        sin_engine_set_probes(eng, nullptr, 0);
+        CHECK(sin_engine_read_probe_samples(eng, 10, 0, p10.data(), 4096) == 0, "cleared probe must return 0");
+        sin_engine_destroy(eng);
+    }
+
+    // 2. sin_engine_render_bus_peaks: post-FX per-bus & master peaks + col_warmup_frames
+    {
+        SinEngineConfig cfg{sr, 512, 1};
+        SinEngine* eng = sin_engine_create(&cfg);
+        CHECK(eng != nullptr, "peak eval engine create failed");
+
+        constexpr uint32_t N = 4800; // 100ms
+        std::vector<float> src_a(N, 0.8f);
+        std::vector<float> src_b(N, 0.2f);
+        CHECK(sin_engine_register_pcm_source(eng, 1, src_a.data(), src_a.data(), N, sr, 981) == 0, "reg a");
+        CHECK(sin_engine_register_pcm_source(eng, 2, src_b.data(), src_b.data(), N, sr, 982) == 0, "reg b");
+
+        SinBusDesc buses[3] = {
+            {10, 1, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0, 0, {0, 0}},
+            {11, 1, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0, 0, {0, 0}},
+            {1,  0, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0, 0, {0, 0}},
+        };
+        SinClipDesc clips[2] = {
+            {1, 1, 10, 0, N, 0.0, 1.0, 1.0f, 1.0f, 0, 0, 0, 0},
+            {2, 2, 11, 0, N, 0.0, 1.0, 1.0f, 1.0f, 0, 0, 0, 0},
+        };
+        SinChainStageDesc st{};
+        st.bus_id = 10; st.stage_index = 0; st.processor_type = SIN_PROC_CLIPPER;
+        st.enabled = 1; st.num_params = 5;
+        st.params[0] = 0.0f; st.params[1] = 0.0f; st.params[2] = -12.0f; st.params[3] = 0.5f; st.params[4] = 0.0f;
+        CHECK(sin_engine_load_plan_with_chains(eng, buses, 3, clips, 2, &st, 1, 0.1, 120.0) == 0, "load peak plan");
+
+        const SinBusId bids[2] = {10, 11};
+        const uint32_t cols = 10;
+        std::vector<float> m_peaks(cols * 2, 0.0f), b_peaks(2 * cols * 2, 0.0f);
+        CHECK(sin_engine_render_bus_peaks(eng, 0.0, 0.1, cols, 0, 128, bids, 2, m_peaks.data(), b_peaks.data()) == 0,
+              "render_bus_peaks failed");
+
+        // Bus 10 clipped at -12dB (~0.251), Bus 11 untouched (0.2), Master = ~0.451
+        CHECK(std::abs(b_peaks[1] - 0.2512f) < 0.02f, "bus 10 peak must reflect -12dB clipper");
+        CHECK(std::abs(b_peaks[cols * 2 + 1] - 0.2f) < 0.01f, "bus 11 peak must stay 0.2");
+        CHECK(std::abs(m_peaks[1] - 0.4512f) < 0.03f, "master peak must equal bus10 + bus11");
+
+        // Raise clipper ceiling to 0dB -> bus 10 jumps back to 0.8 and master to 1.0
+        sin_engine_set_stage_param(eng, 10, 0, 2, 0.0f, 0.0f);
+        CHECK(sin_engine_render_bus_peaks(eng, 0.0, 0.1, cols, 0, 128, bids, 2, m_peaks.data(), b_peaks.data()) == 0,
+              "render_bus_peaks 2nd call failed");
+        CHECK(std::abs(b_peaks[1] - 0.8f) < 0.02f, "bus 10 peak must reflect updated 0dB ceiling (0.8)");
+        CHECK(std::abs(b_peaks[cols * 2 + 1] - 0.2f) < 0.01f, "bus 11 peak must remain 0.2");
+        CHECK(std::abs(m_peaks[1] - 1.0f) < 0.02f, "master peak must update to 1.0");
+
+        sin_engine_destroy(eng);
+    }
+
+    return 0;
+}
+
+static int test_noise_gate() {
+    const uint32_t sr = 48000;
+    SinEngineConfig cfg{sr, 512, 1};
+    SinEngine* eng = sin_engine_create(&cfg);
+    CHECK(eng != nullptr, "noise_gate engine create failed");
+
+    // 1. Default floor_db = 0 -> bit-exact passthrough & zero allocations
+    constexpr uint32_t N = 24000; // 0.5s
+    std::vector<float> quiet_l(N), quiet_r(N);
+    for (uint32_t i = 0; i < N; ++i) {
+        const float s = 0.002f * std::sin(2.0f * 3.14159265f * 200.0f * static_cast<float>(i) / static_cast<float>(sr)); // ~ -54 dBFS
+        quiet_l[i] = s;
+        quiet_r[i] = s;
+    }
+    CHECK(sin_engine_register_pcm_source(eng, 1, quiet_l.data(), quiet_r.data(), N, sr, 991) == 0, "reg quiet");
+
+    SinBusDesc master{1, 0, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0, 0, {0, 0}};
+    SinClipDesc clip{1, 1, 1, 0, N, 0.0, 1.0, 1.0f, 1.0f, 0, 0, 0, 0};
+
+    SinChainStageDesc ng{};
+    ng.bus_id = 1;
+    ng.stage_index = 0;
+    ng.processor_type = SIN_PROC_NOISE_GATE;
+    ng.enabled = 1;
+    ng.num_params = 9;
+    ng.params[0] = -40.0f; // threshold_db
+    ng.params[1] = 3.0f;   // hysteresis_db
+    ng.params[2] = 3.0f;   // ratio
+    ng.params[3] = 0.0f;   // floor_db (neutral)
+    ng.params[4] = 6.0f;   // knee_db
+    ng.params[5] = 1.0f;   // attack_ms
+    ng.params[6] = 30.0f;  // hold_ms
+    ng.params[7] = 120.0f; // release_ms
+    ng.params[8] = 0.0f;   // delta
+
+    CHECK(sin_engine_load_plan_with_chains(eng, &master, 1, &clip, 1, &ng, 1, 0.0, 120.0) == 0, "load default noise_gate");
+    std::vector<float> out_l(512), out_r(512);
+    g_trapped_count.store(0, std::memory_order_relaxed);
+    g_trap_allocs.store(true, std::memory_order_release);
+    sin_engine_process(eng, out_l.data(), out_r.data(), 512);
+    g_trap_allocs.store(false, std::memory_order_release);
+    CHECK(g_trapped_count.load() == 0, "ZERO heap allocs allowed in NoiseGate process()");
+    for (uint32_t i = 0; i < 512; ++i) {
+        CHECK(std::abs(out_l[i] - quiet_l[i]) < 1e-6f && std::abs(out_r[i] - quiet_r[i]) < 1e-6f,
+              "NoiseGate default floor=0 must be bit-exact passthrough");
+    }
+
+    // 2. Downward expansion below threshold (ratio 3:1, floor -24 dB, knee 0)
+    sin_engine_reset(eng);
+    sin_engine_set_stage_param(eng, 1, 0, 0, -30.0f, 0.0f); // threshold = -30 dB
+    sin_engine_set_stage_param(eng, 1, 0, 1, 0.0f, 0.0f);   // hysteresis = 0
+    sin_engine_set_stage_param(eng, 1, 0, 2, 3.0f, 0.0f);   // ratio = 3:1
+    sin_engine_set_stage_param(eng, 1, 0, 3, -24.0f, 0.0f); // floor = -24 dB
+    sin_engine_set_stage_param(eng, 1, 0, 4, 0.0f, 0.0f);   // knee = 0
+    sin_engine_set_stage_param(eng, 1, 0, 6, 0.0f, 0.0f);   // hold = 0
+    sin_engine_set_stage_param(eng, 1, 0, 7, 15.0f, 0.0f);  // fast release = 15ms
+
+    for (int b = 0; b < 20; ++b) {
+        sin_engine_process(eng, out_l.data(), out_r.data(), 512);
+    }
+    float exp_peak = 0.0f;
+    for (uint32_t i = 0; i < 512; ++i) {
+        exp_peak = std::max(exp_peak, std::abs(out_l[i]));
+    }
+    // Input is ~ -54 dBFS (0.002). Floor -24 dB => ~0.002 * 10^(-24/20) = ~0.000126
+    CHECK(exp_peak > 0.00005f && exp_peak < 0.0003f, "Expander floor -24dB must smoothly attenuate without full kill");
+
+    SinStageMeter gr_meters[4]{};
+    SinStageMeter in_peaks[4]{};
+    CHECK(sin_engine_read_stage_meters(eng, gr_meters, 4) == 1, "expected 1 noise_gate stage meter");
+    CHECK(sin_engine_read_stage_input_peaks(eng, in_peaks, 4) == 1, "expected 1 noise_gate input peak");
+    CHECK(gr_meters[0].meter_value < -15.0f, "NoiseGate GR meter must report strong negative GR");
+    CHECK(in_peaks[0].meter_value > 0.001f && in_peaks[0].meter_value < 0.003f, "NoiseGate input peak must reflect pre-stage level");
+
+    // 3. Hard gate full kill (ratio = 20, floor = -96) decays to exact 0.0f silence
+    sin_engine_set_stage_param(eng, 1, 0, 2, 20.0f, 0.0f);  // inf:1
+    sin_engine_set_stage_param(eng, 1, 0, 3, -96.0f, 0.0f); // -inf kill
+    sin_engine_set_stage_param(eng, 1, 0, 7, 5.0f, 0.0f);   // 5ms release
+    for (int b = 0; b < 30; ++b) {
+        sin_engine_process(eng, out_l.data(), out_r.data(), 512);
+    }
+    float kill_peak = 0.0f;
+    for (uint32_t i = 0; i < 512; ++i) {
+        kill_peak = std::max(kill_peak, std::abs(out_l[i]));
+    }
+    CHECK(kill_peak == 0.0f, "Hard gate with floor=-96 must snap to exact 0.0f digital silence");
+
+    // 4. Delta audition: wet + delta == dry, plus hysteresis+hold keeps gate open on tone -> bleed step
+    sin_engine_reset(eng);
+    std::vector<float> step_buf(N);
+    for (uint32_t i = 0; i < N; ++i) {
+        const float amp = (i < 4800) ? 0.5f : 0.1f; // -6 dBFS -> -20 dBFS
+        step_buf[i] = amp * std::sin(2.0f * 3.14159265f * 250.0f * static_cast<float>(i) / static_cast<float>(sr));
+    }
+    CHECK(sin_engine_register_pcm_source(eng, 2, step_buf.data(), step_buf.data(), N, sr, 992) == 0, "reg step");
+    SinClipDesc step_clip{2, 2, 1, 0, N, 0.0, 1.0, 1.0f, 1.0f, 0, 0, 0, 0};
+
+    ng.params[0] = -15.0f; // open threshold = -15 dB
+    ng.params[1] = 8.0f;   // hysteresis = 8 dB -> close threshold = -23 dB (0.1 amp = -20 dB stays open!)
+    ng.params[2] = 20.0f;  // hard gate
+    ng.params[3] = -96.0f; // -inf kill
+    ng.params[4] = 0.0f;
+    ng.params[5] = 0.5f;
+    ng.params[6] = 20.0f;
+    ng.params[7] = 20.0f;
+    ng.params[8] = 0.0f;
+    CHECK(sin_engine_load_plan_with_chains(eng, &master, 1, &step_clip, 1, &ng, 1, 0.0, 120.0) == 0, "load hyst plan");
+
+    for (int b = 0; b < 20; ++b) {
+        sin_engine_process(eng, out_l.data(), out_r.data(), 512);
+    }
+    float hyst_peak = 0.0f;
+    for (uint32_t i = 0; i < 512; ++i) {
+        hyst_peak = std::max(hyst_peak, std::abs(out_l[i]));
+    }
+    CHECK(hyst_peak > 0.09f, "Hysteresis must hold gate open at -20 dBFS between -23 dB close and -15 dB open");
+
+    // Verify wet + delta == dry under partial attenuation
+    SinChainStageDesc wet_stage = ng;
+    wet_stage.params[0] = -10.0f;
+    wet_stage.params[1] = 0.0f;
+    wet_stage.params[2] = 3.0f;
+    wet_stage.params[3] = -24.0f;
+    wet_stage.params[6] = 0.0f;
+    wet_stage.params[8] = 0.0f;
+    CHECK(sin_engine_load_plan_with_chains(eng, &master, 1, &clip, 1, &wet_stage, 1, 0.0, 120.0) == 0, "load wet");
+    sin_engine_reset(eng);
+    std::vector<float> wet_l(1024), wet_r(1024);
+    sin_engine_process(eng, wet_l.data(), wet_r.data(), 1024);
+
+    wet_stage.params[8] = 1.0f;
+    CHECK(sin_engine_load_plan_with_chains(eng, &master, 1, &clip, 1, &wet_stage, 1, 0.0, 120.0) == 0, "load delta");
+    sin_engine_reset(eng);
+    std::vector<float> del_l(1024), del_r(1024);
+    sin_engine_process(eng, del_l.data(), del_r.data(), 1024);
+    for (uint32_t i = 0; i < 1024; ++i) {
+        CHECK(std::abs((wet_l[i] + del_l[i]) - quiet_l[i]) < 1e-5f, "NoiseGate wet + delta must equal dry");
+    }
+
+    sin_engine_destroy(eng);
+    return 0;
+}
+
+static int test_convolver_zero_latency_and_zero_alloc() {
+    SinEngineConfig cfg{};
+    cfg.sample_rate = 48000;
+    cfg.max_block_size = 256;
+    cfg.offline_mode = 1;
+    SinEngine* eng = sin_engine_create(&cfg);
+    CHECK(eng != nullptr, "convolver engine create failed");
+
+    // 1. Unit impulse input at frame 0 (and another at frame 200) -> verify 3-tier zero-latency alignment
+    constexpr uint32_t N = 2048;
+    std::vector<float> dry_l(N, 0.0f), dry_r(N, 0.0f);
+    dry_l[0] = 1.0f; dry_r[0] = 1.0f;
+    dry_l[200] = 0.5f; dry_r[200] = 0.5f;
+    CHECK(sin_engine_register_pcm_source(eng, 1, dry_l.data(), dry_r.data(), N, 48000, 101) == 0, "reg dry");
+
+    // Multi-tap IR hitting Head (tap 10), Mid (tap 100), and Tail (tap 700)
+    constexpr uint32_t IR_LEN = 1200;
+    std::vector<float> ir_l(IR_LEN, 0.0f), ir_r(IR_LEN, 0.0f);
+    ir_l[10] = 0.8f;  ir_r[10] = 0.4f;
+    ir_l[100] = 0.5f; ir_r[100] = 0.25f;
+    ir_l[700] = 0.3f; ir_r[700] = 0.6f;
+    CHECK(sin_engine_register_pcm_source(eng, 2, ir_l.data(), ir_r.data(), IR_LEN, 48000, 202) == 0, "reg ir");
+
+    SinBusDesc master{1, 0, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0, 0, {0, 0}};
+    SinClipDesc clip{1, 1, 1, 0, N, 0.0, 1.0, 1.0f, 1.0f, 0, 0, 0, 0};
+
+    // 1a. Empty IR (resource_source_id == 0) must pass dry through untouched
+    SinChainStageDesc empty_conv{};
+    empty_conv.bus_id = 1;
+    empty_conv.stage_index = 0;
+    empty_conv.processor_type = SIN_PROC_CONVOLVER;
+    empty_conv.enabled = 1;
+    empty_conv.num_params = 7;
+    empty_conv.resource_source_id = 0;
+    empty_conv.params[0] = 100.0f; // mix 100%
+    empty_conv.params[1] = 0.0f;   // predelay
+    empty_conv.params[2] = 20.0f;  // low_cut
+    empty_conv.params[3] = 20000.0f; // high_cut
+    empty_conv.params[4] = 100.0f; // width
+    empty_conv.params[5] = 0.0f;   // output_db
+    empty_conv.params[6] = 0.0f;   // auto_gain off
+    CHECK(sin_engine_load_plan_with_chains(eng, &master, 1, &clip, 1, &empty_conv, 1, 0.0, 120.0) == 0, "load empty conv");
+    sin_engine_reset(eng);
+    std::vector<float> out_l(N, 0.0f), out_r(N, 0.0f);
+    sin_engine_process(eng, out_l.data(), out_r.data(), N);
+    CHECK(std::abs(out_l[0] - 1.0f) < 1e-6f && std::abs(out_l[200] - 0.5f) < 1e-6f, "empty IR must pass dry");
+
+    // 1b. Loaded IR: 100% wet, auto_gain OFF -> exact 0-latency linear convolution + zero heap allocations!
+    SinChainStageDesc conv = empty_conv;
+    conv.resource_source_id = 2;
+    CHECK(sin_engine_load_plan_with_chains(eng, &master, 1, &clip, 1, &conv, 1, 0.0, 120.0) == 0, "load ir conv");
+    sin_engine_reset(eng);
+
+    std::fill(out_l.begin(), out_l.end(), 0.0f);
+    std::fill(out_r.begin(), out_r.end(), 0.0f);
+    g_trapped_count.store(0, std::memory_order_relaxed);
+    g_trap_allocs.store(true, std::memory_order_release);
+    for (uint32_t off = 0; off < N; off += 128) {
+        sin_engine_process(eng, out_l.data() + off, out_r.data() + off, 128);
+    }
+    g_trap_allocs.store(false, std::memory_order_release);
+    CHECK(g_trapped_count.load() == 0, "ZERO heap allocations allowed inside convolver sin_engine_process()");
+
+    // Verify exact taps from impulse at 0 and impulse at 200 across Head, Mid, Tail!
+    CHECK(std::abs(out_l[10] - 0.8f) < 1e-4f, "Head tap L mismatch");
+    CHECK(std::abs(out_r[10] - 0.4f) < 1e-4f, "Head tap R mismatch");
+    CHECK(std::abs(out_l[100] - 0.5f) < 1e-4f, "Mid tap L mismatch");
+    CHECK(std::abs(out_r[100] - 0.25f) < 1e-4f, "Mid tap R mismatch");
+    CHECK(std::abs(out_l[700] - 0.3f) < 1e-4f, "Tail tap L mismatch");
+    CHECK(std::abs(out_r[700] - 0.6f) < 1e-4f, "Tail tap R mismatch");
+    CHECK(std::abs(out_l[210] - 0.4f) < 1e-4f, "Impulse@200 Head tap L mismatch");
+    CHECK(std::abs(out_l[300] - 0.25f) < 1e-4f, "Impulse@200 Mid tap L mismatch");
+    CHECK(std::abs(out_l[900] - 0.15f) < 1e-4f, "Impulse@200 Tail tap L mismatch");
+    CHECK(std::abs(out_r[900] - 0.30f) < 1e-4f, "Impulse@200 Tail tap R mismatch");
+
+    // 2. Verify Width = 0% collapses stereo wet output to mono (L == R)
+    SinChainStageDesc mono_conv = conv;
+    mono_conv.params[4] = 0.0f; // width 0%
+    CHECK(sin_engine_load_plan_with_chains(eng, &master, 1, &clip, 1, &mono_conv, 1, 0.0, 120.0) == 0, "load mono width");
+    sin_engine_reset(eng);
+    sin_engine_process(eng, out_l.data(), out_r.data(), N);
+    CHECK(std::abs(out_l[10] - out_r[10]) < 1e-5f && std::abs(out_l[10] - 0.6f) < 1e-4f, "Width 0% must mono-sum wet");
+
+    // 3. Verify Pre-delay = 10 ms (480 samples at 48 kHz) shifts tap 10 to sample 490
+    SinChainStageDesc pd_conv = conv;
+    pd_conv.params[1] = 10.0f;
+    CHECK(sin_engine_load_plan_with_chains(eng, &master, 1, &clip, 1, &pd_conv, 1, 0.0, 120.0) == 0, "load predelay");
+    sin_engine_reset(eng);
+    sin_engine_process(eng, out_l.data(), out_r.data(), N);
+    CHECK(std::abs(out_l[10]) < 1e-5f, "Predelay 10ms must silence unshifted tap 10");
+    CHECK(std::abs(out_l[490] - 0.8f) < 1e-4f, "Predelay 10ms must shift tap 10 to 490");
+
+    // 4. Verify Auto-Gain ON normalizes IR energy and >4.0s IR truncates safely without crash/alloc
+    constexpr uint32_t LONG_IR = 48000 * 5; // 5.0s > 4.0s cap
+    std::vector<float> long_ir(LONG_IR, 0.0f);
+    long_ir[0] = 0.25f;
+    long_ir[LONG_IR - 10] = 0.5f; // beyond 4.0s cap -> must be truncated away
+    CHECK(sin_engine_register_pcm_source(eng, 3, long_ir.data(), long_ir.data(), LONG_IR, 48000, 303) == 0, "reg long ir");
+    SinChainStageDesc ag_conv = conv;
+    ag_conv.resource_source_id = 3;
+    ag_conv.params[6] = 1.0f; // auto_gain ON -> 0.25 scales to 1.0
+    CHECK(sin_engine_load_plan_with_chains(eng, &master, 1, &clip, 1, &ag_conv, 1, 0.0, 120.0) == 0, "load long ag");
+    sin_engine_reset(eng);
+    sin_engine_process(eng, out_l.data(), out_r.data(), 512);
+    CHECK(std::abs(out_l[0] - 1.0f) < 1e-4f, "Auto-gain ON must normalize 0.25 impulse to 1.0");
+
+    sin_engine_destroy(eng);
+    return 0;
+}
+
 int main() {
     if (test_default_sr_and_unity_passthrough() != 0) return 1;
     if (test_resampling_and_bus_solo_mute() != 0) return 1;
@@ -1107,6 +1487,9 @@ int main() {
     if (test_layered_tile_time_stretched_unity_tile_read() != 0) return 1;
     if (test_utility_channel_modes_polarity_and_pan() != 0) return 1;
     if (test_compressor_dc_immunity_and_param_eq_double_precision() != 0) return 1;
+    if (test_live_probes_and_render_bus_peaks() != 0) return 1;
+    if (test_noise_gate() != 0) return 1;
+    if (test_convolver_zero_latency_and_zero_alloc() != 0) return 1;
     std::printf("ALL sin_dsp C++ TESTS PASSED!\n");
     return 0;
 }

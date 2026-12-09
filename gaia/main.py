@@ -8,7 +8,8 @@ import os
 
 from core.env_config import load_sin_env
 from . import import_jobs, models, database, portable_vaults, profiles, vaults, project_manifest
-from .routers import catalog as catalog_router, items, media_edits, tags, projects, sin_proposals, vaults as vault_router, playlists, editor, preamp_profiles
+from .routers import catalog as catalog_router, items, media_edits, tags, projects, sin_proposals, vaults as vault_router, playlists, editor, preamp_profiles, irs
+from core.ir_library import ensure_default_irs
 
 load_sin_env()
 
@@ -20,12 +21,14 @@ database.migrate_vault_locations()
 database.migrate_portable_vaults()
 database.migrate_item_residency()
 database.migrate_project_engines()
+database.migrate_track_loudness()
 database.migrate_performance_indexes()
 database.migrate_catalog_acceleration()
 with database.SessionLocal() as db:
     vaults.migrate_custom_vault_layouts(db)
     vaults.ensure_default_vault(db)
     profiles.ensure_builtin_profile_bundles()
+    ensure_default_irs()
     project_manifest.migrate_v1_project_layouts(db)
     vaults.migrate_to_1to1_physical_vaults(db)
     portable_vaults.startup_sync_portable_vaults(db)
@@ -76,6 +79,7 @@ app.include_router(vault_router.router)
 app.include_router(playlists.router)
 app.include_router(editor.router)
 app.include_router(preamp_profiles.router)
+app.include_router(irs.router)
 
 # Mount static files
 static_path = os.path.join(os.path.dirname(__file__), "static")

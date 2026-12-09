@@ -48,6 +48,7 @@ export class TimelineWaveformCache {
     private readonly filePeaks = new Map<string, CachedFileEntry>();
     private readonly fileDurations = new Map<string, number>();
     private readonly pendingFetches = new Set<string>();
+    private readonly viewportBusPeaks = new Map<string, PyramidViewportPeaks>();
     private pyramidViewport: PyramidViewportPeaks | null = null;
     private onPeaksReady: ((durationChanged: boolean) => void) | null = null;
     private zoomTimer: number | null = null;
@@ -77,9 +78,36 @@ export class TimelineWaveformCache {
         this.pyramidViewport = null;
     }
 
+    public setViewportBusPeaks(
+        busPeaks: Record<string, number[] | Float32Array> | null | undefined,
+        startSec: number,
+        endSec: number,
+        durationSec: number
+    ): void {
+        if (!busPeaks || typeof busPeaks !== 'object' || endSec <= startSec) return;
+        const dur = Math.max(durationSec, endSec);
+        for (const [key, raw] of Object.entries(busPeaks)) {
+            const arr = raw instanceof Float32Array ? raw : Float32Array.from(raw || []);
+            const pairs = Math.floor(arr.length / 2);
+            if (pairs <= 0) continue;
+            this.viewportBusPeaks.set(String(key), {
+                peaks: arr,
+                startSec,
+                endSec,
+                durationSec: dur,
+                columns: pairs,
+            });
+        }
+    }
+
+    public clearViewportBusPeaks(): void {
+        this.viewportBusPeaks.clear();
+    }
+
     public clear(): void {
         this.filePeaks.clear();
         this.pendingFetches.clear();
+        this.viewportBusPeaks.clear();
         this.pyramidViewport = null;
         if (this.zoomTimer !== null) {
             window.clearTimeout(this.zoomTimer);
@@ -118,12 +146,15 @@ export class TimelineWaveformCache {
         viewStartSec: number,
         viewEndSec: number,
         columns: number,
-        zoom: number = 1
+        zoom: number = 1,
+        graph?: any
     ): void {
         const cols = Math.max(256, Math.min(2048, Math.round(columns || 512)));
         for (const lane of lanes) {
             if (tileStore.isLaneTiled(lane)) continue;
             if (!lane.clips || lane.clips.length === 0) continue;
+            const trackNode = graph?.getNodeById?.(lane.trackNodeId);
+            if (trackNode?.realtimePeaksPostFx) continue;
             for (const clip of lane.clips) {
                 if (!clip.filepath) continue;
 
@@ -305,6 +336,41 @@ export class TimelineWaveformCache {
                 endSec: tileEntry.peaksEndSec > tileEntry.peaksStartSec ? tileEntry.peaksEndSec : (tileEntry.durationSec || totalDurationSec),
                 tiers,
                 isTiled: true,
+            };
+        }
+
+        // 1b. Evaluated post-FX zoomed viewport bus peaks (exact C++ DSP across zoomed range)
+        const vpBus = this.viewportBusPeaks.get(String(lane.trackNodeId));
+        if (
+            vpBus
+            && vpBus.peaks.length >= 2
+            && vpBus.startSec <= viewStartSec + viewSpan * 0.15
+            && vpBus.endSec >= viewEndSec - viewSpan * 0.15
+        ) {
+            return {
+                peaks: vpBus.peaks,
+                startSec: vpBus.startSec,
+                endSec: vpBus.endSec,
+                tiers: null,
+                isTiled: false,
+            };
+        }
+
+        // 1c. Evaluated post-FX overview bus peaks (C++ DSP across stems, group buses, and master)
+        if (
+            trackNode?.realtimePeaksPostFx
+            && trackNode?.realtimePeaks instanceof Float32Array
+            && trackNode.realtimePeaks.length >= 2
+        ) {
+            const dur = Number(trackNode.realtimePeaksDuration) > 0
+                ? Number(trackNode.realtimePeaksDuration)
+                : totalDurationSec;
+            return {
+                peaks: trackNode.realtimePeaks,
+                startSec: 0,
+                endSec: dur,
+                tiers: null,
+                isTiled: false,
             };
         }
 

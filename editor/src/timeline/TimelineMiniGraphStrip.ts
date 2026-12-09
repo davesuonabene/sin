@@ -2771,6 +2771,7 @@ export class TimelineMiniGraphStrip {
             node: liveNode,
             module: workingMod,
             def,
+            stageIndex,
             onParamChange: (paramKey, value) => {
                 workingMod.params = { ...(workingMod.params || {}), [paramKey]: value };
                 const liveChain = Array.isArray(liveNode.properties?.chain) ? liveNode.properties.chain : chain;

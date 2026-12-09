@@ -242,7 +242,7 @@ export function extractRealtimeSliceFromSignal(
         return true;
     }
 
-    if (telemetry.realtimeScope && telemetry.realtimeScope.length >= 2) {
+    if ((signal?.isMaster === true || signal?.nodeId == null) && telemetry.realtimeScope && telemetry.realtimeScope.length >= 2) {
         const src = telemetry.realtimeScope;
         const srcLen = src.length;
         for (let i = 0; i < N; i++) {
@@ -320,7 +320,19 @@ export function sampleSignalAmplitude(
         };
     }
 
-    if (telemetry.realtimeScope && telemetry.realtimeScope.length >= 2) {
+    if (signal?.nodeId != null && telemetry.busLevels) {
+        const busLvl = telemetry.busLevels.get(signal.nodeId);
+        if (busLvl) {
+            const pk = Math.min(1, Math.max(0, busLvl.peak * gain));
+            const rms = Math.min(1, Math.max(0, busLvl.rms * gain));
+            return { min: -pk, max: pk, rms, active: pk > 1e-4 || rms > 1e-4 };
+        }
+        if (signal.isMaster !== true) {
+            return { min: 0, max: 0, rms: 0, active: false };
+        }
+    }
+
+    if ((signal?.isMaster === true || signal?.nodeId == null) && telemetry.realtimeScope && telemetry.realtimeScope.length >= 2) {
         const src = telemetry.realtimeScope;
         let min = 0;
         let max = 0;

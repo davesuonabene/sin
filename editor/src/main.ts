@@ -80,6 +80,7 @@ import {
 import { applySignalFlowColors } from './graphColorEngine';
 import { TimelineView } from './timeline/TimelineView';
 import { computeScopedAncestorPath } from './timeline/timelineModel';
+import { irideProbeRegistry } from './irideProbeRegistry';
 import { SnapshotController } from './state/SnapshotController';
 import { SnapshotFooterManager } from './ui/SnapshotFooterManager';
 import { promptUnsavedChanges, setActiveSnapshotController } from './ui/snapshotDeltaUi';
@@ -89,6 +90,13 @@ const sinRealtime = new RealtimeAudioClient('/api/realtime/ws', { ownerId: 'sin-
 let sinRealtimeLoaded = false;
 let sinRealtimeBusIds = new Set<string>();
 let sinRealtimeChainSignatures = new Map<string, string>();
+const sinRealtimeLastSentParams = new Map<string, number>();
+
+irideProbeRegistry.subscribe((probes) => {
+    if (sinRealtime.available && sinRealtimeLoaded) {
+        sinRealtime.setProbes(probes);
+    }
+});
 let sinRealtimePlaying = false;
 let sinRealtimeDurationSec = 0;
 let sinRealtimeBpm = 120;
@@ -135,6 +143,7 @@ function setEditorViewMode(mode: EditorViewMode) {
             gc.resize(mainStageElementRef.clientWidth, mainStageElementRef.clientHeight);
             gc.draw(true, true);
         }
+        nodeContextToolbar?.updatePosition();
     }
     window.dispatchEvent(new CustomEvent('editor-view-mode-changed', { detail: { mode: editorViewMode } }));
 }
@@ -199,6 +208,12 @@ const {
     workspacePresetSelect,
     saveWorkspaceAsBtn,
     saveWorkspaceBtn,
+    closeGaiaProjectBtn,
+    workspaceContextEl,
+    workspaceContextBadge,
+    workspaceContextTitle,
+    workspaceContextDirty,
+    workspaceContextCloseBtn,
     loadWorkspaceBtn,
     openWorkspaceBtn,
     openRecentTriggerBtn,
@@ -427,6 +442,7 @@ function flushRealtimeTelemetryFrame() {
     }
     if (sinRealtimePlaying) {
         defaultTransportClock.setBusLevels(tel.bus_rms, tel.bus_peaks);
+        defaultTransportClock.setNodeSpectra(tel.node_spectra, tel.node_peak_freqs);
         window.dispatchEvent(new CustomEvent('sin-stage-meters', {
             detail: {
                 meters: tel.stage_meters || {},
@@ -446,6 +462,7 @@ function flushRealtimeTelemetryFrame() {
         );
     } else {
         defaultTransportClock.setBusLevels(null, null);
+        defaultTransportClock.setNodeSpectra(null, null);
         defaultTransportClock.setMasterLevels(0, 0);
         window.dispatchEvent(new CustomEvent('sin-stage-meters', {
             detail: { meters: {}, inPeaks: {} },
@@ -511,7 +528,7 @@ function applyRealtimePeaksToGraph(
     masterPeaks: number[] | null,
     busPeaks: Record<string, number[]> | null,
     dur: number,
-    options?: { tiers?: number[] | null; viewStartSec?: number; viewEndSec?: number }
+    options?: { tiers?: number[] | null; viewStartSec?: number; viewEndSec?: number; postFx?: boolean }
 ) {
     const graph = (window as any).editorGraph as LGraph | undefined;
     if (Array.isArray(masterPeaks) && masterPeaks.length > 0) {
@@ -532,6 +549,7 @@ function applyRealtimePeaksToGraph(
         }
     }
     if (graph && busPeaks && typeof busPeaks === 'object') {
+        const isPostFx = Boolean(options?.postFx);
         const nodes = (((graph as any)._nodes || []) as any[]);
         for (const node of nodes) {
             if (!node) continue;
@@ -539,6 +557,7 @@ function applyRealtimePeaksToGraph(
             if (Array.isArray(raw) && raw.length >= 2) {
                 node.realtimePeaks = new Float32Array(raw);
                 node.realtimePeaksDuration = dur;
+                node.realtimePeaksPostFx = isPostFx;
                 node._lastRenderedBuffer = null;
                 delete node.manifestStemBuffer;
                 node._cachedMixedInput = null;
@@ -567,9 +586,16 @@ sinRealtime.onMasterPeaks((res) => {
     const bPeaks = (res?.bus_peaks && typeof res.bus_peaks === 'object') ? res.bus_peaks : null;
     const tiers = Array.isArray(res?.peak_tiers) ? res.peak_tiers : null;
     if (mPeaks || bPeaks) {
-        applyRealtimePeaksToGraph(mPeaks, bPeaks, dur, tiers ? { tiers } : undefined);
+        applyRealtimePeaksToGraph(mPeaks, bPeaks, dur, {
+            tiers: tiers ?? undefined,
+            postFx: Boolean(res?.post_fx),
+        });
     }
     timelineViewInstance?.onMasterPeaks(res);
+});
+
+sinRealtime.onPeaksViewport((vp) => {
+    timelineViewInstance?.onPeaksViewport(vp);
 });
 
 function patchInterleavedPeaksRange(
@@ -736,7 +762,7 @@ sinRealtime.onPlanHotSwapped((msg) => {
     const mPeaks = Array.isArray(msg?.master_peaks) && msg.master_peaks.length > 0 ? msg.master_peaks : null;
     const bPeaks = (msg?.bus_peaks && typeof msg.bus_peaks === 'object') ? msg.bus_peaks : null;
     if (mPeaks || bPeaks) {
-        applyRealtimePeaksToGraph(mPeaks, bPeaks, dur);
+        applyRealtimePeaksToGraph(mPeaks, bPeaks, dur, { postFx: Boolean(msg?.post_fx) });
     }
     timelineViewInstance?.onMasterPeaks(msg);
     timelineViewInstance?.onProcessorStatusUpdated();
@@ -1946,6 +1972,7 @@ async function saveWorkspacePreset(name: string) {
         await refreshWorkspacePresets(name);
         fileMenu.open = false;
         setWorkspaceButtonMessage(saveWorkspaceBtn, 'Saved', 'Save');
+        updateWorkspaceContextIndicator();
         window.dispatchEvent(new CustomEvent('project-name-changed', {
             detail: { projectName: name }
         }));
@@ -1991,6 +2018,7 @@ async function loadWorkspacePreset(name: string) {
         closeAllParamWindows();
         activeParamNodeId = null;
         clearActiveWorkspaceManifest();
+        releaseGaiaProjectLock();
         linkedGaiaProjectId = null;
         linkedGaiaProjectTitle = null;
         if (window.location.search.includes('gaia_project=')) {
@@ -2045,6 +2073,7 @@ async function loadWorkspacePreset(name: string) {
         await refreshWorkspacePresets(name);
         fileMenu.open = false;
         setWorkspaceButtonMessage(saveWorkspaceBtn, 'Saved', 'Save');
+        updateWorkspaceContextIndicator();
         window.dispatchEvent(new CustomEvent('project-name-changed', {
             detail: { projectName: getCurrentProjectName() }
         }));
@@ -2076,6 +2105,7 @@ newStageBtn.addEventListener('click', async () => {
     closeAllParamWindows();
     activeParamNodeId = null;
     clearActiveWorkspaceManifest();
+    releaseGaiaProjectLock();
     linkedGaiaProjectId = null;
     linkedGaiaProjectTitle = null;
     if (window.location.search.includes('gaia_project=')) {
@@ -2094,6 +2124,7 @@ newStageBtn.addEventListener('click', async () => {
     renderGlobalPathBar?.();
     canvas?.setDirty(true, true);
     currentWorkspaceName = null;
+    updateWorkspaceContextIndicator();
     window.dispatchEvent(new CustomEvent('project-name-changed', {
         detail: { projectName: 'project' }
     }));
@@ -2107,7 +2138,7 @@ async function handleSaveWorkspace() {
     if (snapshotController.isGaiaProject()) {
         fileMenu.open = false;
         const ok = await snapshotController.save();
-        setWorkspaceButtonMessage(saveWorkspaceBtn, ok ? 'Saved' : 'Save failed', 'Save');
+        setWorkspaceButtonMessage(saveWorkspaceBtn, ok ? 'Saved' : 'Save failed', 'Save GAIA Project');
         return;
     }
     const targetName = currentWorkspaceName?.trim() || workspacePresetSelect?.value?.trim();
@@ -2699,6 +2730,7 @@ export function getActiveWorkspaceManifest(): any {
 function clearActiveWorkspaceManifest() {
     if (sinRealtime.available && (sinRealtimeLoaded || sinRealtimePlaying)) {
         sinRealtime.setTransport({ playing: false, seekSec: 0 });
+        sinRealtime.release();
     }
     if (sinRealtimeSeekBreathTimer !== null) {
         window.clearTimeout(sinRealtimeSeekBreathTimer);
@@ -2710,6 +2742,7 @@ function clearActiveWorkspaceManifest() {
     (window as any).__sinRealtimeLoaded = false;
     sinRealtimeBusIds.clear();
     sinRealtimeChainSignatures.clear();
+    sinRealtimeLastSentParams.clear();
     sinRealtimePlaying = false;
     sinRealtimeDurationSec = 0;
     sinRealtimeTargetMode = 'graph';
@@ -2734,6 +2767,7 @@ function clearActiveWorkspaceManifest() {
             delete node.manifestStemBuffer;
             delete node.realtimePeaks;
             delete node.realtimePeaksDuration;
+            delete node.realtimePeaksPostFx;
             node.setDirtyCanvas?.(true, true);
         }
         updateMainPreviewTarget(graph);
@@ -5789,6 +5823,59 @@ let lastStageSaveErrorMessage: string | null = null;
 const GAIA_API_BASE = 'http://127.0.0.1:8001';
 let linkedGaiaProjectId: number | null = null;
 let linkedGaiaProjectTitle: string | null = null;
+const sinLockClientId = (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function')
+    ? crypto.randomUUID()
+    : `sin-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+let lockedGaiaProjectId: number | null = null;
+let gaiaLockHeartbeatTimer: number | null = null;
+
+function sendGaiaLockAcquire(projectId: number) {
+    void fetch(`${GAIA_API_BASE}/editor/locks/${encodeURIComponent(String(projectId))}/acquire`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ client_id: sinLockClientId, owner: 'sin' }),
+    }).catch(() => { });
+}
+
+function acquireGaiaProjectLock(projectId: number) {
+    if (lockedGaiaProjectId !== null && lockedGaiaProjectId !== projectId) {
+        releaseGaiaProjectLock(lockedGaiaProjectId);
+    }
+    lockedGaiaProjectId = projectId;
+    sendGaiaLockAcquire(projectId);
+    if (gaiaLockHeartbeatTimer !== null) {
+        window.clearInterval(gaiaLockHeartbeatTimer);
+    }
+    gaiaLockHeartbeatTimer = window.setInterval(() => {
+        if (lockedGaiaProjectId !== null) {
+            sendGaiaLockAcquire(lockedGaiaProjectId);
+        }
+    }, 5000);
+}
+
+function releaseGaiaProjectLock(projectId?: number | null, { useBeacon = false }: { useBeacon?: boolean } = {}) {
+    const pid = projectId ?? lockedGaiaProjectId;
+    if (pid == null) return;
+    if (lockedGaiaProjectId === pid) {
+        lockedGaiaProjectId = null;
+        if (gaiaLockHeartbeatTimer !== null) {
+            window.clearInterval(gaiaLockHeartbeatTimer);
+            gaiaLockHeartbeatTimer = null;
+        }
+    }
+    const url = `${GAIA_API_BASE}/editor/locks/${encodeURIComponent(String(pid))}/release?client_id=${encodeURIComponent(sinLockClientId)}`;
+    if (useBeacon && typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+        const sent = navigator.sendBeacon(url, new Blob([sinLockClientId], { type: 'text/plain' }));
+        if (sent) return;
+    }
+    void fetch(url, { method: 'POST', keepalive: true }).catch(() => { });
+}
+
+document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && lockedGaiaProjectId !== null) {
+        sendGaiaLockAcquire(lockedGaiaProjectId);
+    }
+});
 
 const snapshotController = new SnapshotController({
     getGraph: () => (window as any).editorGraph ?? null,
@@ -5830,6 +5917,89 @@ const snapshotFooterManager = footerSnapshotSlot
     ? new SnapshotFooterManager(footerSnapshotSlot, snapshotController)
     : null;
 (window as any).snapshotFooterManager = snapshotFooterManager;
+
+function updateWorkspaceContextIndicator() {
+    const snapState = snapshotController.getState();
+    const isGaia = snapState.mode === 'gaia' && snapState.projectId !== null;
+    topHeader.classList.toggle('is-gaia-project', isGaia);
+
+    if (isGaia) {
+        workspaceContextEl.className = 'sin-workspace-context is-gaia';
+        workspaceContextBadge.textContent = 'GAIA PROJECT';
+        workspaceContextTitle.textContent = snapState.projectTitle;
+        workspaceContextTitle.title = `Linked GAIA Project #${snapState.projectId}: ${snapState.projectTitle} (not a standalone SIN save)`;
+        workspaceContextDirty.hidden = !snapState.dirty;
+        workspaceContextCloseBtn.hidden = false;
+        closeGaiaProjectBtn.hidden = false;
+        saveWorkspaceBtn.textContent = 'Save GAIA Project';
+        document.title = `${snapState.dirty ? '● ' : ''}GAIA: ${snapState.projectTitle} — SIN`;
+    } else if (currentWorkspaceName?.trim()) {
+        const saveName = currentWorkspaceName.trim();
+        workspaceContextEl.className = 'sin-workspace-context is-save';
+        workspaceContextBadge.textContent = 'SAVE';
+        workspaceContextTitle.textContent = saveName;
+        workspaceContextTitle.title = `Standalone SIN save: ${saveName}`;
+        workspaceContextDirty.hidden = !snapState.dirty;
+        workspaceContextCloseBtn.hidden = true;
+        closeGaiaProjectBtn.hidden = true;
+        saveWorkspaceBtn.textContent = 'Save';
+        document.title = `${saveName} — SIN`;
+    } else {
+        workspaceContextEl.className = 'sin-workspace-context is-stage';
+        workspaceContextBadge.textContent = 'STAGE';
+        workspaceContextTitle.textContent = 'Standalone';
+        workspaceContextTitle.title = 'Unsaved standalone SIN stage';
+        workspaceContextDirty.hidden = !snapState.dirty;
+        workspaceContextCloseBtn.hidden = true;
+        closeGaiaProjectBtn.hidden = true;
+        saveWorkspaceBtn.textContent = 'Save';
+        document.title = 'SIN Node Canvas';
+    }
+}
+
+snapshotController.subscribe(() => {
+    updateWorkspaceContextIndicator();
+});
+updateWorkspaceContextIndicator();
+
+async function closeGaiaProject() {
+    if (!snapshotController.isGaiaProject()) return;
+    if (!(await guardUnsavedChanges('close GAIA project'))) return;
+    const graph = (window as any).editorGraph as LGraph | undefined;
+    const canvas = (window as any).editorCanvas as LGraphCanvas | undefined;
+    fileMenu.open = false;
+    releaseGaiaProjectLock();
+    linkedGaiaProjectId = null;
+    linkedGaiaProjectTitle = null;
+    currentWorkspaceName = null;
+    if (window.location.search.includes('gaia_project=')) {
+        window.history.replaceState(null, '', window.location.pathname);
+    }
+    if (graph && canvas) {
+        closeAllParamWindows();
+        activeParamNodeId = null;
+        clearActiveWorkspaceManifest();
+        graph.clear();
+        trackNodes.clear();
+        await restoreCurrentStage(graph, canvas);
+        renderGlobalPathBar?.();
+        timelineViewInstance?.resetZoomToFit();
+        canvas.setDirty(true, true);
+    } else {
+        updateWorkspaceContextIndicator();
+    }
+    updateWorkspaceContextIndicator();
+    window.dispatchEvent(new CustomEvent('project-name-changed', {
+        detail: { projectName: getCurrentProjectName() }
+    }));
+}
+
+workspaceContextCloseBtn.addEventListener('click', () => {
+    void closeGaiaProject();
+});
+closeGaiaProjectBtn.addEventListener('click', () => {
+    void closeGaiaProject();
+});
 
 async function guardUnsavedChanges(nextActionLabel: string): Promise<boolean> {
     if (!snapshotController.isDirty()) return true;
@@ -6239,6 +6409,7 @@ async function openGaiaProject(
         linkedGaiaProjectId = Number(gaiaSession.project_id || projectId);
         linkedGaiaProjectTitle = gaiaSession.title || `Project #${linkedGaiaProjectId}`;
         currentWorkspaceName = null;
+        acquireGaiaProjectLock(linkedGaiaProjectId);
 
         const hydratedGraph = hydrateGaiaWorkspaceFromSession(workspace.graph, gaiaSession);
         const preparedGraph = hydrateGaiaWorkspaceFromSession(prepareWorkspaceGraph(hydratedGraph), gaiaSession);
@@ -6264,6 +6435,7 @@ async function openGaiaProject(
         void preloadSubtreeAssets(graph);
         lastSavedStageFingerprint = createCurrentStage(graph).fingerprint;
         setStageSaveState('saved', `GAIA: ${linkedGaiaProjectTitle}`);
+        updateWorkspaceContextIndicator();
         window.dispatchEvent(new CustomEvent('project-name-changed', {
             detail: { projectName: linkedGaiaProjectTitle }
         }));
@@ -6311,6 +6483,7 @@ async function restoreCurrentStage(graph: LGraph, canvas: LGraphCanvas): Promise
             snapshotController.loadStandaloneStage(graph, 'Workspace', null);
             lastSavedStageFingerprint = createCurrentStage(graph).fingerprint;
             setStageSaveState('saved', 'No saved work yet');
+            updateWorkspaceContextIndicator();
             runtimeLog(`No saved stage found (${Math.round(performance.now() - restoreStartedAt)} ms)`, 'common');
             return false;
         }
@@ -6346,6 +6519,7 @@ async function restoreCurrentStage(graph: LGraph, canvas: LGraphCanvas): Promise
         void preloadSubtreeAssets(graph);
         lastSavedStageFingerprint = JSON.stringify(stage.graph);
         setStageSaveState('saved');
+        updateWorkspaceContextIndicator();
         runtimeLog(`Restoring current stage complete (${Math.round(performance.now() - restoreStartedAt)} ms)`, 'common');
         return true;
     } catch (error) {
@@ -6449,6 +6623,9 @@ window.addEventListener('modifier-assignment-changed', () => {
     timelineViewInstance?.scheduleModelRefresh();
 });
 window.addEventListener('pagehide', () => {
+    if (lockedGaiaProjectId !== null) {
+        releaseGaiaProjectLock(lockedGaiaProjectId, { useBeacon: true });
+    }
     if (!stageReady || stageHydrating) return;
     // Linked GAIA projects use explicit Save / Revert (protected by beforeunload when dirty)
     if (snapshotController.isGaiaProject()) return;
@@ -6490,8 +6667,8 @@ const dockview = new DockviewComponent(dockviewContainer, {
                 canvas.setAttribute('tabindex', '0');
                 graphPane.appendChild(canvas);
                 nodeContextToolbar?.dispose();
-                nodeContextToolbar = new NodeContextToolbar();
-                graphPane.appendChild(nodeContextToolbar.element);
+                nodeContextToolbar = new NodeContextToolbar({ anchorContainer: dockviewContainer });
+                nodeContextToolbar.attachTo(graphPane, dockviewContainer);
 
                 const timelinePane = document.createElement('div');
                 timelinePane.className = 'sin-timeline-view-pane is-hidden';
@@ -7280,7 +7457,11 @@ globalFooterLeft.appendChild(timelineToggleRowsBtn);
 syncGlobalBottomDrawer();
 renderGlobalPathBar();
 
-dockview.onDidAddPanel(() => updatePanelToggleButtons());
+dockview.onDidAddPanel(() => {
+    updatePanelToggleButtons();
+    nodeContextToolbar?.updatePosition();
+    requestAnimationFrame(() => nodeContextToolbar?.updatePosition());
+});
 dockview.onDidRemovePanel((panel: any) => {
     if (panel.id && panel.id.startsWith('properties_')) {
         const nodeId = parseInt(panel.id.replace('properties_', ''), 10);
@@ -7290,6 +7471,8 @@ dockview.onDidRemovePanel((panel: any) => {
         updateGraphNodeCollapsing();
     }
     updatePanelToggleButtons();
+    nodeContextToolbar?.updatePosition();
+    requestAnimationFrame(() => nodeContextToolbar?.updatePosition());
 });
 dockview.onDidActivePanelChange(() => updatePanelToggleButtons());
 dockview.onDidMaximizedGroupChange((event: any) => {
@@ -7675,10 +7858,15 @@ async function calculatePreview(
                 sinRealtimeHasPyramid = Boolean(rtRes.has_peak_pyramid || rtRes.tiled);
                 sinRealtimeBusIds = new Set<string>((rtRes.bus_ids || []).map(String));
                 sinRealtimeChainSignatures.clear();
+                sinRealtimeLastSentParams.clear();
                 for (const gNode of (((graph as any)._nodes || []) as any[])) {
                     if (gNode?.id != null && sinRealtimeBusIds.has(String(gNode.id))) {
                         sinRealtimeChainSignatures.set(String(gNode.id), getChainStructureSignature(gNode.properties?.chain));
                     }
+                }
+                const activeProbes = irideProbeRegistry.getActiveProbes();
+                if (activeProbes.length > 0) {
+                    sinRealtime.setProbes(activeProbes);
                 }
                 if (globalAudioScheduler.getFullAudioBuffer()) {
                     globalAudioScheduler.reset();
@@ -7702,7 +7890,7 @@ async function calculatePreview(
                 const inlineBusPeaks = (rtRes.bus_peaks && typeof rtRes.bus_peaks === 'object') ? rtRes.bus_peaks : null;
                 if (inlineMasterPeaks || inlineBusPeaks) {
                     (window as any).__sinRealtimePeaksPending = false;
-                    applyRealtimePeaksToGraph(inlineMasterPeaks, inlineBusPeaks, sinRealtimeDurationSec);
+                    applyRealtimePeaksToGraph(inlineMasterPeaks, inlineBusPeaks, sinRealtimeDurationSec, { postFx: Boolean(rtRes.post_fx) });
                 } else if (sinRealtimeDurationSec > 0) {
                     (window as any).__sinRealtimePeaksPending = true;
                     ensureLoadingSpinnerTick();
@@ -7844,6 +8032,7 @@ async function calculatePreview(
             (window as any).__sinRealtimeLoaded = false;
             sinRealtimeBusIds.clear();
             sinRealtimeChainSignatures.clear();
+            sinRealtimeLastSentParams.clear();
             activeRamPreviewNodeId = nodeId;
             (window as any).activeRamPreviewNodeId = nodeId;
             activeRamPreviewPayload = payload;
@@ -8123,7 +8312,6 @@ export const NON_DSP_PROPERTIES = new Set([
     'name',
     'description',
     'tags',
-    'favorite',
     'duration_seconds',
     'library_item_id',
     'key_proposal',
@@ -8226,14 +8414,33 @@ function tryPushRealtimeParam(graph: LGraph | null, nodeId: number, propertyKey?
         if (prevSig !== curSig) {
             return false; // Structural add/remove/reorder -> reload plan & rebuild C++ BusStages
         }
+        const sendBusParamIfChanged = (param: string, val: number, rampMs = 5) => {
+            const key = `${nid}:p:${param}`;
+            const prev = sinRealtimeLastSentParams.get(key);
+            if (prev === undefined || Math.abs(val - prev) > 1e-5) {
+                sinRealtimeLastSentParams.set(key, val);
+                sinRealtime.setParam(nid, param, val, rampMs);
+            }
+        };
         const { preDb, postDb } = getPrePostGainDb(props.chain);
-        sinRealtime.setParam(nid, 'pre_gain_db', preDb, 5);
-        sinRealtime.setParam(nid, 'post_gain_db', postDb, 5);
-        sinRealtime.setParam(nid, 'volume', 1.0, 5);
+        sendBusParamIfChanged('pre_gain_db', preDb, 5);
+        sendBusParamIfChanged('post_gain_db', postDb, 5);
+        sendBusParamIfChanged('volume', 1.0, 5);
         for (const entry of getUserFxStages(props.chain)) {
-            sinRealtime.setStageEnabled(nid, entry.stageIndex, entry.module.enabled !== false);
+            const enVal = entry.module.enabled !== false ? 1 : 0;
+            const enKey = `${nid}:s:${entry.stageIndex}:en`;
+            if (sinRealtimeLastSentParams.get(enKey) !== enVal) {
+                sinRealtimeLastSentParams.set(enKey, enVal);
+                sinRealtime.setStageEnabled(nid, entry.stageIndex, enVal === 1);
+            }
             for (const pDef of entry.def.params) {
-                sinRealtime.setStageParam(nid, entry.stageIndex, pDef.paramIndex, readChainParamValue(entry.module, pDef), 5);
+                const pVal = readChainParamValue(entry.module, pDef);
+                const pKey = `${nid}:s:${entry.stageIndex}:${pDef.paramIndex}`;
+                const prevVal = sinRealtimeLastSentParams.get(pKey);
+                if (prevVal === undefined || Math.abs(pVal - prevVal) > 1e-5) {
+                    sinRealtimeLastSentParams.set(pKey, pVal);
+                    sinRealtime.setStageParam(nid, entry.stageIndex, pDef.paramIndex, pVal, 5);
+                }
             }
         }
         return true;

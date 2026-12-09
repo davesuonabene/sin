@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 import math
 import mimetypes
 import os
@@ -19,6 +20,8 @@ import numpy as np
 import soundfile as sf
 from sqlalchemy.orm import Session
 
+from core.processors.tile_cache import GLOBAL_PEAK_PYRAMID_CACHE
+
 from . import (
     collection_importer,
     crud,
@@ -34,6 +37,10 @@ from . import (
 AUDIO_TYPES = frozenset({"audio", "track", "sample"})
 PLAYABLE_TYPES = AUDIO_TYPES | {"multitrack", "zoom_h4"}
 _MAX_WAVEFORM_RESOLUTION = 10_000
+_WAVEFORM_CACHE_MAX = 128
+_WAVEFORM_CACHE_LOCK = threading.Lock()
+_WAVEFORM_CACHE: OrderedDict[tuple, dict[str, Any]] = OrderedDict()
+_WAVEFORM_SCAN_SEMAPHORE = threading.Semaphore(4)
 _RENDER_BLOCK_FRAMES = 65_536
 _MIN_GAIN_DB = -60.0
 _MAX_PRE_GAIN_DB = 48.0
@@ -473,41 +480,111 @@ def waveform_for_path(
         raise ValueError("Audio file is missing")
     resolution = _bounded_resolution(resolution)
     try:
-        with sf.SoundFile(str(audio_path), "r") as source:
-            frames = int(len(source))
-            sample_rate = int(source.samplerate)
-            channels = int(source.channels)
-            range_start = max(0, min(frames, int(start_frame or 0)))
-            range_end = max(0, min(frames, int(end_frame if end_frame is not None else frames)))
-            if range_end <= range_start and frames:
-                raise ValueError("Waveform range end must be greater than its start")
+        st = os.stat(audio_path)
+        file_sig = (int(st.st_mtime_ns), int(st.st_size))
+    except OSError:
+        file_sig = (0, 0)
 
-            range_frames = range_end - range_start
-            bucket_size = max(1, math.ceil(max(1, range_frames) / resolution))
-            peaks: list[list[float]] = []
-            source.seek(range_start)
-            remaining = range_frames
-            while remaining > 0:
-                chunk = source.read(min(bucket_size, remaining), dtype="float32", always_2d=True)
-                if len(chunk) == 0:
-                    break
-                # Preserve the outer envelope across every channel. Averaging
-                # stereo first can cancel opposite-polarity transients and make
-                # the editor waveform look deceptively flat.
-                peaks.append([float(np.min(chunk)), float(np.max(chunk))])
-                remaining -= len(chunk)
+    cache_key = (
+        str(audio_path),
+        file_sig[0],
+        file_sig[1],
+        resolution,
+        int(start_frame) if start_frame is not None else None,
+        int(end_frame) if end_frame is not None else None,
+    )
+    with _WAVEFORM_CACHE_LOCK:
+        cached = _WAVEFORM_CACHE.get(cache_key)
+        if cached is not None:
+            _WAVEFORM_CACHE.move_to_end(cache_key)
+            return dict(cached)
+
+    try:
+        info = sf.info(str(audio_path))
+        frames = int(info.frames)
+        sample_rate = int(info.samplerate)
+        channels = int(info.channels)
+        duration_seconds = frames / sample_rate if sample_rate else 0.0
     except (OSError, RuntimeError) as exc:
         raise ValueError(f"Could not read audio waveform: {exc}") from exc
-    return {
-        "frames": frames,
-        "start_frame": range_start,
-        "end_frame": range_end,
-        "bucket_size": bucket_size,
-        "sample_rate": sample_rate,
-        "channels": channels,
-        "duration_seconds": frames / sample_rate if sample_rate else 0.0,
-        "peaks": peaks,
-    }
+
+    range_start = max(0, min(frames, int(start_frame or 0)))
+    range_end = max(0, min(frames, int(end_frame if end_frame is not None else frames)))
+    if range_end <= range_start and frames:
+        raise ValueError("Waveform range end must be greater than its start")
+
+    result: dict[str, Any] | None = None
+    if start_frame is None and end_frame is None and duration_seconds > 90.0:
+        quick = GLOBAL_PEAK_PYRAMID_CACHE.scan_quick_overview(
+            str(audio_path),
+            0.0,
+            0.0,
+            columns=min(resolution, 1024),
+        )
+        if quick is not None and quick[0]:
+            flat_peaks, _ = quick
+            n_pairs = len(flat_peaks) // 2
+            peaks = [
+                [float(flat_peaks[i * 2]), float(flat_peaks[i * 2 + 1])]
+                for i in range(n_pairs)
+            ]
+            bucket_size = max(1, math.ceil(max(1, frames) / max(1, len(peaks))))
+            result = {
+                "frames": frames,
+                "start_frame": range_start,
+                "end_frame": range_end,
+                "bucket_size": bucket_size,
+                "sample_rate": sample_rate,
+                "channels": channels,
+                "duration_seconds": duration_seconds,
+                "peaks": peaks,
+            }
+
+    if result is None:
+        with _WAVEFORM_SCAN_SEMAPHORE:
+            try:
+                with sf.SoundFile(str(audio_path), "r") as source:
+                    frames = int(len(source))
+                    sample_rate = int(source.samplerate)
+                    channels = int(source.channels)
+                    range_start = max(0, min(frames, int(start_frame or 0)))
+                    range_end = max(0, min(frames, int(end_frame if end_frame is not None else frames)))
+                    if range_end <= range_start and frames:
+                        raise ValueError("Waveform range end must be greater than its start")
+
+                    range_frames = range_end - range_start
+                    bucket_size = max(1, math.ceil(max(1, range_frames) / resolution))
+                    peaks = []
+                    source.seek(range_start)
+                    remaining = range_frames
+                    while remaining > 0:
+                        chunk = source.read(min(bucket_size, remaining), dtype="float32", always_2d=True)
+                        if len(chunk) == 0:
+                            break
+                        # Preserve the outer envelope across every channel. Averaging
+                        # stereo first can cancel opposite-polarity transients and make
+                        # the editor waveform look deceptively flat.
+                        peaks.append([float(np.min(chunk)), float(np.max(chunk))])
+                        remaining -= len(chunk)
+            except (OSError, RuntimeError) as exc:
+                raise ValueError(f"Could not read audio waveform: {exc}") from exc
+            result = {
+                "frames": frames,
+                "start_frame": range_start,
+                "end_frame": range_end,
+                "bucket_size": bucket_size,
+                "sample_rate": sample_rate,
+                "channels": channels,
+                "duration_seconds": frames / sample_rate if sample_rate else 0.0,
+                "peaks": peaks,
+            }
+
+    with _WAVEFORM_CACHE_LOCK:
+        _WAVEFORM_CACHE[cache_key] = result
+        _WAVEFORM_CACHE.move_to_end(cache_key)
+        while len(_WAVEFORM_CACHE) > _WAVEFORM_CACHE_MAX:
+            _WAVEFORM_CACHE.popitem(last=False)
+    return dict(result)
 
 
 def multitrack_stem_path(db: Session, item_id: int, stem_index: int) -> Path:

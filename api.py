@@ -1553,7 +1553,6 @@ def get_library(vault_id: Optional[int] = None):
                         "key": content.get("key"),
                         "bpm": content.get("bpm"),
                         "duration_seconds": content.get("duration_seconds"),
-                        "favourite": bool(content.get("favourite") or (content.get("attributes") or {}).get("favourite", False)),
                         "is_external": bool(content.get("is_external", False)),
                         "versions": content.get("versions"),
                         "version_group": content.get("version_group"),
@@ -1617,7 +1616,7 @@ def get_library(vault_id: Optional[int] = None):
             else:
                 payload = None
 
-        if isinstance(payload, dict) and payload.get("schema") == "gaia-catalog-v1":
+        if isinstance(payload, dict) and payload.get("schema") == "gaia-catalog-v2":
             tags_map = payload.get("tags") or {}
             rows = payload.get("rows") or []
             items_by_id: dict[int, dict[str, Any]] = {}
@@ -1632,12 +1631,10 @@ def get_library(vault_id: Optional[int] = None):
                 abs_path = r[5] or ""
                 fname = os.path.basename(abs_path.rstrip("/\\"))
                 title = r[4] or fname
-                tag_ids = r[21] if isinstance(r[21], list) else []
+                tag_ids = r[20] if isinstance(r[20], list) else []
                 tags = [{"id": tid, "name": tags_map[str(tid)]} for tid in tag_ids if str(tid) in tags_map]
-                extra = r[23] if isinstance(r[23], dict) else {}
+                extra = r[22] if isinstance(r[22], dict) else {}
                 attrs: dict[str, Any] = {}
-                if r[14]:
-                    attrs["favourite"] = True
                 if extra.get("folder"):
                     attrs["folder"] = extra["folder"]
                 if extra.get("is_folder"):
@@ -1661,10 +1658,9 @@ def get_library(vault_id: Optional[int] = None):
                     "key": r[12],
                     "bpm": r[11],
                     "is_loop": r[13],
-                    "favourite": bool(r[14]),
-                    "duration_seconds": r[15],
-                    "project_kind": r[18],
-                    "editor_engine": r[19],
+                    "duration_seconds": r[14],
+                    "project_kind": r[17],
+                    "editor_engine": r[18],
                     "tags": tags,
                     "stems": extra.get("stems"),
                     "is_valid_length": extra.get("is_valid_length"),
@@ -1725,7 +1721,6 @@ def get_library(vault_id: Optional[int] = None):
                         "key": target_item.get("key"),
                         "bpm": target_item.get("bpm"),
                         "duration_seconds": target_item.get("duration_seconds"),
-                        "favourite": bool(target_item.get("favourite") or target_attrs.get("favourite", False)),
                         "is_external": bool(row.get("is_external", False)),
                         "versions": row.get("versions"),
                         "version_group": row.get("version_group"),
@@ -1806,7 +1801,6 @@ def get_library(vault_id: Optional[int] = None):
                     "is_valid_length": f.get("is_valid_length"),
                     "length_variance": f.get("length_variance"),
                     "contents": f.get("contents", []),
-                    "favourite": bool(f.get("favourite") or (f.get("attributes") or {}).get("favourite", False)),
                     "project_kind": f.get("project_kind"),
                     "editor_engine": f.get("editor_engine"),
                     "attributes": f.get("attributes", {}),
@@ -1923,7 +1917,6 @@ def get_library(vault_id: Optional[int] = None):
                         "tags": [t["name"] for t in tags_by_item.get(tid, [])],
                         "key": rr["key"],
                         "bpm": rr["bpm"],
-                        "favourite": bool(item_attrs.get("favourite", False)),
                         "stream_url": f"/api/library/stream/{tid}",
                     })
 
@@ -1970,7 +1963,6 @@ def get_library(vault_id: Optional[int] = None):
                         "tags": [t["name"] for t in tags_by_item.get(cr["id"], [])],
                         "key": cr["key"],
                         "bpm": cr["bpm"],
-                        "favourite": bool(c_attrs.get("favourite", False)),
                         "stream_url": f"/api/library/stream/{cr['id']}",
                     }
                     if c_type == "project":
@@ -2042,7 +2034,6 @@ def get_library(vault_id: Optional[int] = None):
                         attributes = json.loads(metadata_json)
                     except Exception:
                         attributes = {}
-                favourite = bool(attributes.get("favourite", False))
                 display_name = row["collection_title"] or attributes.get("title") or attributes.get("name") or os.path.basename(abs_path)
 
                 raw_items.append({
@@ -2059,7 +2050,6 @@ def get_library(vault_id: Optional[int] = None):
                     "is_valid_length": bool(row["is_valid_length"]) if row["is_valid_length"] is not None else None,
                     "length_variance": row["length_variance"],
                     "contents": contents,
-                    "favourite": favourite,
                     "project_kind": row["project_kind"] if has_proj_engine else None,
                     "editor_engine": row["editor_engine"] if has_proj_engine else None,
                     "snapshot_count": _read_project_snapshot_count(abs_path) if row["type"] == "project" else None,
@@ -2222,7 +2212,7 @@ class LibraryMetadataProposalRequest(BaseModel):
 
     filepath: str
     file_id: Optional[Union[str, int]] = None
-    field: Literal["key", "bpm", "favourite"]
+    field: Literal["key", "bpm"]
     value: Any
     previous_value: Any = None
     source_node_id: Optional[int] = None
@@ -2296,25 +2286,6 @@ def update_library_bpm(req: LibraryBpmUpdateRequest):
             file_id=req.file_id,
             field="bpm",
             value=req.bpm,
-        )
-    )
-
-
-class LibraryFavouriteUpdateRequest(BaseModel):
-    filepath: Optional[str] = None
-    file_id: Optional[Union[str, int]] = None
-    favourite: bool
-
-
-@api_router.patch("/library/favourite", tags=["System"])
-def update_library_favourite(req: LibraryFavouriteUpdateRequest):
-    # See update_library_bpm: library changes made from SIN are proposals.
-    return submit_library_metadata_proposal(
-        LibraryMetadataProposalRequest(
-            filepath=req.filepath or "",
-            file_id=req.file_id,
-            field="favourite",
-            value=req.favourite,
         )
     )
 
@@ -2659,6 +2630,26 @@ def list_dsp_preamp_profiles():
         "profiles_dir": str(preamp_profiles_directory()),
         "profiles": [p.to_public_dict() for p in list_preamp_profiles()],
     }
+
+
+@api_router.get("/dsp/irs", tags=["DSP Processors"])
+def list_dsp_irs():
+    """Strictly read-only inventory of GAIA default & user Impulse Responses."""
+    from core.ir_library import list_ir_library
+
+    return list_ir_library()
+
+
+@api_router.get("/dsp/irs/preview", tags=["DSP Processors"])
+def preview_dsp_ir(ir_id: str, columns: int = 128, spec_bins: int = 64):
+    """Strictly read-only waveform envelope & log-spectrum preview for a GAIA/user IR."""
+    from fastapi import HTTPException
+    from core.ir_library import compute_ir_preview
+
+    preview = compute_ir_preview(ir_id, columns=columns, spec_bins=spec_bins)
+    if preview is None:
+        raise HTTPException(status_code=404, detail=f"Impulse response not found: {ir_id}")
+    return preview
 
 
 @api_router.post("/dsp/preamp-denoise/analyze", tags=["DSP Processors"])

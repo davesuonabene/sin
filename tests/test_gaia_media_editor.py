@@ -399,3 +399,51 @@ class TestGaiaMediaEditor(GaiaTestCase):
         self.assertIn("edits", manifest)
         self.assertIn(f"item:{source_a.id}", manifest["edits"])
         self.assertIn(f"item:{source_b.id}", manifest["edits"])
+
+    def test_waveform_endpoint_releases_db_session_and_uses_fast_overview_for_long_audio(self):
+        from gaia.routers.media_edits import read_item_waveform
+        from gaia import database
+
+        long_path = self.write_audio(vaults.vault_store(self.vault) / "test-inputs", "LongStem.wav", seconds=95.0)
+        item = crud.create_item(
+            self.db,
+            schemas.AudioItemCreate(
+                absolute_path=str(long_path.resolve()),
+                vault_id=self.vault.id,
+                file_hash=integrity.calculate_file_hash(str(long_path)),
+                size_bytes=long_path.stat().st_size,
+                mime_type="audio/wav",
+            ),
+        )
+        self.db.commit()
+
+        session_open_during_scan = {"open": False}
+        orig_session_local = database.SessionLocal
+        orig_waveform_for_path = media_editor.waveform_for_path
+
+        class TrackingSession:
+            def __init__(self):
+                self._inner = orig_session_local()
+                self.closed = False
+
+            def __enter__(self):
+                session_open_during_scan["open"] = True
+                return self._inner
+
+            def __exit__(self, exc_type, exc, tb):
+                self._inner.close()
+                self.closed = True
+                session_open_during_scan["open"] = False
+
+        def wrapped_waveform(*args, **kwargs):
+            self.assertFalse(session_open_during_scan["open"])
+            return orig_waveform_for_path(*args, **kwargs)
+
+        with patch.object(database, "SessionLocal", TrackingSession), patch.object(
+            media_editor, "waveform_for_path", side_effect=wrapped_waveform
+        ):
+            payload = read_item_waveform(item.id, resolution=600, start_frame=None, end_frame=None)
+
+        self.assertGreater(payload["duration_seconds"], 90.0)
+        self.assertGreater(len(payload["peaks"]), 0)
+        self.assertEqual(len(payload["peaks"][0]), 2)

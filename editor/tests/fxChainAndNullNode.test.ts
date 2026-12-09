@@ -25,7 +25,7 @@ import { applyRandomModulation, isFieldMappableToRandom, restoreBaseValues } fro
 
 test('processorRegistry loads manifest.json and separates Pre/Post trim endpoints from serial FX stages', () => {
     const addable = listAddableProcessors().map(p => p.type);
-    assert.deepEqual(addable, ['param_eq', 'comp', 'clipper', 'limiter', 'utility']);
+    assert.deepEqual(addable, ['param_eq', 'comp', 'clipper', 'limiter', 'utility', 'noise_gate', 'convolver']);
 
     const eqDef = listAddableProcessors().find(p => p.type === 'param_eq')!;
     assert.equal(eqDef.params.length, 20);
@@ -459,6 +459,171 @@ test('Compressor scope uses live stage input peaks on long tracks and avoids coa
         defaultTransportClock.update(0, 0, false);
         defaultTransportClock.setRealtimeScopeData(null);
         (globalThis as any).document.createElement('canvas').constructor.prototype.getContext = origGetContext;
+        (globalThis as any).document = prevDoc;
+    }
+});
+
+test('Noise Gate visual scope mounts, formats Inf labels, and toggles Delta cleanly', () => {
+    const prevDoc = (globalThis as any).document;
+    const mockDoc = createMinimalMockDocument();
+    const origGetContext = mockDoc.createElement('canvas').constructor.prototype.getContext;
+    const drawCalls: Array<{ text: string[] }> = [];
+    mockDoc.createElement('canvas').constructor.prototype.getContext = function () {
+        const snap = { text: [] as string[] };
+        drawCalls.push(snap);
+        return {
+            setTransform() {},
+            fillRect() {},
+            beginPath() {},
+            moveTo() {},
+            lineTo() {},
+            closePath() {},
+            stroke() {},
+            fill() {},
+            rect() {},
+            clip() {},
+            save() {},
+            restore() {},
+            createLinearGradient() { return { addColorStop() {} }; },
+            fillText(t: string) { snap.text.push(t); },
+        };
+    };
+    (globalThis as any).document = mockDoc;
+
+    try {
+        const ngDef = listAddableProcessors().find(p => p.type === 'noise_gate')!;
+        assert.equal(ngDef.engineId, 7);
+        assert.equal(ngDef.params.length, 9);
+        assert.equal(ngDef.defaultParams().floor_db, 0);
+
+        const ngMod = ngDef.createModule('ng_1', 'Noise Gate', {
+            params: { ...ngDef.defaultParams(), ratio: 20, floor_db: -96 },
+        });
+        const handle = createFxVisualWidget({
+            module: ngMod,
+            def: ngDef,
+            onParamChange: (k, v) => { ngMod.params[k] = v; },
+        })!;
+        assert.ok(handle, 'Noise Gate visual widget should mount');
+
+        const pillTexts = handle.element.querySelectorAll('.fx-vis-pill-val').map((el: any) => el.textContent);
+        assert.ok(pillTexts.includes('∞:1'), `expected ∞:1 ratio label, got ${JSON.stringify(pillTexts)}`);
+        assert.ok(pillTexts.includes('-∞ dB'), `expected -∞ dB floor label, got ${JSON.stringify(pillTexts)}`);
+
+        const deltaBtn = handle.element.querySelector('.fx-vis-toggle-btn')!;
+        assert.ok(deltaBtn, 'Delta toggle button should exist');
+        assert.equal(deltaBtn.classList.contains('is-active'), false);
+        deltaBtn.click();
+        assert.equal(ngMod.params.delta, 1);
+        assert.equal(deltaBtn.classList.contains('is-active'), true);
+
+        const lastDraw = drawCalls[drawCalls.length - 1];
+        assert.ok(lastDraw.text.some(t => t.startsWith('THR ')), 'expected THR HUD readout');
+
+        handle.destroy();
+    } finally {
+        mockDoc.createElement('canvas').constructor.prototype.getContext = origGetContext;
+        (globalThis as any).document = prevDoc;
+    }
+});
+
+test('Convolver starts empty, triggers structure sig changes only on ir_id, and mounts visual widget cleanly', () => {
+    const convDef = listAddableProcessors().find(p => p.type === 'convolver')!;
+    assert.equal(convDef.engineId, 8);
+    assert.equal(convDef.params.length, 7);
+    assert.deepEqual(convDef.defaultParams(), {
+        ir_id: '',
+        mix: 35,
+        predelay_ms: 0,
+        low_cut_hz: 20,
+        high_cut_hz: 20000,
+        width: 100,
+        output_db: 0,
+        auto_gain: 1,
+    });
+
+    const convMod = convDef.createModule('conv_1');
+    const chainA = [...getDefaultFxChain(0)];
+    chainA.splice(1, 0, convMod);
+    const sigEmpty = getChainStructureSignature(chainA);
+
+    // Changing real-time numeric parameter keeps structure signature identical (no plan reload)
+    convMod.params.mix = 80;
+    convMod.params.predelay_ms = 25;
+    assert.equal(getChainStructureSignature(chainA), sigEmpty);
+
+    // Changing ir_id changes structure signature so plan reloads new IR cleanly
+    convMod.params.ir_id = 'default:reverb/small_room.wav';
+    const sigLoaded = getChainStructureSignature(chainA);
+    assert.notEqual(sigLoaded, sigEmpty);
+    assert.equal(sigLoaded, '0:convolver:conv_1:default:reverb/small_room.wav');
+
+    const prevDoc = (globalThis as any).document;
+    class MockEl {
+        tagName: string;
+        className = '';
+        textContent = '';
+        value = '';
+        title = '';
+        disabled = false;
+        hidden = false;
+        width = 0;
+        height = 0;
+        clientWidth = 320;
+        clientHeight = 112;
+        style: Record<string, string> = {};
+        children: MockEl[] = [];
+        listeners = new Map<string, Array<(e?: any) => void>>();
+        classList = {
+            _set: new Set<string>(),
+            add: (...c: string[]) => c.forEach(k => this.classList._set.add(k)),
+            remove: (...c: string[]) => c.forEach(k => this.classList._set.delete(k)),
+            toggle: (c: string, force?: boolean) => {
+                const next = force !== undefined ? force : !this.classList._set.has(c);
+                if (next) this.classList._set.add(c);
+                else this.classList._set.delete(c);
+                return next;
+            },
+            contains: (c: string) => this.classList._set.has(c),
+        };
+        constructor(tag: string) { this.tagName = tag.toUpperCase(); }
+        append(...els: any[]) { els.forEach(e => { if (e) this.children.push(e); }); }
+        appendChild(e: any) { this.children.push(e); return e; }
+        replaceChildren(...els: any[]) { this.children = [...els]; }
+        addEventListener(ev: string, fn: (e?: any) => void) {
+            if (!this.listeners.has(ev)) this.listeners.set(ev, []);
+            this.listeners.get(ev)!.push(fn);
+        }
+        click() {
+            (this.listeners.get('click') || []).forEach(fn => fn({ stopPropagation() {}, preventDefault() {} }));
+        }
+        querySelector(sel: string): MockEl | null {
+            const cls = sel.startsWith('.') ? sel.slice(1) : '';
+            if (cls && (this.className.split(/\s+/).includes(cls) || this.classList.contains(cls))) return this;
+            for (const c of this.children) {
+                const found = c.querySelector(sel);
+                if (found) return found;
+            }
+            return null;
+        }
+        getContext() { return null; }
+    }
+    (globalThis as any).document = { createElement: (t: string) => new MockEl(t) };
+
+    try {
+        const handle = createFxVisualWidget({
+            module: convMod,
+            def: convDef,
+            onParamChange: (k, v) => { convMod.params[k] = v; },
+        })!;
+        assert.ok(handle, 'Convolver visual widget should mount');
+        assert.ok(handle.element.querySelector('.fx-conv-select'), 'IR select dropdown should exist');
+        const modeBtn = handle.element.querySelector('.fx-conv-mode-btn')!;
+        assert.equal(modeBtn.textContent, 'WAV');
+        modeBtn.click();
+        assert.equal(modeBtn.textContent, 'SPEC');
+        handle.destroy();
+    } finally {
         (globalThis as any).document = prevDoc;
     }
 });

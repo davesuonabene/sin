@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import threading
 import time
+import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 import numpy as np
 import soundfile as sf
@@ -20,6 +21,7 @@ import soundfile as sf
 from core.env_config import get_env_config
 
 logger = logging.getLogger("sin.processors.tile_cache")
+_DISK_SCAN_SEMAPHORE = threading.Semaphore(4)
 
 # Tile visual tier constants shared with frontend WaveformScrubCanvas
 TIER_RAW = 0
@@ -166,8 +168,11 @@ class HybridTileCache:
         if not path.is_file():
             return None
         try:
-            now = time.time()
-            os.utime(path, (now, now))
+            try:
+                now = time.time()
+                os.utime(path, (now, now))
+            except OSError:
+                pass
             with np.load(path, allow_pickle=False) as data:
                 arrays = {k: np.asarray(data[k], dtype=np.float32) for k in data.files}
             art = deserialize_fn(arrays)
@@ -222,8 +227,11 @@ class HybridTileCache:
         if not path.is_file():
             return None
         try:
-            now = time.time()
-            os.utime(path, (now, now))
+            try:
+                now = time.time()
+                os.utime(path, (now, now))
+            except OSError:
+                pass
             with np.load(path, allow_pickle=False) as data:
                 pcm = np.asarray(data["pcm"], dtype=np.float32)
                 peaks = np.asarray(data["peaks"], dtype=np.float32)
@@ -290,14 +298,21 @@ class HybridTileCache:
         return res
 
     def _write_npz_atomic(self, path: Path, arrays: Dict[str, np.ndarray]) -> None:
+        tmp: Optional[Path] = None
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_suffix(".tmp.npz")
+            tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp.npz")
             np.savez(tmp, **arrays)
             os.replace(tmp, path)
             self._evict_disk_if_needed()
         except Exception as exc:
             logger.debug("Tile disk spill skipped (%s): %s", path, exc)
+        finally:
+            if tmp is not None:
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     def _evict_disk_if_needed(self) -> None:
         root = self.cache_dir
@@ -420,6 +435,8 @@ class PeakPyramidCache:
         self._max_ram = max(4, int(max_ram_entries))
         self._lock = threading.RLock()
         self._ram: OrderedDict[str, PeakPyramid] = OrderedDict()
+        self._quick_ram: OrderedDict[Tuple[str, float, float], Tuple[List[float], float]] = OrderedDict()
+        self._inflight_locks: Dict[str, threading.Lock] = {}
 
     @property
     def cache_dir(self) -> Path:
@@ -447,34 +464,18 @@ class PeakPyramidCache:
                 return cached
 
         disk_path = self.cache_dir / f"{key}.npz"
-        if disk_path.is_file():
-            try:
-                with np.load(disk_path, allow_pickle=False) as d:
-                    meta = d["meta"]
-                    pyr = PeakPyramid(
-                        filepath=str(filepath),
-                        duration_sec=float(meta[0]),
-                        sample_rate=int(meta[1]),
-                        total_frames=int(meta[2]),
-                        peaks_per_sec=float(meta[3]),
-                        mins=np.asarray(d["mins"], dtype=np.float32),
-                        maxs=np.asarray(d["maxs"], dtype=np.float32),
-                    )
-                self._store_ram(key, pyr)
-                return pyr
-            except Exception:
-                try:
-                    disk_path.unlink(missing_ok=True)
-                except OSError:
-                    pass
+        loaded = self._load_disk_pyramid(filepath, key)
+        if loaded is not None:
+            return loaded
 
         pyr = self._scan_file_streaming(filepath, target_peaks_per_sec=target_peaks_per_sec)
         if pyr is None:
             return None
         self._store_ram(key, pyr)
+        tmp: Optional[Path] = None
         try:
             disk_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = disk_path.with_suffix(".tmp.npz")
+            tmp = disk_path.with_name(f".{disk_path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp.npz")
             np.savez(
                 tmp,
                 mins=pyr.mins.astype(np.float16),
@@ -484,7 +485,73 @@ class PeakPyramidCache:
             os.replace(tmp, disk_path)
         except Exception as exc:
             logger.debug("Peak pyramid disk write skipped: %s", exc)
+        finally:
+            if tmp is not None:
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass
         return pyr
+
+    def _get_inflight_lock(self, key: str) -> threading.Lock:
+        with self._lock:
+            lk = self._inflight_locks.get(key)
+            if lk is None:
+                if len(self._inflight_locks) > 256:
+                    self._inflight_locks.clear()
+                lk = threading.Lock()
+                self._inflight_locks[key] = lk
+            return lk
+
+    def _load_disk_pyramid(self, filepath: str, key: str) -> Optional[PeakPyramid]:
+        disk_path = self.cache_dir / f"{key}.npz"
+        if not disk_path.is_file():
+            return None
+        try:
+            with np.load(disk_path, allow_pickle=False) as d:
+                meta = d["meta"]
+                pyr = PeakPyramid(
+                    filepath=str(filepath),
+                    duration_sec=float(meta[0]),
+                    sample_rate=int(meta[1]),
+                    total_frames=int(meta[2]),
+                    peaks_per_sec=float(meta[3]),
+                    mins=np.asarray(d["mins"], dtype=np.float32),
+                    maxs=np.asarray(d["maxs"], dtype=np.float32),
+                )
+            self._store_ram(key, pyr)
+            return pyr
+        except Exception:
+            try:
+                disk_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return None
+
+    @staticmethod
+    def _resample_interleaved_peaks(peaks: List[float], columns: int) -> List[float]:
+        cols = max(1, int(columns))
+        n_pairs = len(peaks) // 2
+        if n_pairs <= 0:
+            return []
+        if n_pairs <= cols:
+            return list(peaks[: n_pairs * 2])
+        arr = np.asarray(peaks[: n_pairs * 2], dtype=np.float32)
+        mins = arr[0::2]
+        maxs = arr[1::2]
+        edges = np.linspace(0, n_pairs, cols + 1, dtype=np.int32)
+        starts = edges[:-1]
+        out = np.empty(cols * 2, dtype=np.float32)
+        out[0::2] = np.round(np.minimum.reduceat(mins, starts), 4)
+        out[1::2] = np.round(np.maximum.reduceat(maxs, starts), 4)
+        return out.tolist()
+
+    def _store_quick_ram(self, qkey: Tuple[str, float, float], peaks: List[float], dur: float) -> None:
+        with self._lock:
+            self._quick_ram[qkey] = (list(peaks), float(dur))
+            self._quick_ram.move_to_end(qkey)
+            while len(self._quick_ram) > 128:
+                self._quick_ram.popitem(last=False)
 
     def _store_ram(self, key: str, pyr: PeakPyramid) -> None:
         with self._lock:
@@ -508,82 +575,111 @@ class PeakPyramidCache:
         """
         if not filepath or not os.path.isfile(filepath):
             return None
-        # Instant hit if full multi-res pyramid is already cached in RAM or disk!
+        cols = max(16, min(1024, int(columns or 512)))
         key = self._file_sig_key(filepath)
-        with self._lock:
-            cached = self._ram.get(key)
-        if cached is not None:
-            e = end_sec if end_sec > start_sec else cached.duration_sec
-            return cached.query(start_sec, e, columns), cached.duration_sec
+        qkey = (key, round(float(start_sec or 0.0), 2), round(float(end_sec or 0.0), 2))
 
-        try:
-            with sf.SoundFile(filepath, mode="r") as f:
-                sr = int(f.samplerate or 48000)
-                total_frames = int(len(f))
-                if total_frames <= 0 or sr <= 0:
-                    return None
-                file_dur = float(total_frames) / float(sr)
-                s_sec = max(0.0, min(file_dur, float(start_sec)))
-                e_sec = file_dur if end_sec <= s_sec else max(s_sec + 1e-3, min(file_dur, float(end_sec)))
-                span_sec = e_sec - s_sec
-                s_frame = max(0, min(total_frames - 1, int(round(s_sec * sr))))
-                e_frame = max(s_frame + 1, min(total_frames, int(round(e_sec * sr))))
-                span_frames = e_frame - s_frame
-                cols = max(16, min(1024, int(columns or 512)))
-
-                if span_sec <= 95.0:
-                    # Single seek + fast sequential streaming read (~50-90ms for 64s MP3!)
-                    f.seek(s_frame)
-                    frames_per_col = max(1, span_frames // cols)
-                    actual_cols = max(1, min(cols, span_frames // frames_per_col))
-                    mins = np.zeros(actual_cols, dtype=np.float32)
-                    maxs = np.zeros(actual_cols, dtype=np.float32)
-                    cols_per_blk = max(1, 131072 // frames_per_col)
-                    blk_frames = cols_per_blk * frames_per_col
-                    ci = 0
-                    rem = span_frames
-                    while ci < actual_cols and rem > 0:
-                        chunk = f.read(min(rem, blk_frames), dtype="float32", always_2d=True)
-                        if chunk.size == 0:
-                            break
-                        rem -= len(chunk)
-                        mono = chunk.mean(axis=1) if chunk.shape[1] > 1 else chunk[:, 0]
-                        n_c = min(actual_cols - ci, len(mono) // frames_per_col)
-                        if n_c > 0:
-                            mat = mono[: n_c * frames_per_col].reshape(n_c, frames_per_col)
-                            mins[ci : ci + n_c] = mat.min(axis=1)
-                            maxs[ci : ci + n_c] = mat.max(axis=1)
-                            ci += n_c
-                        elif ci < actual_cols and len(mono) > 0:
-                            mins[ci] = float(mono.min())
-                            maxs[ci] = float(mono.max())
-                            ci += 1
-                            break
-                    out = np.empty(actual_cols * 2, dtype=np.float32)
-                    out[0::2] = np.round(mins, 4)
-                    out[1::2] = np.round(maxs, 4)
-                    return out.tolist(), file_dur
-
-                # Long span (>95s): capped <= 512 short probes (~300ms even on 1h MP3!)
-                n_probes = min(cols, 512)
-                step = max(1, span_frames // n_probes)
-                probe_len = min(step, 1024)
-                out = np.empty(n_probes * 2, dtype=np.float32)
-                for i in range(n_probes):
-                    pos = min(total_frames - 1, s_frame + i * step)
-                    f.seek(pos)
-                    chunk = f.read(probe_len, dtype="float32", always_2d=True)
-                    if chunk.size == 0:
-                        out[i * 2] = 0.0
-                        out[i * 2 + 1] = 0.0
-                        continue
-                    mono = chunk.mean(axis=1) if chunk.shape[1] > 1 else chunk[:, 0]
-                    out[i * 2] = round(float(mono.min()), 4)
-                    out[i * 2 + 1] = round(float(mono.max()), 4)
-                return out.tolist(), file_dur
-        except Exception as exc:
-            logger.debug("Quick overview peak scan failed for %s: %s", filepath, exc)
+        def _check_caches() -> Optional[Tuple[List[float], float]]:
+            with self._lock:
+                cached = self._ram.get(key)
+                if cached is not None:
+                    self._ram.move_to_end(key)
+            if cached is None:
+                cached = self._load_disk_pyramid(filepath, key)
+            if cached is not None:
+                e = end_sec if end_sec > start_sec else cached.duration_sec
+                return cached.query(start_sec, e, cols), cached.duration_sec
+            with self._lock:
+                qhit = self._quick_ram.get(qkey)
+                if qhit is not None:
+                    q_peaks, q_dur = qhit
+                    if (len(q_peaks) // 2) >= cols:
+                        self._quick_ram.move_to_end(qkey)
+                        return self._resample_interleaved_peaks(q_peaks, cols), q_dur
             return None
+
+        hit = _check_caches()
+        if hit is not None:
+            return hit
+
+        file_lock = self._get_inflight_lock(key)
+        with file_lock:
+            hit = _check_caches()
+            if hit is not None:
+                return hit
+
+            with _DISK_SCAN_SEMAPHORE:
+                try:
+                    with sf.SoundFile(filepath, mode="r") as f:
+                        sr = int(f.samplerate or 48000)
+                        total_frames = int(len(f))
+                        if total_frames <= 0 or sr <= 0:
+                            return None
+                        file_dur = float(total_frames) / float(sr)
+                        s_sec = max(0.0, min(file_dur, float(start_sec)))
+                        e_sec = file_dur if end_sec <= s_sec else max(s_sec + 1e-3, min(file_dur, float(end_sec)))
+                        span_sec = e_sec - s_sec
+                        s_frame = max(0, min(total_frames - 1, int(round(s_sec * sr))))
+                        e_frame = max(s_frame + 1, min(total_frames, int(round(e_sec * sr))))
+                        span_frames = e_frame - s_frame
+
+                        if span_sec <= 95.0:
+                            # Single seek + fast sequential streaming read (~50-90ms for 64s MP3!)
+                            f.seek(s_frame)
+                            frames_per_col = max(1, span_frames // cols)
+                            actual_cols = max(1, min(cols, span_frames // frames_per_col))
+                            mins = np.zeros(actual_cols, dtype=np.float32)
+                            maxs = np.zeros(actual_cols, dtype=np.float32)
+                            cols_per_blk = max(1, 131072 // frames_per_col)
+                            blk_frames = cols_per_blk * frames_per_col
+                            ci = 0
+                            rem = span_frames
+                            while ci < actual_cols and rem > 0:
+                                chunk = f.read(min(rem, blk_frames), dtype="float32", always_2d=True)
+                                if chunk.size == 0:
+                                    break
+                                rem -= len(chunk)
+                                mono = chunk.mean(axis=1) if chunk.shape[1] > 1 else chunk[:, 0]
+                                n_c = min(actual_cols - ci, len(mono) // frames_per_col)
+                                if n_c > 0:
+                                    mat = mono[: n_c * frames_per_col].reshape(n_c, frames_per_col)
+                                    mins[ci : ci + n_c] = mat.min(axis=1)
+                                    maxs[ci : ci + n_c] = mat.max(axis=1)
+                                    ci += n_c
+                                elif ci < actual_cols and len(mono) > 0:
+                                    mins[ci] = float(mono.min())
+                                    maxs[ci] = float(mono.max())
+                                    ci += 1
+                                    break
+                            out = np.empty(actual_cols * 2, dtype=np.float32)
+                            out[0::2] = np.round(mins, 4)
+                            out[1::2] = np.round(maxs, 4)
+                            res_list = out.tolist()
+                            self._store_quick_ram(qkey, res_list, file_dur)
+                            return res_list, file_dur
+
+                        # Long span (>95s): capped <= 512 short probes (~300ms even on 1h MP3!)
+                        n_probes = min(cols, 512)
+                        step = max(1, span_frames // n_probes)
+                        probe_len = min(step, 1024)
+                        out = np.empty(n_probes * 2, dtype=np.float32)
+                        for i in range(n_probes):
+                            pos = min(total_frames - 1, s_frame + i * step)
+                            f.seek(pos)
+                            chunk = f.read(probe_len, dtype="float32", always_2d=True)
+                            if chunk.size == 0:
+                                out[i * 2] = 0.0
+                                out[i * 2 + 1] = 0.0
+                                continue
+                            mono = chunk.mean(axis=1) if chunk.shape[1] > 1 else chunk[:, 0]
+                            out[i * 2] = round(float(mono.min()), 4)
+                            out[i * 2 + 1] = round(float(mono.max()), 4)
+                        res_list = out.tolist()
+                        self._store_quick_ram(qkey, res_list, file_dur)
+                        return res_list, file_dur
+                except Exception as exc:
+                    logger.debug("Quick overview peak scan failed for %s: %s", filepath, exc)
+                    return None
 
     def _scan_file_streaming(self, filepath: str, *, target_peaks_per_sec: float = 20.0) -> Optional[PeakPyramid]:
         """Single sequential streaming pass (ZERO seeks!) into <= 32k bins (~2s for 40m MP3, ~0.3s for WAV)."""

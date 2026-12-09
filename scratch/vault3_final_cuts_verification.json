@@ -1,0 +1,3804 @@
+{
+  "vault_root_projects": 51,
+  "spare_root_non_projects": 0,
+  "nested_multitracks": 51,
+  "total_snapshots_rendered": 324,
+  "total_clipping_samples": 0,
+  "total_non_finite": 0,
+  "migrated_6129_exists": true,
+  "failures": [],
+  "projects": [
+    {
+      "proj_id": 4712,
+      "proj_name": "260720_194457 park-kids",
+      "mt_id": 4259,
+      "bpm": null,
+      "key": "F#maj",
+      "tags": [
+        "Ambience",
+        "Field Recording",
+        "Loop",
+        "One-Shot",
+        "Urban",
+        "Voice"
+      ],
+      "snapshot_count": 5,
+      "snapshots": [
+        {
+          "id": "cut-01-bed",
+          "label": "Bed 1: Mid Tonal Steady Bed (16.0s)",
+          "dur": 16.0,
+          "pk_db": -1.0,
+          "rms_db": -14.95,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-shot",
+          "label": "Shot 1: Deep Tonal Hit (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -17.54,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-03-shot",
+          "label": "Shot 2: Balanced Mid Hit (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -19.59,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-04-bed",
+          "label": "Bed 2: Mid Tonal Active Bed (16.0s)",
+          "dur": 16.0,
+          "pk_db": -1.0,
+          "rms_db": -16.84,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-05-shot",
+          "label": "Shot 3: Mid Tonal Hit (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -17.92,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    },
+    {
+      "proj_id": 4713,
+      "proj_name": "260720_194118 park-busy",
+      "mt_id": 4255,
+      "bpm": null,
+      "key": "Dmin",
+      "tags": [
+        "Ambience",
+        "Field Recording",
+        "Loop",
+        "One-Shot",
+        "Urban"
+      ],
+      "snapshot_count": 6,
+      "snapshots": [
+        {
+          "id": "cut-01-shot",
+          "label": "Shot 1: Deep Tonal Hit (0.7s)",
+          "dur": 0.67,
+          "pk_db": -1.0,
+          "rms_db": -16.02,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-bed",
+          "label": "Bed 1: Mid Tonal Active Bed (16.0s)",
+          "dur": 16.0,
+          "pk_db": -1.0,
+          "rms_db": -12.84,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-03-bed",
+          "label": "Bed 2: Mid Tonal Alt Texture (16.0s)",
+          "dur": 16.0,
+          "pk_db": -1.0,
+          "rms_db": -14.76,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-04-shot",
+          "label": "Shot 2: Deep Tonal Hit (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -13.72,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-05-shot",
+          "label": "Shot 3: Deep Tonal Hit (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -13.54,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-06-bed",
+          "label": "Bed 3: Mid Tonal Steady Bed (16.0s)",
+          "dur": 16.0,
+          "pk_db": -1.0,
+          "rms_db": -12.93,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    },
+    {
+      "proj_id": 4714,
+      "proj_name": "260817_224622 fire",
+      "mt_id": 4419,
+      "bpm": null,
+      "key": "C#min",
+      "tags": [
+        "Ambience",
+        "Field Recording",
+        "Fire",
+        "Loop",
+        "Nature",
+        "One-Shot"
+      ],
+      "snapshot_count": 6,
+      "snapshots": [
+        {
+          "id": "cut-01-bed",
+          "label": "Bed 1: Crisp Brittle Steady Bed (16.0s)",
+          "dur": 16.0,
+          "pk_db": -1.0,
+          "rms_db": -14.42,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-bed",
+          "label": "Bed 2: Textured Air Active Bed (16.0s)",
+          "dur": 16.0,
+          "pk_db": -1.0,
+          "rms_db": -17.4,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-03-shot",
+          "label": "Shot 1: Crisp Brittle Snap/Click (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -15.68,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-04-shot",
+          "label": "Shot 2: Crisp Brittle Snap/Click (0.3s)",
+          "dur": 0.27,
+          "pk_db": -1.0,
+          "rms_db": -16.86,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-05-shot",
+          "label": "Shot 3: Crisp Brittle Snap/Click (0.3s)",
+          "dur": 0.28,
+          "pk_db": -1.0,
+          "rms_db": -14.91,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-06-bed",
+          "label": "Bed 3: Textured Air Alt Texture (16.0s)",
+          "dur": 16.0,
+          "pk_db": -1.0,
+          "rms_db": -20.29,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    },
+    {
+      "proj_id": 4715,
+      "proj_name": "260817_150711 forest",
+      "mt_id": 4396,
+      "bpm": null,
+      "key": "C#min",
+      "tags": [
+        "Field Recording",
+        "Nature",
+        "One-Shot"
+      ],
+      "snapshot_count": 8,
+      "snapshots": [
+        {
+          "id": "cut-01-bed",
+          "label": "Bed 1: Crisp Brittle Steady Bed (10.0s)",
+          "dur": 10.0,
+          "pk_db": -1.0,
+          "rms_db": -18.29,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-shot",
+          "label": "Shot 1: Crisp Brittle Snap/Click (0.3s)",
+          "dur": 0.33,
+          "pk_db": -1.0,
+          "rms_db": -15.41,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-03-phrase",
+          "label": "Phrase 1: Balanced Mid Forest (8.6s)",
+          "dur": 8.61,
+          "pk_db": -1.0,
+          "rms_db": -17.37,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-04-shot",
+          "label": "Shot 2: Deep Tonal Hit (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -12.77,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-05-shot",
+          "label": "Shot 3: Deep Tonal Hit (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -14.01,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-06-shot",
+          "label": "Shot 4: Balanced Mid Hit (0.2s)",
+          "dur": 0.25,
+          "pk_db": -16.02,
+          "rms_db": -32.98,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-07-phrase",
+          "label": "Phrase 2: Balanced Mid Forest (4.3s)",
+          "dur": 4.29,
+          "pk_db": -1.0,
+          "rms_db": -19.76,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-08-shot",
+          "label": "Shot 5: Balanced Mid Hit (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -20.1,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    },
+    {
+      "proj_id": 4716,
+      "proj_name": "260817_230016 fire",
+      "mt_id": 4452,
+      "bpm": null,
+      "key": "C#min",
+      "tags": [
+        "Ambience",
+        "Field Recording",
+        "Fire",
+        "Loop",
+        "Nature",
+        "One-Shot"
+      ],
+      "snapshot_count": 5,
+      "snapshots": [
+        {
+          "id": "cut-01-bed",
+          "label": "Bed 1: Deep Punchy Steady Bed (10.0s)",
+          "dur": 10.0,
+          "pk_db": -1.0,
+          "rms_db": -22.94,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-bed",
+          "label": "Bed 2: Deep Punchy Active Bed (10.0s)",
+          "dur": 10.0,
+          "pk_db": -1.0,
+          "rms_db": -21.18,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-03-shot",
+          "label": "Shot 1: Balanced Mid Hit (0.3s)",
+          "dur": 0.34,
+          "pk_db": -1.0,
+          "rms_db": -14.66,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-04-shot",
+          "label": "Shot 2: Deep Punchy Hit (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -18.26,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-05-shot",
+          "label": "Shot 3: Textured Air Snap/Click (0.4s)",
+          "dur": 0.44,
+          "pk_db": -1.0,
+          "rms_db": -20.77,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    },
+    {
+      "proj_id": 4717,
+      "proj_name": "260817_151054 birds",
+      "mt_id": 4407,
+      "bpm": null,
+      "key": "G#min",
+      "tags": [
+        "Ambience",
+        "Birds",
+        "Field Recording",
+        "Loop",
+        "Nature",
+        "One-Shot"
+      ],
+      "snapshot_count": 6,
+      "snapshots": [
+        {
+          "id": "cut-01-shot",
+          "label": "Shot 1: Balanced Mid Hit (0.9s)",
+          "dur": 0.95,
+          "pk_db": -1.0,
+          "rms_db": -11.01,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-bed",
+          "label": "Bed 1: Textured Air Active Bed (16.0s)",
+          "dur": 16.0,
+          "pk_db": -1.0,
+          "rms_db": -13.19,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-03-bed",
+          "label": "Bed 2: Crisp Brittle Alt Texture (16.0s)",
+          "dur": 16.0,
+          "pk_db": -1.0,
+          "rms_db": -17.84,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-04-bed",
+          "label": "Bed 3: Balanced Mid Steady Bed (16.0s)",
+          "dur": 16.0,
+          "pk_db": -1.0,
+          "rms_db": -11.92,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-05-shot",
+          "label": "Shot 2: Crisp High Snap/Click (0.3s)",
+          "dur": 0.28,
+          "pk_db": -1.0,
+          "rms_db": -14.89,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-06-shot",
+          "label": "Shot 3: Crisp Brittle Snap/Click (0.4s)",
+          "dur": 0.38,
+          "pk_db": -1.0,
+          "rms_db": -13.3,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    },
+    {
+      "proj_id": 4718,
+      "proj_name": "260817_225227 fire",
+      "mt_id": 4427,
+      "bpm": null,
+      "key": "Dmin",
+      "tags": [
+        "Ambience",
+        "Field Recording",
+        "Fire",
+        "Loop",
+        "Nature",
+        "One-Shot"
+      ],
+      "snapshot_count": 5,
+      "snapshots": [
+        {
+          "id": "cut-01-shot",
+          "label": "Shot 1: Crisp Brittle Snap/Click (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -18.79,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-bed",
+          "label": "Bed 1: Crisp Brittle Active Bed (16.0s)",
+          "dur": 16.0,
+          "pk_db": -1.0,
+          "rms_db": -14.76,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-03-shot",
+          "label": "Shot 2: Crisp Brittle Snap/Click (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -15.65,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-04-shot",
+          "label": "Shot 3: Crisp Brittle Snap/Click (0.4s)",
+          "dur": 0.37,
+          "pk_db": -1.0,
+          "rms_db": -16.09,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-05-bed",
+          "label": "Bed 2: Deep Punchy Steady Bed (16.0s)",
+          "dur": 16.0,
+          "pk_db": -1.0,
+          "rms_db": -16.97,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    },
+    {
+      "proj_id": 4719,
+      "proj_name": "260817_151957 field sounds",
+      "mt_id": 4413,
+      "bpm": 125,
+      "key": "Emin",
+      "tags": [
+        "Field Recording",
+        "One-Shot",
+        "Rhythmic"
+      ],
+      "snapshot_count": 8,
+      "snapshots": [
+        {
+          "id": "cut-01-shot",
+          "label": "Shot 1: Balanced Mid Hit (0.5s)",
+          "dur": 0.48,
+          "pk_db": -1.0,
+          "rms_db": -13.69,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-phrase",
+          "label": "Phrase 1: Balanced Mid Field Sounds (3.0s)",
+          "dur": 3.01,
+          "pk_db": -1.0,
+          "rms_db": -14.16,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-03-shot",
+          "label": "Shot 2: Crisp Brittle Snap/Click (1.0s)",
+          "dur": 0.98,
+          "pk_db": -1.0,
+          "rms_db": -20.09,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-04-bed",
+          "label": "Bed 1: Balanced Mid Alt Texture (16.0s)",
+          "dur": 16.0,
+          "pk_db": -3.62,
+          "rms_db": -23.81,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-05-phrase",
+          "label": "Phrase 2: Balanced Mid Field Sounds (15.6s)",
+          "dur": 15.56,
+          "pk_db": -1.0,
+          "rms_db": -20.36,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-06-bed",
+          "label": "Bed 2: Crisp High Active Bed (16.0s)",
+          "dur": 16.0,
+          "pk_db": -1.0,
+          "rms_db": -19.81,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-07-bed",
+          "label": "Bed 3: Balanced Mid Steady Bed (16.0s)",
+          "dur": 16.0,
+          "pk_db": -1.0,
+          "rms_db": -18.14,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-08-phrase",
+          "label": "Phrase 3: Balanced Mid Field Sounds (14.3s)",
+          "dur": 14.3,
+          "pk_db": -1.0,
+          "rms_db": -14.82,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    },
+    {
+      "proj_id": 4720,
+      "proj_name": "260816_152819 footsteps",
+      "mt_id": 4327,
+      "bpm": null,
+      "key": "C#min",
+      "tags": [
+        "Field Recording",
+        "Foley",
+        "Loop",
+        "One-Shot",
+        "Percussion"
+      ],
+      "snapshot_count": 4,
+      "snapshots": [
+        {
+          "id": "cut-01-phrase",
+          "label": "Phrase 1: Crisp Brittle Footsteps (8.7s)",
+          "dur": 8.66,
+          "pk_db": -1.0,
+          "rms_db": -18.05,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-bed",
+          "label": "Bed 1: Crisp Brittle Steady Bed (6.5s)",
+          "dur": 6.48,
+          "pk_db": -1.0,
+          "rms_db": -17.51,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-03-shot",
+          "label": "Shot 1: Deep Tonal Hit (0.6s)",
+          "dur": 0.63,
+          "pk_db": -1.0,
+          "rms_db": -12.23,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-04-shot",
+          "label": "Shot 2: Textured Air Snap/Click (0.6s)",
+          "dur": 0.59,
+          "pk_db": -1.0,
+          "rms_db": -18.78,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    },
+    {
+      "proj_id": 6070,
+      "proj_name": "260719_220242 cicada",
+      "mt_id": 4247,
+      "bpm": null,
+      "key": "C#min",
+      "tags": [
+        "Ambience",
+        "Field Recording",
+        "Insects",
+        "Loop",
+        "Nature",
+        "One-Shot"
+      ],
+      "snapshot_count": 6,
+      "snapshots": [
+        {
+          "id": "cut-01-shot",
+          "label": "Shot 1: Deep Tonal Hit (1.0s)",
+          "dur": 1.0,
+          "pk_db": -1.0,
+          "rms_db": -9.42,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-shot",
+          "label": "Shot 2: Deep Punchy Hit (1.3s)",
+          "dur": 1.34,
+          "pk_db": -1.0,
+          "rms_db": -11.47,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-03-shot",
+          "label": "Shot 3: Deep Punchy Hit (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -14.46,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-04-bed",
+          "label": "Bed 1: Balanced Mid Alt Texture (16.0s)",
+          "dur": 16.0,
+          "pk_db": -1.0,
+          "rms_db": -15.67,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-05-bed",
+          "label": "Bed 2: Balanced Mid Steady Bed (16.0s)",
+          "dur": 16.0,
+          "pk_db": -1.0,
+          "rms_db": -13.91,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-06-bed",
+          "label": "Bed 3: Balanced Mid Active Bed (16.0s)",
+          "dur": 16.0,
+          "pk_db": -1.0,
+          "rms_db": -15.3,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    },
+    {
+      "proj_id": 6071,
+      "proj_name": "260721_194345 calm-road",
+      "mt_id": 4267,
+      "bpm": null,
+      "key": "G#maj",
+      "tags": [
+        "Ambience",
+        "Field Recording",
+        "Loop",
+        "One-Shot",
+        "Urban"
+      ],
+      "snapshot_count": 5,
+      "snapshots": [
+        {
+          "id": "cut-01-bed",
+          "label": "Bed 1: Balanced Mid Active Bed (16.0s)",
+          "dur": 16.0,
+          "pk_db": -1.0,
+          "rms_db": -18.1,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-shot",
+          "label": "Shot 1: Deep Punchy Hit (0.3s)",
+          "dur": 0.28,
+          "pk_db": -1.0,
+          "rms_db": -14.0,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-03-bed",
+          "label": "Bed 2: Balanced Mid Steady Bed (16.0s)",
+          "dur": 16.0,
+          "pk_db": -1.0,
+          "rms_db": -12.73,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-04-shot",
+          "label": "Shot 2: Deep Tonal Hit (0.7s)",
+          "dur": 0.67,
+          "pk_db": -1.0,
+          "rms_db": -11.9,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-05-shot",
+          "label": "Shot 3: Balanced Mid Hit (0.3s)",
+          "dur": 0.32,
+          "pk_db": -1.0,
+          "rms_db": -11.18,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    },
+    {
+      "proj_id": 6072,
+      "proj_name": "260726_233930 trumpet-di-carlo",
+      "mt_id": 4275,
+      "bpm": 83,
+      "key": "B Minor",
+      "tags": [
+        "Acoustic",
+        "Brass",
+        "Field Recording",
+        "Melodic",
+        "One-Shot",
+        "Rhythmic",
+        "Tonal"
+      ],
+      "snapshot_count": 8,
+      "snapshots": [
+        {
+          "id": "cut-01-shot",
+          "label": "Shot 1: Mid Tonal Hit (0.4s)",
+          "dur": 0.39,
+          "pk_db": -11.37,
+          "rms_db": -26.69,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-shot",
+          "label": "Shot 2: Mid Tonal Hit (0.4s)",
+          "dur": 0.36,
+          "pk_db": -15.77,
+          "rms_db": -33.2,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-03-phrase",
+          "label": "Phrase 1: Mid Tonal Trumpet (10.9s)",
+          "dur": 10.89,
+          "pk_db": -5.76,
+          "rms_db": -19.68,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-04-phrase",
+          "label": "Phrase 2: Mid Tonal Trumpet (7.2s)",
+          "dur": 7.18,
+          "pk_db": -1.0,
+          "rms_db": -17.86,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-05-shot",
+          "label": "Shot 3: Mid Tonal Hit (0.2s)",
+          "dur": 0.3,
+          "pk_db": -1.0,
+          "rms_db": -19.03,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-06-shot",
+          "label": "Shot 4: Mid Tonal Hit (0.2s)",
+          "dur": 0.3,
+          "pk_db": -1.0,
+          "rms_db": -21.66,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-07-phrase",
+          "label": "Phrase 3: Mid Tonal Trumpet (10.3s)",
+          "dur": 10.34,
+          "pk_db": -1.0,
+          "rms_db": -17.26,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-08-shot",
+          "label": "Shot 5: Mid Tonal Hit (0.3s)",
+          "dur": 0.31,
+          "pk_db": -16.36,
+          "rms_db": -30.53,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    },
+    {
+      "proj_id": 6073,
+      "proj_name": "260726_234933 massi-di-carlo",
+      "mt_id": 4278,
+      "bpm": 109,
+      "key": "E Major",
+      "tags": [
+        "Acoustic",
+        "Field Recording",
+        "Melodic",
+        "One-Shot",
+        "Rhythmic",
+        "Tonal"
+      ],
+      "snapshot_count": 8,
+      "snapshots": [
+        {
+          "id": "cut-01-shot",
+          "label": "Shot 1: Deep Punchy Hit (0.3s)",
+          "dur": 0.51,
+          "pk_db": -1.0,
+          "rms_db": -23.86,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-phrase",
+          "label": "Phrase 1: Mid Tonal Massi (15.7s)",
+          "dur": 15.66,
+          "pk_db": -6.08,
+          "rms_db": -17.41,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-03-bed",
+          "label": "Bed 1: Mid Tonal Steady Bed (16.0s)",
+          "dur": 16.0,
+          "pk_db": -6.29,
+          "rms_db": -18.58,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-04-bed",
+          "label": "Bed 2: Mid Tonal Alt Texture (16.0s)",
+          "dur": 16.0,
+          "pk_db": -4.0,
+          "rms_db": -17.52,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-05-phrase",
+          "label": "Phrase 2: Mid Tonal Massi (14.3s)",
+          "dur": 14.3,
+          "pk_db": -4.0,
+          "rms_db": -16.88,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-06-shot",
+          "label": "Shot 2: Mid Tonal Hit (0.3s)",
+          "dur": 0.51,
+          "pk_db": -4.64,
+          "rms_db": -24.14,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-07-bed",
+          "label": "Bed 3: Mid Tonal Active Bed (16.0s)",
+          "dur": 16.0,
+          "pk_db": -1.05,
+          "rms_db": -18.26,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-08-phrase",
+          "label": "Phrase 3: Mid Tonal Massi (14.3s)",
+          "dur": 14.3,
+          "pk_db": -1.0,
+          "rms_db": -14.59,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    },
+    {
+      "proj_id": 6074,
+      "proj_name": "260727_213939 night-cicada",
+      "mt_id": 4286,
+      "bpm": null,
+      "key": "G#min",
+      "tags": [
+        "Ambience",
+        "Field Recording",
+        "Insects",
+        "Loop",
+        "Nature",
+        "One-Shot"
+      ],
+      "snapshot_count": 6,
+      "snapshots": [
+        {
+          "id": "cut-01-shot",
+          "label": "Shot 1: Balanced Mid Hit (0.2s)",
+          "dur": 0.36,
+          "pk_db": -1.0,
+          "rms_db": -17.84,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-bed",
+          "label": "Bed 1: Balanced Mid Steady Bed (16.0s)",
+          "dur": 16.0,
+          "pk_db": -1.0,
+          "rms_db": -16.12,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-03-bed",
+          "label": "Bed 2: Deep Punchy Active Bed (16.0s)",
+          "dur": 16.0,
+          "pk_db": -1.0,
+          "rms_db": -13.65,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-04-shot",
+          "label": "Shot 2: Textured Air Snap/Click (0.2s)",
+          "dur": 0.36,
+          "pk_db": -1.0,
+          "rms_db": -16.25,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-05-bed",
+          "label": "Bed 3: Balanced Mid Alt Texture (16.0s)",
+          "dur": 16.0,
+          "pk_db": -1.0,
+          "rms_db": -15.62,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-06-shot",
+          "label": "Shot 3: Crisp High Snap/Click (0.2s)",
+          "dur": 0.36,
+          "pk_db": -1.0,
+          "rms_db": -15.38,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    },
+    {
+      "proj_id": 6075,
+      "proj_name": "260731_113508 rhythm-and-rocks",
+      "mt_id": 4305,
+      "bpm": 154,
+      "key": "Cmaj",
+      "tags": [
+        "Field Recording",
+        "Foley",
+        "Nature",
+        "One-Shot",
+        "Percussion",
+        "Rhythmic"
+      ],
+      "snapshot_count": 8,
+      "snapshots": [
+        {
+          "id": "cut-01-shot",
+          "label": "Shot 1: Deep Tonal Hit (0.4s)",
+          "dur": 0.38,
+          "pk_db": -1.0,
+          "rms_db": -17.82,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-phrase",
+          "label": "Phrase 1: Deep Punchy Rhythm And Rocks (2.1s)",
+          "dur": 2.06,
+          "pk_db": -1.0,
+          "rms_db": -17.34,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-03-phrase",
+          "label": "Phrase 2: Balanced Mid Rhythm And Rocks (4.2s)",
+          "dur": 4.21,
+          "pk_db": -1.0,
+          "rms_db": -21.67,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-04-shot",
+          "label": "Shot 2: Deep Tonal Hit (0.3s)",
+          "dur": 0.35,
+          "pk_db": -1.0,
+          "rms_db": -14.83,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-05-phrase",
+          "label": "Phrase 3: Deep Tonal Rhythm And Rocks (14.3s)",
+          "dur": 14.3,
+          "pk_db": -1.0,
+          "rms_db": -10.1,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-06-shot",
+          "label": "Shot 3: Deep Tonal Hit (0.5s)",
+          "dur": 0.47,
+          "pk_db": -1.0,
+          "rms_db": -13.62,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-07-shot",
+          "label": "Shot 4: Deep Tonal Hit (0.3s)",
+          "dur": 0.3,
+          "pk_db": -1.0,
+          "rms_db": -13.0,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-08-shot",
+          "label": "Shot 5: Deep Tonal Hit (0.3s)",
+          "dur": 0.29,
+          "pk_db": -1.0,
+          "rms_db": -13.34,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    },
+    {
+      "proj_id": 6076,
+      "proj_name": "260816_152853 rain-forest",
+      "mt_id": 4330,
+      "bpm": null,
+      "key": "Cmin",
+      "tags": [
+        "Ambience",
+        "Field Recording",
+        "Loop",
+        "Nature",
+        "One-Shot",
+        "Rain"
+      ],
+      "snapshot_count": 3,
+      "snapshots": [
+        {
+          "id": "cut-01-shot",
+          "label": "Shot 1: Deep Punchy Hit (0.4s)",
+          "dur": 0.4,
+          "pk_db": -1.0,
+          "rms_db": -14.77,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-bed",
+          "label": "Bed 1: Crisp Brittle Steady Bed (10.0s)",
+          "dur": 10.0,
+          "pk_db": -1.0,
+          "rms_db": -19.32,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-03-shot",
+          "label": "Shot 2: Crisp Brittle Snap/Click (0.3s)",
+          "dur": 0.34,
+          "pk_db": -1.0,
+          "rms_db": -14.73,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    },
+    {
+      "proj_id": 6077,
+      "proj_name": "260816_161340 rock perc",
+      "mt_id": 4348,
+      "bpm": null,
+      "key": "Dmin",
+      "tags": [
+        "Field Recording",
+        "Foley",
+        "One-Shot",
+        "Percussion"
+      ],
+      "snapshot_count": 8,
+      "snapshots": [
+        {
+          "id": "cut-01-phrase",
+          "label": "Phrase 1: Deep Punchy Rock Perc (2.6s)",
+          "dur": 2.63,
+          "pk_db": -1.0,
+          "rms_db": -26.01,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-shot",
+          "label": "Shot 1: Crisp High Snap/Click (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -21.86,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-03-shot",
+          "label": "Shot 2: Crisp High Snap/Click (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -21.62,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-04-shot",
+          "label": "Shot 3: Crisp Brittle Snap/Click (0.3s)",
+          "dur": 0.28,
+          "pk_db": -1.0,
+          "rms_db": -21.08,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-05-phrase",
+          "label": "Phrase 2: Deep Punchy Rock Perc (2.1s)",
+          "dur": 2.11,
+          "pk_db": -1.0,
+          "rms_db": -20.43,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-06-phrase",
+          "label": "Phrase 3: Textured Air Rock Perc (4.3s)",
+          "dur": 4.32,
+          "pk_db": -1.0,
+          "rms_db": -25.49,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-07-shot",
+          "label": "Shot 4: Deep Tonal Hit (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -21.55,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-08-shot",
+          "label": "Shot 5: Textured Air Snap/Click (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -21.63,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    },
+    {
+      "proj_id": 6078,
+      "proj_name": "260817_162600 snare",
+      "mt_id": 4416,
+      "bpm": null,
+      "key": "Amin",
+      "tags": [
+        "Field Recording",
+        "Foley",
+        "One-Shot",
+        "Percussion",
+        "Snare"
+      ],
+      "snapshot_count": 8,
+      "snapshots": [
+        {
+          "id": "cut-01-phrase",
+          "label": "Phrase 1: Crisp Brittle Snare (2.0s)",
+          "dur": 1.99,
+          "pk_db": -1.0,
+          "rms_db": -18.57,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-shot",
+          "label": "Shot 1: Deep Tonal Hit (0.3s)",
+          "dur": 0.28,
+          "pk_db": -1.0,
+          "rms_db": -12.77,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-03-shot",
+          "label": "Shot 2: Mid Tonal Hit (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -22.02,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-04-shot",
+          "label": "Shot 3: Deep Tonal Hit (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -18.38,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-05-shot",
+          "label": "Shot 4: Deep Tonal Hit (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -16.54,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-06-phrase",
+          "label": "Phrase 2: Crisp Brittle Snare (2.0s)",
+          "dur": 2.04,
+          "pk_db": -1.0,
+          "rms_db": -17.87,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-07-shot",
+          "label": "Shot 5: Deep Tonal Hit (0.4s)",
+          "dur": 0.37,
+          "pk_db": -1.0,
+          "rms_db": -14.32,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-08-phrase",
+          "label": "Phrase 3: Balanced Mid Snare (4.9s)",
+          "dur": 4.92,
+          "pk_db": -1.0,
+          "rms_db": -22.83,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    },
+    {
+      "proj_id": 6079,
+      "proj_name": "260817_150039 hits",
+      "mt_id": 4384,
+      "bpm": null,
+      "key": "Dmin",
+      "tags": [
+        "Field Recording",
+        "Foley",
+        "One-Shot",
+        "Percussion"
+      ],
+      "snapshot_count": 8,
+      "snapshots": [
+        {
+          "id": "cut-01-shot",
+          "label": "Shot 1: Crisp Brittle Snap/Click (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -20.93,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-phrase",
+          "label": "Phrase 1: Balanced Mid Hits (2.0s)",
+          "dur": 2.01,
+          "pk_db": -6.99,
+          "rms_db": -30.16,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-03-shot",
+          "label": "Shot 2: Crisp Brittle Snap/Click (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -21.12,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-04-phrase",
+          "label": "Phrase 2: Balanced Mid Hits (2.1s)",
+          "dur": 2.14,
+          "pk_db": -1.0,
+          "rms_db": -18.0,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-05-shot",
+          "label": "Shot 3: Crisp Brittle Snap/Click (0.3s)",
+          "dur": 0.27,
+          "pk_db": -1.0,
+          "rms_db": -19.57,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-06-shot",
+          "label": "Shot 4: Crisp Brittle Snap/Click (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -23.26,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-07-shot",
+          "label": "Shot 5: Crisp Brittle Snap/Click (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -21.21,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-08-phrase",
+          "label": "Phrase 3: Textured Air Hits (4.6s)",
+          "dur": 4.61,
+          "pk_db": -1.0,
+          "rms_db": -16.95,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    },
+    {
+      "proj_id": 6080,
+      "proj_name": "raining under tree edits",
+      "mt_id": 4472,
+      "bpm": null,
+      "key": "Emaj",
+      "tags": [
+        "Ambience",
+        "Field Recording",
+        "Loop",
+        "Nature",
+        "One-Shot",
+        "Rain"
+      ],
+      "snapshot_count": 5,
+      "snapshots": [
+        {
+          "id": "cut-01-shot",
+          "label": "Shot 1: Crisp Brittle Snap/Click (3.2s)",
+          "dur": 3.2,
+          "pk_db": -1.0,
+          "rms_db": -15.34,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-shot",
+          "label": "Shot 2: Crisp Brittle Snap/Click (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -20.84,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-03-bed",
+          "label": "Bed 1: Textured Air Active Bed (16.0s)",
+          "dur": 16.0,
+          "pk_db": -1.0,
+          "rms_db": -15.87,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-04-shot",
+          "label": "Shot 3: Crisp Brittle Snap/Click (0.7s)",
+          "dur": 0.74,
+          "pk_db": -1.0,
+          "rms_db": -14.5,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-05-bed",
+          "label": "Bed 2: Crisp Brittle Steady Bed (16.0s)",
+          "dur": 16.0,
+          "pk_db": -1.0,
+          "rms_db": -13.19,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    },
+    {
+      "proj_id": 16756,
+      "proj_name": "260720_192600 dog breathing",
+      "mt_id": 4251,
+      "bpm": 133,
+      "key": "C#min",
+      "tags": [
+        "Animal",
+        "Breath",
+        "Field Recording",
+        "Foley",
+        "One-Shot",
+        "Rhythmic",
+        "Voice"
+      ],
+      "snapshot_count": 7,
+      "snapshots": [
+        {
+          "id": "cut-01-phrase",
+          "label": "Phrase 1: Deep Tonal Dog Breathing (14.3s)",
+          "dur": 14.3,
+          "pk_db": -1.0,
+          "rms_db": -15.37,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-shot",
+          "label": "Shot 1: Deep Tonal Hit (0.7s)",
+          "dur": 0.71,
+          "pk_db": -3.51,
+          "rms_db": -17.92,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-03-shot",
+          "label": "Shot 2: Deep Tonal Hit (0.6s)",
+          "dur": 0.55,
+          "pk_db": -1.0,
+          "rms_db": -15.23,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-04-shot",
+          "label": "Shot 3: Deep Tonal Hit (0.6s)",
+          "dur": 0.62,
+          "pk_db": -2.2,
+          "rms_db": -19.34,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-05-shot",
+          "label": "Shot 4: Deep Tonal Hit (0.6s)",
+          "dur": 0.62,
+          "pk_db": -10.64,
+          "rms_db": -25.67,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-06-shot",
+          "label": "Shot 5: Deep Tonal Hit (0.4s)",
+          "dur": 0.44,
+          "pk_db": -14.66,
+          "rms_db": -31.37,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-07-phrase",
+          "label": "Phrase 2: Deep Tonal Dog Breathing (2.8s)",
+          "dur": 2.8,
+          "pk_db": -4.78,
+          "rms_db": -21.76,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    },
+    {
+      "proj_id": 16757,
+      "proj_name": "260720_194554 park-kids-01",
+      "mt_id": 4263,
+      "bpm": null,
+      "key": "D#min",
+      "tags": [
+        "Ambience",
+        "Field Recording",
+        "Loop",
+        "One-Shot",
+        "Urban",
+        "Voice"
+      ],
+      "snapshot_count": 5,
+      "snapshots": [
+        {
+          "id": "cut-01-shot",
+          "label": "Shot 1: Mid Tonal Hit (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -17.53,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-shot",
+          "label": "Shot 2: Mid Tonal Hit (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -18.17,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-03-shot",
+          "label": "Shot 3: Mid Tonal Hit (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -19.22,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-04-bed",
+          "label": "Bed 1: Mid Tonal Steady Bed (16.0s)",
+          "dur": 16.0,
+          "pk_db": -1.0,
+          "rms_db": -12.52,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-05-bed",
+          "label": "Bed 2: Mid Tonal Active Bed (16.0s)",
+          "dur": 16.0,
+          "pk_db": -1.0,
+          "rms_db": -15.81,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    },
+    {
+      "proj_id": 16758,
+      "proj_name": "260721_194513 sparse-events",
+      "mt_id": 4271,
+      "bpm": 86,
+      "key": "C#min",
+      "tags": [
+        "Ambience",
+        "Field Recording",
+        "Foley",
+        "One-Shot",
+        "Rhythmic"
+      ],
+      "snapshot_count": 7,
+      "snapshots": [
+        {
+          "id": "cut-01-phrase",
+          "label": "Phrase 1: Deep Punchy Sparse Events (2.9s)",
+          "dur": 2.93,
+          "pk_db": -6.11,
+          "rms_db": -23.63,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-shot",
+          "label": "Shot 1: Deep Tonal Hit (0.6s)",
+          "dur": 0.59,
+          "pk_db": -6.93,
+          "rms_db": -20.42,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-03-phrase",
+          "label": "Phrase 2: Deep Punchy Sparse Events (6.8s)",
+          "dur": 6.79,
+          "pk_db": -1.0,
+          "rms_db": -14.58,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-04-shot",
+          "label": "Shot 2: Deep Tonal Hit (0.6s)",
+          "dur": 0.57,
+          "pk_db": -1.0,
+          "rms_db": -11.94,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-05-shot",
+          "label": "Shot 3: Textured Air Hit (0.3s)",
+          "dur": 0.31,
+          "pk_db": -1.0,
+          "rms_db": -26.0,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-06-shot",
+          "label": "Shot 4: Deep Punchy Hit (0.4s)",
+          "dur": 0.38,
+          "pk_db": -8.28,
+          "rms_db": -25.47,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-07-shot",
+          "label": "Shot 5: Deep Tonal Hit (0.4s)",
+          "dur": 0.43,
+          "pk_db": -1.0,
+          "rms_db": -16.79,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    },
+    {
+      "proj_id": 16759,
+      "proj_name": "260727_004951 tonal-phrases",
+      "mt_id": 4282,
+      "bpm": 130,
+      "key": "Cmin",
+      "tags": [
+        "Acoustic",
+        "Field Recording",
+        "Melodic",
+        "One-Shot",
+        "Rhythmic",
+        "Tonal"
+      ],
+      "snapshot_count": 8,
+      "snapshots": [
+        {
+          "id": "cut-01-phrase",
+          "label": "Phrase 1: Mid Tonal Phrases (7.5s)",
+          "dur": 7.52,
+          "pk_db": -3.14,
+          "rms_db": -22.09,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-phrase",
+          "label": "Phrase 2: Deep Tonal Phrases (2.6s)",
+          "dur": 2.62,
+          "pk_db": -1.0,
+          "rms_db": -16.54,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-03-shot",
+          "label": "Shot 1: Deep Tonal Hit (0.7s)",
+          "dur": 0.69,
+          "pk_db": -1.0,
+          "rms_db": -15.08,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-04-shot",
+          "label": "Shot 2: Deep Tonal Hit (0.5s)",
+          "dur": 0.49,
+          "pk_db": -7.9,
+          "rms_db": -22.05,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-05-phrase",
+          "label": "Phrase 3: Mid Tonal Phrases (5.4s)",
+          "dur": 5.36,
+          "pk_db": -1.0,
+          "rms_db": -15.22,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-06-shot",
+          "label": "Shot 3: Deep Tonal Hit (0.3s)",
+          "dur": 0.27,
+          "pk_db": -3.65,
+          "rms_db": -20.91,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-07-shot",
+          "label": "Shot 4: Deep Tonal Hit (0.3s)",
+          "dur": 0.3,
+          "pk_db": -22.47,
+          "rms_db": -38.36,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-08-shot",
+          "label": "Shot 5: Deep Tonal Hit (0.3s)",
+          "dur": 0.35,
+          "pk_db": -1.0,
+          "rms_db": -12.14,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    },
+    {
+      "proj_id": 16760,
+      "proj_name": "260728_220329 sparse-calls",
+      "mt_id": 4290,
+      "bpm": 83,
+      "key": "Emin",
+      "tags": [
+        "Ambience",
+        "Field Recording",
+        "Nature",
+        "One-Shot",
+        "Rhythmic",
+        "Tonal"
+      ],
+      "snapshot_count": 8,
+      "snapshots": [
+        {
+          "id": "cut-01-phrase",
+          "label": "Phrase 1: Deep Tonal Sparse Calls (4.9s)",
+          "dur": 4.86,
+          "pk_db": -5.29,
+          "rms_db": -25.25,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-shot",
+          "label": "Shot 1: Balanced Mid Hit (0.2s)",
+          "dur": 0.36,
+          "pk_db": -1.0,
+          "rms_db": -29.41,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-03-shot",
+          "label": "Shot 2: Deep Tonal Hit (0.3s)",
+          "dur": 0.36,
+          "pk_db": -8.27,
+          "rms_db": -24.38,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-04-shot",
+          "label": "Shot 3: Deep Punchy Hit (0.3s)",
+          "dur": 0.36,
+          "pk_db": -6.59,
+          "rms_db": -25.01,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-05-phrase",
+          "label": "Phrase 2: Deep Tonal Sparse Calls (6.1s)",
+          "dur": 6.11,
+          "pk_db": -11.1,
+          "rms_db": -26.51,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-06-phrase",
+          "label": "Phrase 3: Deep Tonal Sparse Calls (12.0s)",
+          "dur": 11.98,
+          "pk_db": -4.52,
+          "rms_db": -22.14,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-07-shot",
+          "label": "Shot 4: Textured Air Hit (0.2s)",
+          "dur": 0.36,
+          "pk_db": -1.0,
+          "rms_db": -27.15,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-08-shot",
+          "label": "Shot 5: Crisp Brittle Snap/Click (0.2s)",
+          "dur": 0.36,
+          "pk_db": -8.66,
+          "rms_db": -34.52,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    },
+    {
+      "proj_id": 16761,
+      "proj_name": "260730_195618 mixed-ambience",
+      "mt_id": 4293,
+      "bpm": null,
+      "key": "Amaj",
+      "tags": [
+        "Ambience",
+        "Field Recording",
+        "Nature",
+        "One-Shot"
+      ],
+      "snapshot_count": 8,
+      "snapshots": [
+        {
+          "id": "cut-01-phrase",
+          "label": "Phrase 1: Balanced Mid Mixed Ambience (3.8s)",
+          "dur": 3.8,
+          "pk_db": -1.0,
+          "rms_db": -13.91,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-bed",
+          "label": "Bed 1: Deep Punchy Alt Texture (16.0s)",
+          "dur": 16.0,
+          "pk_db": -3.51,
+          "rms_db": -26.31,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-03-shot",
+          "label": "Shot 1: Deep Punchy Hit (0.2s)",
+          "dur": 0.25,
+          "pk_db": -5.61,
+          "rms_db": -22.22,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-04-bed",
+          "label": "Bed 2: Balanced Mid Active Bed (16.0s)",
+          "dur": 16.0,
+          "pk_db": -1.0,
+          "rms_db": -18.27,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-05-shot",
+          "label": "Shot 2: Mid Tonal Hit (0.3s)",
+          "dur": 0.28,
+          "pk_db": -1.0,
+          "rms_db": -13.05,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-06-phrase",
+          "label": "Phrase 2: Deep Tonal Mixed Ambience (2.4s)",
+          "dur": 2.36,
+          "pk_db": -1.0,
+          "rms_db": -13.56,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-07-bed",
+          "label": "Bed 3: Balanced Mid Steady Bed (16.0s)",
+          "dur": 16.0,
+          "pk_db": -1.0,
+          "rms_db": -23.9,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-08-phrase",
+          "label": "Phrase 3: Deep Punchy Mixed Ambience (8.8s)",
+          "dur": 8.78,
+          "pk_db": -1.0,
+          "rms_db": -15.36,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    },
+    {
+      "proj_id": 16762,
+      "proj_name": "260730_195949 sparse-ambience",
+      "mt_id": 4297,
+      "bpm": 136,
+      "key": "C#min",
+      "tags": [
+        "Ambience",
+        "Field Recording",
+        "Nature",
+        "One-Shot",
+        "Rhythmic"
+      ],
+      "snapshot_count": 8,
+      "snapshots": [
+        {
+          "id": "cut-01-phrase",
+          "label": "Phrase 1: Deep Tonal Sparse Ambience (2.3s)",
+          "dur": 2.34,
+          "pk_db": -1.07,
+          "rms_db": -18.5,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-shot",
+          "label": "Shot 1: Mid Tonal Hit (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -21.73,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-03-phrase",
+          "label": "Phrase 2: Deep Punchy Sparse Ambience (3.9s)",
+          "dur": 3.94,
+          "pk_db": -3.16,
+          "rms_db": -21.63,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-04-shot",
+          "label": "Shot 2: Deep Tonal Hit (0.4s)",
+          "dur": 0.43,
+          "pk_db": -3.77,
+          "rms_db": -17.8,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-05-bed",
+          "label": "Bed 1: Deep Punchy Active Bed (16.0s)",
+          "dur": 16.0,
+          "pk_db": -1.0,
+          "rms_db": -23.39,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-06-phrase",
+          "label": "Phrase 3: Balanced Mid Sparse Ambience (9.4s)",
+          "dur": 9.36,
+          "pk_db": -1.0,
+          "rms_db": -20.64,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-07-bed",
+          "label": "Bed 2: Deep Punchy Steady Bed (16.0s)",
+          "dur": 16.0,
+          "pk_db": -16.74,
+          "rms_db": -37.62,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-08-bed",
+          "label": "Bed 3: Deep Punchy Alt Texture (16.0s)",
+          "dur": 16.0,
+          "pk_db": -23.57,
+          "rms_db": -38.61,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    },
+    {
+      "proj_id": 16763,
+      "proj_name": "260731_113111 nature-bed",
+      "mt_id": 4301,
+      "bpm": null,
+      "key": "C#min",
+      "tags": [
+        "Ambience",
+        "Field Recording",
+        "Loop",
+        "Nature",
+        "One-Shot"
+      ],
+      "snapshot_count": 6,
+      "snapshots": [
+        {
+          "id": "cut-01-bed",
+          "label": "Bed 1: Balanced Mid Active Bed (16.0s)",
+          "dur": 16.0,
+          "pk_db": -1.0,
+          "rms_db": -13.42,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-shot",
+          "label": "Shot 1: Crisp Brittle Snap/Click (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -12.86,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-03-shot",
+          "label": "Shot 2: Deep Punchy Hit (0.3s)",
+          "dur": 0.29,
+          "pk_db": -1.0,
+          "rms_db": -13.34,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-04-bed",
+          "label": "Bed 2: Crisp Brittle Steady Bed (16.0s)",
+          "dur": 16.0,
+          "pk_db": -1.0,
+          "rms_db": -15.84,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-05-bed",
+          "label": "Bed 3: Balanced Mid Alt Texture (16.0s)",
+          "dur": 16.0,
+          "pk_db": -1.0,
+          "rms_db": -16.29,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-06-shot",
+          "label": "Shot 3: Balanced Mid Hit (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -13.79,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    },
+    {
+      "proj_id": 16764,
+      "proj_name": "260731_114054 warm-events",
+      "mt_id": 4309,
+      "bpm": null,
+      "key": "C#min",
+      "tags": [
+        "Field Recording",
+        "Foley",
+        "Nature",
+        "One-Shot"
+      ],
+      "snapshot_count": 8,
+      "snapshots": [
+        {
+          "id": "cut-01-shot",
+          "label": "Shot 1: Deep Tonal Hit (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -13.43,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-bed",
+          "label": "Bed 1: Deep Punchy Active Bed (16.0s)",
+          "dur": 16.0,
+          "pk_db": -1.0,
+          "rms_db": -23.67,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-03-shot",
+          "label": "Shot 2: Deep Tonal Hit (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -13.59,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-04-shot",
+          "label": "Shot 3: Deep Tonal Hit (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -13.48,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-05-bed",
+          "label": "Bed 2: Balanced Mid Steady Bed (16.0s)",
+          "dur": 16.0,
+          "pk_db": -1.0,
+          "rms_db": -24.82,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-06-phrase",
+          "label": "Phrase 1: Balanced Mid Warm Events (4.3s)",
+          "dur": 4.29,
+          "pk_db": -1.0,
+          "rms_db": -24.33,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-07-phrase",
+          "label": "Phrase 2: Mid Tonal Warm Events (6.3s)",
+          "dur": 6.34,
+          "pk_db": -2.45,
+          "rms_db": -25.53,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-08-phrase",
+          "label": "Phrase 3: Mid Tonal Warm Events (2.3s)",
+          "dur": 2.26,
+          "pk_db": -2.02,
+          "rms_db": -25.64,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    },
+    {
+      "proj_id": 16765,
+      "proj_name": "260804_052528 sparse-tonal",
+      "mt_id": 4313,
+      "bpm": 83,
+      "key": "Bmin",
+      "tags": [
+        "Field Recording",
+        "Nature",
+        "One-Shot",
+        "Rhythmic",
+        "Tonal"
+      ],
+      "snapshot_count": 7,
+      "snapshots": [
+        {
+          "id": "cut-01-phrase",
+          "label": "Phrase 1: Mid Tonal Sparse (2.9s)",
+          "dur": 2.88,
+          "pk_db": -1.0,
+          "rms_db": -19.89,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-shot",
+          "label": "Shot 1: Deep Tonal Hit (0.3s)",
+          "dur": 0.28,
+          "pk_db": -1.0,
+          "rms_db": -17.85,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-03-shot",
+          "label": "Shot 2: Deep Tonal Hit (0.4s)",
+          "dur": 0.4,
+          "pk_db": -1.0,
+          "rms_db": -18.32,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-04-phrase",
+          "label": "Phrase 2: Deep Tonal Sparse (8.7s)",
+          "dur": 8.73,
+          "pk_db": -1.0,
+          "rms_db": -21.33,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-05-shot",
+          "label": "Shot 3: Deep Punchy Hit (0.2s)",
+          "dur": 0.25,
+          "pk_db": -4.22,
+          "rms_db": -21.6,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-06-shot",
+          "label": "Shot 4: Deep Tonal Hit (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -20.82,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-07-shot",
+          "label": "Shot 5: Deep Tonal Hit (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.15,
+          "rms_db": -20.46,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    },
+    {
+      "proj_id": 16766,
+      "proj_name": "260804_052647 dawn-ambience",
+      "mt_id": 4316,
+      "bpm": 140,
+      "key": null,
+      "tags": [
+        "Ambience",
+        "Field Recording",
+        "Nature",
+        "One-Shot",
+        "Rhythmic"
+      ],
+      "snapshot_count": 8,
+      "snapshots": [
+        {
+          "id": "cut-01-phrase",
+          "label": "Phrase 1: Mid Tonal Dawn Ambience (9.8s)",
+          "dur": 9.79,
+          "pk_db": -1.0,
+          "rms_db": -12.58,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-bed",
+          "label": "Bed 1: Mid Tonal Alt Texture (16.0s)",
+          "dur": 16.0,
+          "pk_db": -1.0,
+          "rms_db": -17.72,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-03-bed",
+          "label": "Bed 2: Mid Tonal Steady Bed (16.0s)",
+          "dur": 16.0,
+          "pk_db": -1.0,
+          "rms_db": -15.1,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-04-shot",
+          "label": "Shot 1: Deep Tonal Hit (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -17.17,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-05-phrase",
+          "label": "Phrase 2: Mid Tonal Dawn Ambience (9.1s)",
+          "dur": 9.08,
+          "pk_db": -1.0,
+          "rms_db": -13.17,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-06-shot",
+          "label": "Shot 2: Deep Tonal Hit (0.3s)",
+          "dur": 0.35,
+          "pk_db": -1.0,
+          "rms_db": -13.14,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-07-phrase",
+          "label": "Phrase 3: Mid Tonal Dawn Ambience (8.5s)",
+          "dur": 8.46,
+          "pk_db": -1.0,
+          "rms_db": -15.06,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-08-bed",
+          "label": "Bed 3: Balanced Mid Active Bed (16.0s)",
+          "dur": 16.0,
+          "pk_db": -1.0,
+          "rms_db": -16.23,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    },
+    {
+      "proj_id": 16767,
+      "proj_name": "260816_152717 foley-bursts",
+      "mt_id": 4324,
+      "bpm": 120,
+      "key": "Fmaj",
+      "tags": [
+        "Field Recording",
+        "Foley",
+        "Noise Texture",
+        "One-Shot",
+        "Percussion",
+        "Rhythmic"
+      ],
+      "snapshot_count": 8,
+      "snapshots": [
+        {
+          "id": "cut-01-shot",
+          "label": "Shot 1: Deep Tonal Hit (0.2s)",
+          "dur": 0.25,
+          "pk_db": -4.97,
+          "rms_db": -21.51,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-phrase",
+          "label": "Phrase 1: Deep Punchy Foley Bursts (11.3s)",
+          "dur": 11.34,
+          "pk_db": -1.0,
+          "rms_db": -17.71,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-03-shot",
+          "label": "Shot 2: Deep Tonal Hit (0.6s)",
+          "dur": 0.57,
+          "pk_db": -4.43,
+          "rms_db": -18.49,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-04-phrase",
+          "label": "Phrase 2: Deep Punchy Foley Bursts (6.7s)",
+          "dur": 6.68,
+          "pk_db": -1.0,
+          "rms_db": -21.4,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-05-shot",
+          "label": "Shot 3: Deep Tonal Hit (0.6s)",
+          "dur": 0.57,
+          "pk_db": -1.64,
+          "rms_db": -18.93,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-06-shot",
+          "label": "Shot 4: Deep Tonal Hit (0.5s)",
+          "dur": 0.48,
+          "pk_db": -1.87,
+          "rms_db": -19.23,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-07-shot",
+          "label": "Shot 5: Deep Punchy Hit (0.4s)",
+          "dur": 0.36,
+          "pk_db": -7.1,
+          "rms_db": -25.43,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-08-phrase",
+          "label": "Phrase 3: Crisp Brittle Foley Bursts (2.7s)",
+          "dur": 2.72,
+          "pk_db": -2.93,
+          "rms_db": -21.15,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    },
+    {
+      "proj_id": 16769,
+      "proj_name": "260816_160234 rain-texture",
+      "mt_id": 4345,
+      "bpm": null,
+      "key": "G#min",
+      "tags": [
+        "Ambience",
+        "Field Recording",
+        "Loop",
+        "Nature",
+        "One-Shot",
+        "Rain"
+      ],
+      "snapshot_count": 5,
+      "snapshots": [
+        {
+          "id": "cut-01-bed",
+          "label": "Bed 1: Crisp Brittle Steady Bed (16.0s)",
+          "dur": 16.0,
+          "pk_db": -1.0,
+          "rms_db": -15.38,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-shot",
+          "label": "Shot 1: Textured Air Snap/Click (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -18.26,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-03-shot",
+          "label": "Shot 2: Textured Air Snap/Click (0.3s)",
+          "dur": 0.35,
+          "pk_db": -1.0,
+          "rms_db": -19.41,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-04-bed",
+          "label": "Bed 2: Balanced Mid Active Bed (16.0s)",
+          "dur": 16.0,
+          "pk_db": -1.0,
+          "rms_db": -15.6,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-05-shot",
+          "label": "Shot 3: Balanced Mid Hit (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -19.87,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    },
+    {
+      "proj_id": 16770,
+      "proj_name": "260816_165645 field-events",
+      "mt_id": 4354,
+      "bpm": null,
+      "key": "A#min",
+      "tags": [
+        "Field Recording",
+        "Foley",
+        "Nature",
+        "One-Shot"
+      ],
+      "snapshot_count": 7,
+      "snapshots": [
+        {
+          "id": "cut-01-shot",
+          "label": "Shot 1: Balanced Mid Hit (0.4s)",
+          "dur": 0.41,
+          "pk_db": -1.0,
+          "rms_db": -14.25,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-phrase",
+          "label": "Phrase 1: Balanced Mid Field Events (14.3s)",
+          "dur": 14.3,
+          "pk_db": -1.0,
+          "rms_db": -14.28,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-03-shot",
+          "label": "Shot 2: Deep Punchy Hit (1.4s)",
+          "dur": 1.43,
+          "pk_db": -1.0,
+          "rms_db": -16.66,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-04-shot",
+          "label": "Shot 3: Balanced Mid Hit (1.0s)",
+          "dur": 1.01,
+          "pk_db": -1.0,
+          "rms_db": -17.5,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-05-bed",
+          "label": "Bed 1: Balanced Mid Steady Bed (10.0s)",
+          "dur": 10.0,
+          "pk_db": -1.0,
+          "rms_db": -13.94,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-06-bed",
+          "label": "Bed 2: Balanced Mid Active Bed (10.0s)",
+          "dur": 10.0,
+          "pk_db": -7.81,
+          "rms_db": -24.18,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-07-shot",
+          "label": "Shot 4: Crisp Brittle Snap/Click (0.4s)",
+          "dur": 0.4,
+          "pk_db": -9.26,
+          "rms_db": -24.48,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    },
+    {
+      "proj_id": 16771,
+      "proj_name": "260816_170420 crisp-foley",
+      "mt_id": 4358,
+      "bpm": 105,
+      "key": "A#min",
+      "tags": [
+        "Field Recording",
+        "Foley",
+        "One-Shot",
+        "Percussion",
+        "Rhythmic"
+      ],
+      "snapshot_count": 8,
+      "snapshots": [
+        {
+          "id": "cut-01-shot",
+          "label": "Shot 1: Deep Punchy Hit (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -16.64,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-phrase",
+          "label": "Phrase 1: Crisp Brittle Foley (12.7s)",
+          "dur": 12.72,
+          "pk_db": -1.0,
+          "rms_db": -16.83,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-03-shot",
+          "label": "Shot 2: Crisp Brittle Snap/Click (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -29.73,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-04-shot",
+          "label": "Shot 3: Textured Air Snap/Click (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -25.11,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-05-phrase",
+          "label": "Phrase 2: Balanced Mid Crisp Foley (11.3s)",
+          "dur": 11.34,
+          "pk_db": -1.44,
+          "rms_db": -20.23,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-06-shot",
+          "label": "Shot 4: Crisp Brittle Snap/Click (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -29.75,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-07-phrase",
+          "label": "Phrase 3: Crisp Brittle Foley (5.6s)",
+          "dur": 5.63,
+          "pk_db": -1.0,
+          "rms_db": -18.4,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-08-shot",
+          "label": "Shot 5: Textured Air Snap/Click (0.3s)",
+          "dur": 0.31,
+          "pk_db": -1.0,
+          "rms_db": -23.71,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    },
+    {
+      "proj_id": 16775,
+      "proj_name": "260816_172017 crisp-texture",
+      "mt_id": 4373,
+      "bpm": null,
+      "key": "Cmin",
+      "tags": [
+        "Field Recording",
+        "Loop",
+        "Nature",
+        "Noise Texture",
+        "One-Shot"
+      ],
+      "snapshot_count": 3,
+      "snapshots": [
+        {
+          "id": "cut-01-shot",
+          "label": "Shot 1: Balanced Mid Hit (0.8s)",
+          "dur": 0.77,
+          "pk_db": -1.0,
+          "rms_db": -13.44,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-bed",
+          "label": "Bed 1: Crisp Brittle Steady Bed (10.0s)",
+          "dur": 10.0,
+          "pk_db": -1.0,
+          "rms_db": -16.73,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-03-shot",
+          "label": "Shot 2: Balanced Mid Hit (0.3s)",
+          "dur": 0.28,
+          "pk_db": -1.0,
+          "rms_db": -10.51,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    },
+    {
+      "proj_id": 16776,
+      "proj_name": "260816_173351 sparse-field",
+      "mt_id": 4376,
+      "bpm": 158,
+      "key": "D#min",
+      "tags": [
+        "Ambience",
+        "Field Recording",
+        "Nature",
+        "One-Shot",
+        "Rhythmic"
+      ],
+      "snapshot_count": 8,
+      "snapshots": [
+        {
+          "id": "cut-01-shot",
+          "label": "Shot 1: Balanced Mid Hit (0.4s)",
+          "dur": 0.4,
+          "pk_db": -1.0,
+          "rms_db": -17.36,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-phrase",
+          "label": "Phrase 1: Deep Tonal Sparse Field (14.3s)",
+          "dur": 14.3,
+          "pk_db": -1.0,
+          "rms_db": -10.92,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-03-phrase",
+          "label": "Phrase 2: Deep Punchy Sparse Field (12.2s)",
+          "dur": 12.18,
+          "pk_db": -1.0,
+          "rms_db": -18.4,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-04-shot",
+          "label": "Shot 2: Deep Tonal Hit (0.5s)",
+          "dur": 0.51,
+          "pk_db": -1.69,
+          "rms_db": -19.4,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-05-phrase",
+          "label": "Phrase 3: Deep Tonal Sparse Field (14.3s)",
+          "dur": 14.3,
+          "pk_db": -1.0,
+          "rms_db": -13.13,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-06-shot",
+          "label": "Shot 3: Deep Punchy Hit (0.4s)",
+          "dur": 0.37,
+          "pk_db": -1.0,
+          "rms_db": -23.18,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-07-shot",
+          "label": "Shot 4: Deep Tonal Hit (0.7s)",
+          "dur": 0.68,
+          "pk_db": -1.0,
+          "rms_db": -13.96,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-08-shot",
+          "label": "Shot 5: Deep Tonal Hit (0.5s)",
+          "dur": 0.51,
+          "pk_db": -1.0,
+          "rms_db": -19.14,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    },
+    {
+      "proj_id": 16777,
+      "proj_name": "260816_174237 airy-ambience",
+      "mt_id": 4380,
+      "bpm": null,
+      "key": "G#maj",
+      "tags": [
+        "Ambience",
+        "Field Recording",
+        "Loop",
+        "Nature",
+        "One-Shot"
+      ],
+      "snapshot_count": 5,
+      "snapshots": [
+        {
+          "id": "cut-01-bed",
+          "label": "Bed 1: Crisp Brittle Active Bed (10.0s)",
+          "dur": 10.0,
+          "pk_db": -1.0,
+          "rms_db": -18.23,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-shot",
+          "label": "Shot 1: Mid Tonal Hit (0.3s)",
+          "dur": 0.34,
+          "pk_db": -1.0,
+          "rms_db": -12.68,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-03-shot",
+          "label": "Shot 2: Textured Air Snap/Click (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -16.84,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-04-bed",
+          "label": "Bed 2: Crisp Brittle Steady Bed (10.0s)",
+          "dur": 10.0,
+          "pk_db": -1.0,
+          "rms_db": -15.54,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-05-shot",
+          "label": "Shot 3: Deep Punchy Hit (2.7s)",
+          "dur": 2.71,
+          "pk_db": -1.0,
+          "rms_db": -15.62,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    },
+    {
+      "proj_id": 16778,
+      "proj_name": "260817_150229 crisp-hits",
+      "mt_id": 4388,
+      "bpm": null,
+      "key": "Dmaj",
+      "tags": [
+        "Field Recording",
+        "Foley",
+        "One-Shot",
+        "Percussion"
+      ],
+      "snapshot_count": 8,
+      "snapshots": [
+        {
+          "id": "cut-01-shot",
+          "label": "Shot 1: Balanced Mid Hit (0.4s)",
+          "dur": 0.39,
+          "pk_db": -1.0,
+          "rms_db": -16.19,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-bed",
+          "label": "Bed 1: Balanced Mid Steady Bed (8.6s)",
+          "dur": 8.64,
+          "pk_db": -1.0,
+          "rms_db": -19.7,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-03-phrase",
+          "label": "Phrase 1: Balanced Mid Crisp Hits (2.6s)",
+          "dur": 2.61,
+          "pk_db": -1.0,
+          "rms_db": -19.36,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-04-shot",
+          "label": "Shot 2: Mid Tonal Hit (0.8s)",
+          "dur": 0.77,
+          "pk_db": -1.0,
+          "rms_db": -15.09,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-05-shot",
+          "label": "Shot 3: Mid Tonal Hit (0.5s)",
+          "dur": 0.5,
+          "pk_db": -8.47,
+          "rms_db": -24.72,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-06-shot",
+          "label": "Shot 4: Balanced Mid Hit (0.4s)",
+          "dur": 0.44,
+          "pk_db": -8.77,
+          "rms_db": -25.38,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-07-phrase",
+          "label": "Phrase 2: Crisp Brittle Hits (2.4s)",
+          "dur": 2.41,
+          "pk_db": -1.0,
+          "rms_db": -14.77,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-08-shot",
+          "label": "Shot 5: Crisp Brittle Snap/Click (0.6s)",
+          "dur": 0.61,
+          "pk_db": -1.0,
+          "rms_db": -16.73,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    },
+    {
+      "proj_id": 16779,
+      "proj_name": "260817_150404 foley-hits",
+      "mt_id": 4392,
+      "bpm": null,
+      "key": "Cmin",
+      "tags": [
+        "Field Recording",
+        "Foley",
+        "One-Shot",
+        "Percussion"
+      ],
+      "snapshot_count": 8,
+      "snapshots": [
+        {
+          "id": "cut-01-phrase",
+          "label": "Phrase 1: Balanced Mid Foley Hits (4.8s)",
+          "dur": 4.75,
+          "pk_db": -1.0,
+          "rms_db": -17.48,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-shot",
+          "label": "Shot 1: Deep Punchy Hit (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -17.69,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-03-shot",
+          "label": "Shot 2: Deep Punchy Hit (0.3s)",
+          "dur": 0.28,
+          "pk_db": -1.0,
+          "rms_db": -15.26,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-04-shot",
+          "label": "Shot 3: Balanced Mid Hit (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -18.83,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-05-phrase",
+          "label": "Phrase 2: Crisp High Foley Hits (10.2s)",
+          "dur": 10.24,
+          "pk_db": -1.0,
+          "rms_db": -19.32,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-06-shot",
+          "label": "Shot 4: Crisp High Snap/Click (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -22.67,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-07-phrase",
+          "label": "Phrase 3: Crisp Brittle Foley Hits (8.7s)",
+          "dur": 8.67,
+          "pk_db": -1.0,
+          "rms_db": -18.97,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-08-shot",
+          "label": "Shot 5: Balanced Mid Hit (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -19.21,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    },
+    {
+      "proj_id": 16780,
+      "proj_name": "260817_225116 fire-crackle",
+      "mt_id": 4423,
+      "bpm": null,
+      "key": "Dmin",
+      "tags": [
+        "Ambience",
+        "Field Recording",
+        "Fire",
+        "Loop",
+        "Nature",
+        "One-Shot"
+      ],
+      "snapshot_count": 5,
+      "snapshots": [
+        {
+          "id": "cut-01-shot",
+          "label": "Shot 1: Balanced Mid Hit (0.7s)",
+          "dur": 0.67,
+          "pk_db": -1.0,
+          "rms_db": -17.31,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-bed",
+          "label": "Bed 1: Textured Air Steady Bed (10.0s)",
+          "dur": 10.0,
+          "pk_db": -1.0,
+          "rms_db": -17.31,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-03-bed",
+          "label": "Bed 2: Crisp Brittle Active Bed (10.0s)",
+          "dur": 10.0,
+          "pk_db": -1.0,
+          "rms_db": -17.99,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-04-shot",
+          "label": "Shot 2: Crisp Brittle Snap/Click (0.3s)",
+          "dur": 0.32,
+          "pk_db": -1.0,
+          "rms_db": -17.02,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-05-shot",
+          "label": "Shot 3: Crisp Brittle Snap/Click (0.3s)",
+          "dur": 0.27,
+          "pk_db": -1.0,
+          "rms_db": -15.05,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    },
+    {
+      "proj_id": 16781,
+      "proj_name": "260817_225352 fire-bed",
+      "mt_id": 4431,
+      "bpm": null,
+      "key": "C#min",
+      "tags": [
+        "Ambience",
+        "Field Recording",
+        "Fire",
+        "Loop",
+        "Nature",
+        "One-Shot"
+      ],
+      "snapshot_count": 3,
+      "snapshots": [
+        {
+          "id": "cut-01-bed",
+          "label": "Bed 1: Deep Punchy Steady Bed (10.0s)",
+          "dur": 10.0,
+          "pk_db": -1.0,
+          "rms_db": -16.2,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-shot",
+          "label": "Shot 1: Crisp Brittle Snap/Click (0.4s)",
+          "dur": 0.43,
+          "pk_db": -1.0,
+          "rms_db": -15.83,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-03-shot",
+          "label": "Shot 2: Deep Punchy Hit (0.3s)",
+          "dur": 0.35,
+          "pk_db": -1.0,
+          "rms_db": -16.63,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    },
+    {
+      "proj_id": 16782,
+      "proj_name": "260817_225447 fire-warm",
+      "mt_id": 4435,
+      "bpm": null,
+      "key": "C#min",
+      "tags": [
+        "Ambience",
+        "Field Recording",
+        "Fire",
+        "Loop",
+        "Nature",
+        "One-Shot"
+      ],
+      "snapshot_count": 4,
+      "snapshots": [
+        {
+          "id": "cut-01-bed",
+          "label": "Bed 1: Deep Punchy Steady Bed (10.0s)",
+          "dur": 10.0,
+          "pk_db": -1.0,
+          "rms_db": -16.11,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-shot",
+          "label": "Shot 1: Deep Punchy Hit (0.8s)",
+          "dur": 0.8,
+          "pk_db": -1.0,
+          "rms_db": -15.82,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-03-shot",
+          "label": "Shot 2: Deep Punchy Hit (0.3s)",
+          "dur": 0.31,
+          "pk_db": -1.0,
+          "rms_db": -14.95,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-04-bed",
+          "label": "Bed 2: Deep Punchy Active Bed (10.0s)",
+          "dur": 10.0,
+          "pk_db": -1.0,
+          "rms_db": -16.18,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    },
+    {
+      "proj_id": 16783,
+      "proj_name": "260817_225524 fire-embers",
+      "mt_id": 4439,
+      "bpm": null,
+      "key": "C#min",
+      "tags": [
+        "Ambience",
+        "Field Recording",
+        "Fire",
+        "Loop",
+        "Nature",
+        "One-Shot"
+      ],
+      "snapshot_count": 3,
+      "snapshots": [
+        {
+          "id": "cut-01-bed",
+          "label": "Bed 1: Deep Punchy Steady Bed (7.9s)",
+          "dur": 7.92,
+          "pk_db": -1.0,
+          "rms_db": -16.59,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-shot",
+          "label": "Shot 1: Deep Punchy Hit (0.6s)",
+          "dur": 0.62,
+          "pk_db": -1.0,
+          "rms_db": -16.15,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-03-shot",
+          "label": "Shot 2: Crisp Brittle Snap/Click (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -15.43,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    },
+    {
+      "proj_id": 16784,
+      "proj_name": "260817_225609 fire-taps",
+      "mt_id": 4443,
+      "bpm": null,
+      "key": "Dmin",
+      "tags": [
+        "Field Recording",
+        "Fire",
+        "One-Shot",
+        "Percussion"
+      ],
+      "snapshot_count": 8,
+      "snapshots": [
+        {
+          "id": "cut-01-shot",
+          "label": "Shot 1: Deep Tonal Hit (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.78,
+          "rms_db": -21.98,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-shot",
+          "label": "Shot 2: Deep Tonal Hit (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.28,
+          "rms_db": -20.98,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-03-shot",
+          "label": "Shot 3: Crisp High Snap/Click (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -17.72,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-04-phrase",
+          "label": "Phrase 1: Crisp High Fire Taps (2.5s)",
+          "dur": 2.5,
+          "pk_db": -1.0,
+          "rms_db": -16.05,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-05-phrase",
+          "label": "Phrase 2: Balanced Mid Fire Taps (11.9s)",
+          "dur": 11.86,
+          "pk_db": -1.0,
+          "rms_db": -33.89,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-06-shot",
+          "label": "Shot 4: Deep Tonal Hit (0.3s)",
+          "dur": 0.26,
+          "pk_db": -1.0,
+          "rms_db": -15.44,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-07-phrase",
+          "label": "Phrase 3: Deep Punchy Fire Taps (14.3s)",
+          "dur": 14.3,
+          "pk_db": -1.0,
+          "rms_db": -22.34,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-08-shot",
+          "label": "Shot 5: Deep Tonal Hit (0.4s)",
+          "dur": 0.4,
+          "pk_db": -1.0,
+          "rms_db": -13.55,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    },
+    {
+      "proj_id": 16785,
+      "proj_name": "260817_225830 warm-rumble",
+      "mt_id": 4446,
+      "bpm": null,
+      "key": "C#min",
+      "tags": [
+        "Ambience",
+        "Field Recording",
+        "Fire",
+        "Loop",
+        "One-Shot",
+        "Texture"
+      ],
+      "snapshot_count": 4,
+      "snapshots": [
+        {
+          "id": "cut-01-shot",
+          "label": "Shot 1: Deep Punchy Hit (0.2s)",
+          "dur": 0.25,
+          "pk_db": -2.61,
+          "rms_db": -16.36,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-bed",
+          "label": "Bed 1: Deep Punchy Steady Bed (10.0s)",
+          "dur": 10.0,
+          "pk_db": -1.0,
+          "rms_db": -16.94,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-03-bed",
+          "label": "Bed 2: Deep Punchy Active Bed (10.0s)",
+          "dur": 10.0,
+          "pk_db": -1.0,
+          "rms_db": -17.13,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-04-shot",
+          "label": "Shot 2: Deep Tonal Hit (0.3s)",
+          "dur": 0.31,
+          "pk_db": -1.0,
+          "rms_db": -17.23,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    },
+    {
+      "proj_id": 16786,
+      "proj_name": "260817_225857 low-perc-hits",
+      "mt_id": 4449,
+      "bpm": null,
+      "key": "C#min",
+      "tags": [
+        "Field Recording",
+        "Fire",
+        "One-Shot",
+        "Percussion"
+      ],
+      "snapshot_count": 7,
+      "snapshots": [
+        {
+          "id": "cut-01-shot",
+          "label": "Shot 1: Textured Air Snap/Click (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -27.89,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-phrase",
+          "label": "Phrase 1: Deep Tonal Low Perc Hits (3.9s)",
+          "dur": 3.85,
+          "pk_db": -6.93,
+          "rms_db": -28.34,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-03-shot",
+          "label": "Shot 2: Balanced Mid Hit (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -21.77,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-04-phrase",
+          "label": "Phrase 2: Deep Tonal Low Perc Hits (7.7s)",
+          "dur": 7.74,
+          "pk_db": -1.0,
+          "rms_db": -16.36,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-05-shot",
+          "label": "Shot 3: Deep Tonal Hit (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -16.99,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-06-shot",
+          "label": "Shot 4: Crisp Brittle Snap/Click (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -20.81,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-07-shot",
+          "label": "Shot 5: Crisp Brittle Snap/Click (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -19.1,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    },
+    {
+      "proj_id": 16787,
+      "proj_name": "ROCKS_0 edits",
+      "mt_id": 4455,
+      "bpm": null,
+      "key": "F#min",
+      "tags": [
+        "Field Recording",
+        "Foley",
+        "Nature",
+        "One-Shot",
+        "Percussion"
+      ],
+      "snapshot_count": 6,
+      "snapshots": [
+        {
+          "id": "cut-01-shot",
+          "label": "Shot 1: Crisp Brittle Snap/Click (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -32.19,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-shot",
+          "label": "Shot 2: Crisp Brittle Snap/Click (0.4s)",
+          "dur": 0.42,
+          "pk_db": -1.0,
+          "rms_db": -23.37,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-03-phrase",
+          "label": "Phrase 1: Crisp Brittle Rocks (6.1s)",
+          "dur": 6.11,
+          "pk_db": -1.0,
+          "rms_db": -21.53,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-04-shot",
+          "label": "Shot 3: Crisp High Snap/Click (0.6s)",
+          "dur": 0.62,
+          "pk_db": -1.0,
+          "rms_db": -19.72,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-05-shot",
+          "label": "Shot 4: Crisp Brittle Snap/Click (0.5s)",
+          "dur": 0.52,
+          "pk_db": -1.0,
+          "rms_db": -18.83,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-06-shot",
+          "label": "Shot 5: Crisp Brittle Snap/Click (0.5s)",
+          "dur": 0.53,
+          "pk_db": -1.0,
+          "rms_db": -18.23,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    },
+    {
+      "proj_id": 16789,
+      "proj_name": "hits and leafs edits",
+      "mt_id": 4461,
+      "bpm": null,
+      "key": "A#maj",
+      "tags": [
+        "Field Recording",
+        "Foley",
+        "One-Shot",
+        "Percussion"
+      ],
+      "snapshot_count": 8,
+      "snapshots": [
+        {
+          "id": "cut-01-shot",
+          "label": "Shot 1: Crisp Brittle Snap/Click (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -18.05,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-shot",
+          "label": "Shot 2: Crisp Brittle Snap/Click (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -19.15,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-03-shot",
+          "label": "Shot 3: Crisp Brittle Snap/Click (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -16.82,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-04-shot",
+          "label": "Shot 4: Deep Tonal Hit (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -17.74,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-05-phrase",
+          "label": "Phrase 1: Crisp Brittle Hits & Leafs (4.5s)",
+          "dur": 4.55,
+          "pk_db": -1.0,
+          "rms_db": -24.87,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-06-phrase",
+          "label": "Phrase 2: Crisp Brittle Hits & Leafs (2.1s)",
+          "dur": 2.09,
+          "pk_db": -1.0,
+          "rms_db": -25.38,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-07-phrase",
+          "label": "Phrase 3: Textured Air Hits & Leafs (4.0s)",
+          "dur": 4.0,
+          "pk_db": -1.0,
+          "rms_db": -19.94,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-08-shot",
+          "label": "Shot 5: Deep Tonal Hit (0.3s)",
+          "dur": 0.31,
+          "pk_db": -1.0,
+          "rms_db": -16.04,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    },
+    {
+      "proj_id": 16790,
+      "proj_name": "hits sampled edits",
+      "mt_id": 4465,
+      "bpm": null,
+      "key": "A#min",
+      "tags": [
+        "Field Recording",
+        "Foley",
+        "One-Shot",
+        "Percussion"
+      ],
+      "snapshot_count": 8,
+      "snapshots": [
+        {
+          "id": "cut-01-phrase",
+          "label": "Phrase 1: Crisp Brittle Hits Sampled (3.3s)",
+          "dur": 3.3,
+          "pk_db": -1.0,
+          "rms_db": -35.37,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-phrase",
+          "label": "Phrase 2: Crisp Brittle Hits Sampled (6.9s)",
+          "dur": 6.87,
+          "pk_db": -1.0,
+          "rms_db": -26.43,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-03-shot",
+          "label": "Shot 1: Crisp Brittle Snap/Click (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -22.75,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-04-shot",
+          "label": "Shot 2: Crisp Brittle Snap/Click (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -22.76,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-05-phrase",
+          "label": "Phrase 3: Crisp Brittle Hits Sampled (2.6s)",
+          "dur": 2.58,
+          "pk_db": -1.0,
+          "rms_db": -24.21,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-06-shot",
+          "label": "Shot 3: Crisp Brittle Snap/Click (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -24.32,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-07-shot",
+          "label": "Shot 4: Crisp Brittle Snap/Click (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -20.51,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-08-shot",
+          "label": "Shot 5: Crisp Brittle Snap/Click (0.2s)",
+          "dur": 0.25,
+          "pk_db": -1.0,
+          "rms_db": -26.24,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    },
+    {
+      "proj_id": 16791,
+      "proj_name": "truck passing edits",
+      "mt_id": 4475,
+      "bpm": null,
+      "key": "Emin",
+      "tags": [
+        "Ambience",
+        "Field Recording",
+        "Urban",
+        "Vehicle"
+      ],
+      "snapshot_count": 2,
+      "snapshots": [
+        {
+          "id": "cut-01-bed",
+          "label": "Bed 1: Balanced Mid Steady Bed (6.5s)",
+          "dur": 6.48,
+          "pk_db": -1.0,
+          "rms_db": -18.14,
+          "clip": 0,
+          "finite": true
+        },
+        {
+          "id": "cut-02-phrase",
+          "label": "Phrase 1: Balanced Mid Truck Passing (4.3s)",
+          "dur": 4.32,
+          "pk_db": -1.0,
+          "rms_db": -16.23,
+          "clip": 0,
+          "finite": true
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,1174 @@
+[
+  {
+    "mt_id": 4247,
+    "mt_name": "260719_220242",
+    "blend_mode": "balanced",
+    "invert_tr1": false,
+    "xcorr": [
+      0.05,
+      -0.79
+    ],
+    "has_nan_tail": false,
+    "nan_valid_sec": null,
+    "sources_diag": [
+      {
+        "id": 4248,
+        "role": "tr1",
+        "raw": {
+          "pk_db": -42.12,
+          "p99_db": -56.48,
+          "act_rms_db": -67.97,
+          "p10_db": -89.17,
+          "p95_db": -66.94,
+          "excursion_db": 22.23,
+          "crest_db": 25.85,
+          "lr_diff_db": 0.0,
+          "corr": 1.0,
+          "ms_db": 48.95,
+          "bands": {
+            "sub": -0.5,
+            "lo": -18.6,
+            "mid": -21.3,
+            "pres": -25.6,
+            "air": -28.4
+          },
+          "is_silent": false
+        },
+        "hp": {
+          "pk_db": -61.81,
+          "p99_db": -73.95,
+          "act_rms_db": -88.29,
+          "p10_db": -92.85,
+          "p95_db": -86.24,
+          "excursion_db": 6.61,
+          "crest_db": 26.48,
+          "lr_diff_db": 0.0,
+          "corr": 0.999,
+          "ms_db": 31.62,
+          "bands": {
+            "sub": -18.7,
+            "lo": -4.2,
+            "mid": -3.8,
+            "pres": -8.5,
+            "air": -14.3
+          },
+          "is_silent": false
+        },
+        "gains": {
+          "src_db": 24.0,
+          "ch_pre_db": 12.0,
+          "comp_thr": -44.0,
+          "comp_mk": 24.0,
+          "ch_post_db": 6.7
+        },
+        "out": {
+          "pk_db": 2.59,
+          "p99_db": -7.4,
+          "act_rms_db": -22.5,
+          "p10_db": -26.15,
+          "p95_db": -19.78,
+          "excursion_db": 6.38,
+          "crest_db": 25.08,
+          "lr_diff_db": 0.0,
+          "corr": 1.0,
+          "ms_db": 97.42,
+          "bands": {
+            "sub": -18.7,
+            "lo": -4.2,
+            "mid": -3.8,
+            "pres": -8.5,
+            "air": -14.3
+          },
+          "is_silent": false
+        }
+      },
+      {
+        "id": 4249,
+        "role": "trmic",
+        "raw": {
+          "pk_db": -19.38,
+          "p99_db": -30.7,
+          "act_rms_db": -47.81,
+          "p10_db": -81.78,
+          "p95_db": -47.68,
+          "excursion_db": 34.1,
+          "crest_db": 28.43,
+          "lr_diff_db": -8.41,
+          "corr": -0.025,
+          "ms_db": -0.15,
+          "bands": {
+            "sub": -0.7,
+            "lo": -16.3,
+            "mid": -14.5,
+            "pres": -21.7,
+            "air": -28.7
+          },
+          "is_silent": false
+        },
+        "hp": {
+          "pk_db": -40.56,
+          "p99_db": -55.66,
+          "act_rms_db": -75.2,
+          "p10_db": -84.49,
+          "p95_db": -71.6,
+          "excursion_db": 12.89,
+          "crest_db": 34.64,
+          "lr_diff_db": -4.74,
+          "corr": 0.116,
+          "ms_db": 0.87,
+          "bands": {
+            "sub": -13.6,
+            "lo": -4.7,
+            "mid": -2.9,
+            "pres": -10.4,
+            "air": -19.8
+          },
+          "is_silent": false
+        },
+        "gains": {
+          "src_db": 24.0,
+          "ch_pre_db": 7.2,
+          "comp_thr": -31.2,
+          "comp_mk": 22.3,
+          "ch_post_db": 0.0
+        },
+        "out": {
+          "pk_db": 9.95,
+          "p99_db": -2.73,
+          "act_rms_db": -23.0,
+          "p10_db": -31.73,
+          "p95_db": -18.41,
+          "excursion_db": 13.32,
+          "crest_db": 32.96,
+          "lr_diff_db": -5.33,
+          "corr": 0.142,
+          "ms_db": 1.04,
+          "bands": {
+            "sub": -13.1,
+            "lo": -4.6,
+            "mid": -3.0,
+            "pres": -10.4,
+            "air": -19.6
+          },
+          "is_silent": false
+        }
+      }
+    ],
+    "grp_out": {
+      "pk_db": 12.51,
+      "p99_db": -0.66,
+      "act_rms_db": -18.52,
+      "p10_db": -23.89,
+      "p95_db": -14.87,
+      "excursion_db": 9.01,
+      "crest_db": 31.03,
+      "lr_diff_db": -1.95,
+      "corr": 0.596,
+      "ms_db": 5.77,
+      "bands": {
+        "sub": -16.5,
+        "lo": -4.2,
+        "mid": -3.6,
+        "pres": -9.2,
+        "air": -15.2
+      },
+      "is_silent": false
+    },
+    "lim_in_db": 0.3,
+    "master_sim": {
+      "pk_db": -1.0,
+      "p99_db": -1.77,
+      "act_rms_db": -19.21,
+      "p10_db": -23.64,
+      "p95_db": -15.15,
+      "excursion_db": 8.49,
+      "crest_db": 18.21,
+      "lr_diff_db": -0.69,
+      "corr": 0.706,
+      "ms_db": 7.59,
+      "bands": {
+        "sub": -16.9,
+        "lo": -4.3,
+        "mid": -3.5,
+        "pres": -9.2,
+        "air": -15.1
+      },
+      "is_silent": false
+    },
+    "cpp_qa": {
+      "peak_db": -1.0,
+      "clip": 0,
+      "pk_db": -1.0,
+      "p99_db": -1.28,
+      "act_rms_db": -19.14,
+      "p10_db": -23.46,
+      "p95_db": -14.55,
+      "excursion_db": 8.91,
+      "crest_db": 18.14,
+      "lr_diff_db": -0.67,
+      "corr": 0.705,
+      "ms_db": 7.59,
+      "bands": {
+        "sub": -12.8,
+        "lo": -4.2,
+        "mid": -4.2,
+        "pres": -9.3,
+        "air": -12.3
+      },
+      "is_silent": false
+    }
+  },
+  {
+    "mt_id": 4259,
+    "mt_name": "260720_194457",
+    "blend_mode": "panoramics_forward",
+    "invert_tr1": true,
+    "xcorr": [
+      -0.528,
+      0.75
+    ],
+    "has_nan_tail": false,
+    "nan_valid_sec": null,
+    "sources_diag": [
+      {
+        "id": 4260,
+        "role": "tr1",
+        "raw": {
+          "pk_db": -37.26,
+          "p99_db": -46.2,
+          "act_rms_db": -64.35,
+          "p10_db": -71.47,
+          "p95_db": -59.1,
+          "excursion_db": 12.38,
+          "crest_db": 27.09,
+          "lr_diff_db": 0.0,
+          "corr": 1.0,
+          "ms_db": 55.65,
+          "bands": {
+            "sub": -6.8,
+            "lo": -8.8,
+            "mid": -2.3,
+            "pres": -12.6,
+            "air": -24.2
+          },
+          "is_silent": false
+        },
+        "hp": {
+          "pk_db": -36.94,
+          "p99_db": -46.74,
+          "act_rms_db": -65.71,
+          "p10_db": -72.13,
+          "p95_db": -60.91,
+          "excursion_db": 11.22,
+          "crest_db": 28.77,
+          "lr_diff_db": 0.0,
+          "corr": 1.0,
+          "ms_db": 54.29,
+          "bands": {
+            "sub": -26.4,
+            "lo": -10.1,
+            "mid": -0.8,
+            "pres": -11.3,
+            "air": -26.6
+          },
+          "is_silent": false
+        },
+        "gains": {
+          "src_db": 24.0,
+          "ch_pre_db": 12.0,
+          "comp_thr": -16.7,
+          "comp_mk": 4.3,
+          "ch_post_db": 0.0
+        },
+        "out": {
+          "pk_db": 3.36,
+          "p99_db": -6.52,
+          "act_rms_db": -25.46,
+          "p10_db": -31.83,
+          "p95_db": -20.61,
+          "excursion_db": 11.22,
+          "crest_db": 28.82,
+          "lr_diff_db": 0.0,
+          "corr": 1.0,
+          "ms_db": 94.54,
+          "bands": {
+            "sub": -26.3,
+            "lo": -10.1,
+            "mid": -0.8,
+            "pres": -11.3,
+            "air": -26.6
+          },
+          "is_silent": false
+        }
+      },
+      {
+        "id": 4261,
+        "role": "trmic",
+        "raw": {
+          "pk_db": -13.57,
+          "p99_db": -25.73,
+          "act_rms_db": -41.04,
+          "p10_db": -66.33,
+          "p95_db": -40.69,
+          "excursion_db": 25.64,
+          "crest_db": 27.47,
+          "lr_diff_db": 2.08,
+          "corr": 0.123,
+          "ms_db": 1.04,
+          "bands": {
+            "sub": -0.6,
+            "lo": -11.8,
+            "mid": -15.3,
+            "pres": -23.0,
+            "air": -37.8
+          },
+          "is_silent": false
+        },
+        "hp": {
+          "pk_db": -26.59,
+          "p99_db": -38.95,
+          "act_rms_db": -57.84,
+          "p10_db": -68.15,
+          "p95_db": -52.97,
+          "excursion_db": 15.18,
+          "crest_db": 31.24,
+          "lr_diff_db": 1.72,
+          "corr": 0.366,
+          "ms_db": 3.27,
+          "bands": {
+            "sub": -18.2,
+            "lo": -2.5,
+            "mid": -4.5,
+            "pres": -11.3,
+            "air": -30.4
+          },
+          "is_silent": false
+        },
+        "gains": {
+          "src_db": 24.0,
+          "ch_pre_db": 2.2,
+          "comp_thr": -19.2,
+          "comp_mk": 11.5,
+          "ch_post_db": 0.0
+        },
+        "out": {
+          "pk_db": 9.57,
+          "p99_db": -2.48,
+          "act_rms_db": -21.5,
+          "p10_db": -30.42,
+          "p95_db": -15.22,
+          "excursion_db": 15.2,
+          "crest_db": 31.06,
+          "lr_diff_db": 1.83,
+          "corr": 0.407,
+          "ms_db": 3.66,
+          "bands": {
+            "sub": -17.7,
+            "lo": -3.3,
+            "mid": -3.8,
+            "pres": -10.4,
+            "air": -29.0
+          },
+          "is_silent": false
+        }
+      }
+    ],
+    "grp_out": {
+      "pk_db": 12.35,
+      "p99_db": 0.31,
+      "act_rms_db": -18.54,
+      "p10_db": -26.77,
+      "p95_db": -13.84,
+      "excursion_db": 12.93,
+      "crest_db": 30.9,
+      "lr_diff_db": 2.41,
+      "corr": 0.439,
+      "ms_db": 3.91,
+      "bands": {
+        "sub": -16.4,
+        "lo": -2.2,
+        "mid": -5.6,
+        "pres": -10.4,
+        "air": -25.3
+      },
+      "is_silent": false
+    },
+    "lim_in_db": 0.3,
+    "master_sim": {
+      "pk_db": -1.0,
+      "p99_db": -1.27,
+      "act_rms_db": -19.83,
+      "p10_db": -26.48,
+      "p95_db": -14.03,
+      "excursion_db": 12.44,
+      "crest_db": 18.83,
+      "lr_diff_db": 1.35,
+      "corr": 0.526,
+      "ms_db": 5.0,
+      "bands": {
+        "sub": -15.7,
+        "lo": -5.3,
+        "mid": -3.0,
+        "pres": -7.7,
+        "air": -22.8
+      },
+      "is_silent": false
+    },
+    "cpp_qa": {
+      "peak_db": -1.0,
+      "clip": 0,
+      "pk_db": -1.0,
+      "p99_db": -1.57,
+      "act_rms_db": -20.31,
+      "p10_db": -26.41,
+      "p95_db": -14.82,
+      "excursion_db": 11.59,
+      "crest_db": 19.31,
+      "lr_diff_db": 1.14,
+      "corr": 0.564,
+      "ms_db": 5.49,
+      "bands": {
+        "sub": -15.8,
+        "lo": -6.1,
+        "mid": -2.3,
+        "pres": -8.7,
+        "air": -21.2
+      },
+      "is_silent": false
+    }
+  },
+  {
+    "mt_id": 4275,
+    "mt_name": "260726_233930",
+    "blend_mode": "mono_only",
+    "invert_tr1": false,
+    "xcorr": [
+      0.0,
+      0.0
+    ],
+    "has_nan_tail": false,
+    "nan_valid_sec": null,
+    "sources_diag": [
+      {
+        "id": 4276,
+        "role": "tr1",
+        "raw": {
+          "pk_db": 13.59,
+          "p99_db": 6.11,
+          "act_rms_db": -19.07,
+          "p10_db": -66.0,
+          "p95_db": -15.65,
+          "excursion_db": 50.35,
+          "crest_db": 32.66,
+          "lr_diff_db": 0.0,
+          "corr": 1.0,
+          "ms_db": 97.77,
+          "bands": {
+            "sub": -26.9,
+            "lo": -19.8,
+            "mid": -0.4,
+            "pres": -11.6,
+            "air": -34.5
+          },
+          "is_silent": false
+        },
+        "hp": {
+          "pk_db": -0.35,
+          "p99_db": -1.86,
+          "act_rms_db": -21.7,
+          "p10_db": -64.11,
+          "p95_db": -17.22,
+          "excursion_db": 46.89,
+          "crest_db": 21.34,
+          "lr_diff_db": 0.0,
+          "corr": 1.0,
+          "ms_db": 96.39,
+          "bands": {
+            "sub": -32.5,
+            "lo": -23.9,
+            "mid": -0.7,
+            "pres": -8.5,
+            "air": -36.8
+          },
+          "is_silent": false
+        },
+        "gains": {
+          "src_db": -5.6,
+          "ch_pre_db": 0.0,
+          "comp_thr": -13.5,
+          "comp_mk": 5.8,
+          "ch_post_db": 0.0
+        },
+        "out": {
+          "pk_db": -0.15,
+          "p99_db": -1.66,
+          "act_rms_db": -21.5,
+          "p10_db": -63.91,
+          "p95_db": -17.02,
+          "excursion_db": 46.89,
+          "crest_db": 21.34,
+          "lr_diff_db": 0.0,
+          "corr": 1.0,
+          "ms_db": 96.59,
+          "bands": {
+            "sub": -32.5,
+            "lo": -23.9,
+            "mid": -0.7,
+            "pres": -8.5,
+            "air": -36.8
+          },
+          "is_silent": false
+        }
+      }
+    ],
+    "grp_out": {
+      "pk_db": 4.28,
+      "p99_db": 2.69,
+      "act_rms_db": -17.0,
+      "p10_db": -59.41,
+      "p95_db": -12.52,
+      "excursion_db": 46.89,
+      "crest_db": 21.28,
+      "lr_diff_db": 0.0,
+      "corr": 1.0,
+      "ms_db": 101.09,
+      "bands": {
+        "sub": -32.7,
+        "lo": -23.9,
+        "mid": -0.7,
+        "pres": -8.5,
+        "air": -36.8
+      },
+      "is_silent": false
+    },
+    "lim_in_db": 0.8,
+    "master_sim": {
+      "pk_db": -1.0,
+      "p99_db": -1.0,
+      "act_rms_db": -17.11,
+      "p10_db": -58.5,
+      "p95_db": -12.69,
+      "excursion_db": 45.81,
+      "crest_db": 16.11,
+      "lr_diff_db": 0.0,
+      "corr": 1.0,
+      "ms_db": 101.05,
+      "bands": {
+        "sub": -31.5,
+        "lo": -22.7,
+        "mid": -0.6,
+        "pres": -9.3,
+        "air": -37.3
+      },
+      "is_silent": false
+    },
+    "cpp_qa": {
+      "peak_db": -1.0,
+      "clip": 0,
+      "pk_db": -1.0,
+      "p99_db": -1.0,
+      "act_rms_db": -16.46,
+      "p10_db": -62.33,
+      "p95_db": -11.98,
+      "excursion_db": 50.35,
+      "crest_db": 15.46,
+      "lr_diff_db": 0.0,
+      "corr": 1.0,
+      "ms_db": 100.65,
+      "bands": {
+        "sub": -32.6,
+        "lo": -19.7,
+        "mid": -0.3,
+        "pres": -12.0,
+        "air": -35.5
+      },
+      "is_silent": false
+    }
+  },
+  {
+    "mt_id": 4278,
+    "mt_name": "260726_234933",
+    "blend_mode": "dual_mono",
+    "invert_tr1": false,
+    "xcorr": [
+      0.0,
+      0.0
+    ],
+    "has_nan_tail": false,
+    "nan_valid_sec": null,
+    "sources_diag": [
+      {
+        "id": 4279,
+        "role": "tr1",
+        "raw": {
+          "pk_db": 2.8,
+          "p99_db": -7.41,
+          "act_rms_db": -26.32,
+          "p10_db": -72.88,
+          "p95_db": -24.23,
+          "excursion_db": 48.65,
+          "crest_db": 29.12,
+          "lr_diff_db": 0.0,
+          "corr": 1.0,
+          "ms_db": 88.72,
+          "bands": {
+            "sub": -31.8,
+            "lo": -21.5,
+            "mid": -0.8,
+            "pres": -8.0,
+            "air": -37.9
+          },
+          "is_silent": false
+        },
+        "hp": {
+          "pk_db": -0.03,
+          "p99_db": -0.73,
+          "act_rms_db": -23.3,
+          "p10_db": -81.22,
+          "p95_db": -25.26,
+          "excursion_db": 55.96,
+          "crest_db": 23.27,
+          "lr_diff_db": 0.0,
+          "corr": 1.0,
+          "ms_db": 90.64,
+          "bands": {
+            "sub": -35.8,
+            "lo": -22.8,
+            "mid": -0.2,
+            "pres": -14.2,
+            "air": -46.0
+          },
+          "is_silent": false
+        },
+        "gains": {
+          "src_db": -2.8,
+          "ch_pre_db": 0.0,
+          "comp_thr": -9.5,
+          "comp_mk": 4.1,
+          "ch_post_db": 0.0
+        },
+        "out": {
+          "pk_db": 1.27,
+          "p99_db": 0.57,
+          "act_rms_db": -22.0,
+          "p10_db": -79.92,
+          "p95_db": -23.96,
+          "excursion_db": 55.96,
+          "crest_db": 23.27,
+          "lr_diff_db": 0.0,
+          "corr": 1.0,
+          "ms_db": 91.94,
+          "bands": {
+            "sub": -35.8,
+            "lo": -22.8,
+            "mid": -0.2,
+            "pres": -14.2,
+            "air": -46.0
+          },
+          "is_silent": false
+        }
+      },
+      {
+        "id": 4280,
+        "role": "tr2",
+        "raw": {
+          "pk_db": -9.9,
+          "p99_db": -25.19,
+          "act_rms_db": -41.28,
+          "p10_db": -73.23,
+          "p95_db": -36.58,
+          "excursion_db": 36.65,
+          "crest_db": 31.38,
+          "lr_diff_db": 0.0,
+          "corr": 1.0,
+          "ms_db": 76.35,
+          "bands": {
+            "sub": -12.9,
+            "lo": -4.9,
+            "mid": -2.6,
+            "pres": -11.3,
+            "air": -22.6
+          },
+          "is_silent": false
+        },
+        "hp": {
+          "pk_db": -20.71,
+          "p99_db": -24.27,
+          "act_rms_db": -40.54,
+          "p10_db": -78.8,
+          "p95_db": -36.84,
+          "excursion_db": 41.96,
+          "crest_db": 19.83,
+          "lr_diff_db": 0.0,
+          "corr": 1.0,
+          "ms_db": 76.22,
+          "bands": {
+            "sub": -25.1,
+            "lo": -7.5,
+            "mid": -1.0,
+            "pres": -17.6,
+            "air": -26.1
+          },
+          "is_silent": false
+        },
+        "gains": {
+          "src_db": 16.0,
+          "ch_pre_db": 0.0,
+          "comp_thr": -14.2,
+          "comp_mk": 0.0,
+          "ch_post_db": 0.0
+        },
+        "out": {
+          "pk_db": -4.68,
+          "p99_db": -8.45,
+          "act_rms_db": -24.5,
+          "p10_db": -62.6,
+          "p95_db": -20.65,
+          "excursion_db": 41.95,
+          "crest_db": 19.83,
+          "lr_diff_db": 0.0,
+          "corr": 1.0,
+          "ms_db": 92.29,
+          "bands": {
+            "sub": -25.2,
+            "lo": -7.6,
+            "mid": -1.0,
+            "pres": -17.3,
+            "air": -26.0
+          },
+          "is_silent": false
+        }
+      }
+    ],
+    "grp_out": {
+      "pk_db": 6.99,
+      "p99_db": 5.03,
+      "act_rms_db": -17.04,
+      "p10_db": -57.95,
+      "p95_db": -14.55,
+      "excursion_db": 43.4,
+      "crest_db": 24.03,
+      "lr_diff_db": 0.0,
+      "corr": 1.0,
+      "ms_db": 99.79,
+      "bands": {
+        "sub": -27.7,
+        "lo": -9.8,
+        "mid": -0.6,
+        "pres": -15.7,
+        "air": -28.1
+      },
+      "is_silent": false
+    },
+    "lim_in_db": 0.0,
+    "master_sim": {
+      "pk_db": -1.0,
+      "p99_db": -1.0,
+      "act_rms_db": -18.02,
+      "p10_db": -57.83,
+      "p95_db": -14.5,
+      "excursion_db": 43.32,
+      "crest_db": 17.02,
+      "lr_diff_db": 0.0,
+      "corr": 1.0,
+      "ms_db": 98.81,
+      "bands": {
+        "sub": -27.8,
+        "lo": -9.8,
+        "mid": -0.6,
+        "pres": -15.7,
+        "air": -28.1
+      },
+      "is_silent": false
+    },
+    "cpp_qa": {
+      "peak_db": -1.0,
+      "clip": 0,
+      "pk_db": -1.0,
+      "p99_db": -1.97,
+      "act_rms_db": -18.76,
+      "p10_db": -53.31,
+      "p95_db": -14.42,
+      "excursion_db": 38.89,
+      "crest_db": 17.76,
+      "lr_diff_db": 0.0,
+      "corr": 1.0,
+      "ms_db": 98.81,
+      "bands": {
+        "sub": -28.8,
+        "lo": -9.8,
+        "mid": -1.4,
+        "pres": -7.9,
+        "air": -26.6
+      },
+      "is_silent": false
+    }
+  },
+  {
+    "mt_id": 4293,
+    "mt_name": "260730_195618",
+    "blend_mode": "panoramics_forward",
+    "invert_tr1": false,
+    "xcorr": [
+      -0.222,
+      1.77
+    ],
+    "has_nan_tail": false,
+    "nan_valid_sec": null,
+    "sources_diag": [
+      {
+        "id": 4294,
+        "role": "tr1",
+        "raw": {
+          "pk_db": -14.11,
+          "p99_db": -53.48,
+          "act_rms_db": -56.94,
+          "p10_db": -91.25,
+          "p95_db": -73.43,
+          "excursion_db": 17.82,
+          "crest_db": 42.84,
+          "lr_diff_db": 0.0,
+          "corr": 1.0,
+          "ms_db": 62.72,
+          "bands": {
+            "sub": -11.1,
+            "lo": -1.1,
+            "mid": -8.4,
+            "pres": -27.2,
+            "air": -28.5
+          },
+          "is_silent": false
+        },
+        "hp": {
+          "pk_db": -25.49,
+          "p99_db": -48.06,
+          "act_rms_db": -56.51,
+          "p10_db": -94.51,
+          "p95_db": -71.94,
+          "excursion_db": 22.57,
+          "crest_db": 31.02,
+          "lr_diff_db": 0.0,
+          "corr": 1.0,
+          "ms_db": 56.96,
+          "bands": {
+            "sub": -20.4,
+            "lo": -0.8,
+            "mid": -7.9,
+            "pres": -27.9,
+            "air": -30.0
+          },
+          "is_silent": false
+        },
+        "gains": {
+          "src_db": 24.0,
+          "ch_pre_db": 7.3,
+          "comp_thr": -23.4,
+          "comp_mk": 7.4,
+          "ch_post_db": 0.0
+        },
+        "out": {
+          "pk_db": 13.76,
+          "p99_db": -11.47,
+          "act_rms_db": -25.52,
+          "p10_db": -56.24,
+          "p95_db": -34.68,
+          "excursion_db": 21.56,
+          "crest_db": 39.27,
+          "lr_diff_db": 0.0,
+          "corr": 1.0,
+          "ms_db": 88.93,
+          "bands": {
+            "sub": -20.2,
+            "lo": -0.6,
+            "mid": -9.1,
+            "pres": -25.3,
+            "air": -28.6
+          },
+          "is_silent": false
+        }
+      },
+      {
+        "id": 4296,
+        "role": "trmic",
+        "raw": {
+          "pk_db": -9.05,
+          "p99_db": -43.9,
+          "act_rms_db": -53.15,
+          "p10_db": -83.03,
+          "p95_db": -65.61,
+          "excursion_db": 17.43,
+          "crest_db": 44.1,
+          "lr_diff_db": 0.23,
+          "corr": -0.569,
+          "ms_db": -5.61,
+          "bands": {
+            "sub": -5.4,
+            "lo": -2.7,
+            "mid": -7.9,
+            "pres": -23.6,
+            "air": -25.7
+          },
+          "is_silent": false
+        },
+        "hp": {
+          "pk_db": -14.85,
+          "p99_db": -41.97,
+          "act_rms_db": -58.34,
+          "p10_db": -85.98,
+          "p95_db": -69.97,
+          "excursion_db": 16.01,
+          "crest_db": 43.49,
+          "lr_diff_db": -0.6,
+          "corr": 0.337,
+          "ms_db": 3.03,
+          "bands": {
+            "sub": -29.7,
+            "lo": -3.4,
+            "mid": -2.7,
+            "pres": -19.9,
+            "air": -26.8
+          },
+          "is_silent": false
+        },
+        "gains": {
+          "src_db": 24.0,
+          "ch_pre_db": 12.0,
+          "comp_thr": -12.5,
+          "comp_mk": 4.6,
+          "ch_post_db": 0.0
+        },
+        "out": {
+          "pk_db": 22.6,
+          "p99_db": -1.7,
+          "act_rms_db": -21.46,
+          "p10_db": -45.19,
+          "p95_db": -29.24,
+          "excursion_db": 15.95,
+          "crest_db": 44.05,
+          "lr_diff_db": -1.21,
+          "corr": 0.201,
+          "ms_db": 1.75,
+          "bands": {
+            "sub": -29.3,
+            "lo": -3.5,
+            "mid": -2.7,
+            "pres": -19.0,
+            "air": -25.7
+          },
+          "is_silent": false
+        }
+      }
+    ],
+    "grp_out": {
+      "pk_db": 25.05,
+      "p99_db": 2.0,
+      "act_rms_db": -18.48,
+      "p10_db": -41.51,
+      "p95_db": -24.8,
+      "excursion_db": 16.71,
+      "crest_db": 43.53,
+      "lr_diff_db": -0.87,
+      "corr": 0.211,
+      "ms_db": 1.85,
+      "bands": {
+        "sub": -25.3,
+        "lo": -3.3,
+        "mid": -2.8,
+        "pres": -19.8,
+        "air": -26.7
+      },
+      "is_silent": false
+    },
+    "lim_in_db": 0.3,
+    "master_sim": {
+      "pk_db": -1.0,
+      "p99_db": -1.41,
+      "act_rms_db": -27.39,
+      "p10_db": -41.22,
+      "p95_db": -24.4,
+      "excursion_db": 16.82,
+      "crest_db": 26.39,
+      "lr_diff_db": -0.72,
+      "corr": 0.173,
+      "ms_db": 1.51,
+      "bands": {
+        "sub": -23.8,
+        "lo": -3.9,
+        "mid": -2.8,
+        "pres": -13.4,
+        "air": -19.9
+      },
+      "is_silent": false
+    },
+    "cpp_qa": {
+      "peak_db": -1.0,
+      "clip": 0,
+      "pk_db": -1.0,
+      "p99_db": -3.9,
+      "act_rms_db": -28.68,
+      "p10_db": -41.19,
+      "p95_db": -23.79,
+      "excursion_db": 17.39,
+      "crest_db": 27.68,
+      "lr_diff_db": -0.69,
+      "corr": 0.415,
+      "ms_db": 3.83,
+      "bands": {
+        "sub": -25.6,
+        "lo": -3.7,
+        "mid": -3.0,
+        "pres": -14.1,
+        "air": -15.5
+      },
+      "is_silent": false
+    }
+  },
+  {
+    "mt_id": 4472,
+    "mt_name": "raining under tree",
+    "blend_mode": "stereo_only",
+    "invert_tr1": false,
+    "xcorr": [
+      0.0,
+      0.0
+    ],
+    "has_nan_tail": false,
+    "nan_valid_sec": null,
+    "sources_diag": [
+      {
+        "id": 4474,
+        "role": "trmic",
+        "raw": {
+          "pk_db": -33.31,
+          "p99_db": -50.25,
+          "act_rms_db": -70.46,
+          "p10_db": -79.06,
+          "p95_db": -67.69,
+          "excursion_db": 11.37,
+          "crest_db": 37.15,
+          "lr_diff_db": -0.7,
+          "corr": 0.209,
+          "ms_db": 1.84,
+          "bands": {
+            "sub": -27.1,
+            "lo": -7.8,
+            "mid": -4.5,
+            "pres": -4.5,
+            "air": -8.9
+          },
+          "is_silent": false
+        },
+        "hp": {
+          "pk_db": -33.44,
+          "p99_db": -49.18,
+          "act_rms_db": -69.03,
+          "p10_db": -79.12,
+          "p95_db": -67.67,
+          "excursion_db": 11.45,
+          "crest_db": 35.58,
+          "lr_diff_db": -0.88,
+          "corr": 0.018,
+          "ms_db": 0.15,
+          "bands": {
+            "sub": -28.8,
+            "lo": -8.9,
+            "mid": -4.5,
+            "pres": -5.1,
+            "air": -7.0
+          },
+          "is_silent": false
+        },
+        "gains": {
+          "src_db": 24.0,
+          "ch_pre_db": 12.0,
+          "comp_thr": -19.7,
+          "comp_mk": 9.9,
+          "ch_post_db": 0.0
+        },
+        "out": {
+          "pk_db": 12.17,
+          "p99_db": -3.59,
+          "act_rms_db": -23.5,
+          "p10_db": -33.22,
+          "p95_db": -21.77,
+          "excursion_db": 11.45,
+          "crest_db": 35.66,
+          "lr_diff_db": -0.77,
+          "corr": 0.057,
+          "ms_db": 0.5,
+          "bands": {
+            "sub": -28.6,
+            "lo": -10.8,
+            "mid": -4.4,
+            "pres": -4.7,
+            "air": -6.6
+          },
+          "is_silent": false
+        }
+      }
+    ],
+    "grp_out": {
+      "pk_db": 17.13,
+      "p99_db": 1.25,
+      "act_rms_db": -18.5,
+      "p10_db": -28.22,
+      "p95_db": -16.77,
+      "excursion_db": 11.45,
+      "crest_db": 35.63,
+      "lr_diff_db": -0.77,
+      "corr": 0.058,
+      "ms_db": 0.5,
+      "bands": {
+        "sub": -28.7,
+        "lo": -10.9,
+        "mid": -4.4,
+        "pres": -4.7,
+        "air": -6.6
+      },
+      "is_silent": false
+    },
+    "lim_in_db": 0.3,
+    "master_sim": {
+      "pk_db": -1.0,
+      "p99_db": -1.0,
+      "act_rms_db": -20.57,
+      "p10_db": -27.95,
+      "p95_db": -16.65,
+      "excursion_db": 11.3,
+      "crest_db": 19.57,
+      "lr_diff_db": -0.33,
+      "corr": 0.428,
+      "ms_db": 3.97,
+      "bands": {
+        "sub": -28.2,
+        "lo": -18.5,
+        "mid": -4.9,
+        "pres": -3.6,
+        "air": -6.6
+      },
+      "is_silent": false
+    },
+    "cpp_qa": {
+      "peak_db": -1.0,
+      "clip": 0,
+      "pk_db": -1.0,
+      "p99_db": -1.0,
+      "act_rms_db": -20.8,
+      "p10_db": -27.89,
+      "p95_db": -16.68,
+      "excursion_db": 11.21,
+      "crest_db": 19.8,
+      "lr_diff_db": -0.35,
+      "corr": 0.456,
+      "ms_db": 4.27,
+      "bands": {
+        "sub": -34.0,
+        "lo": -19.7,
+        "mid": -4.9,
+        "pres": -3.1,
+        "air": -7.6
+      },
+      "is_silent": false
+    }
+  }
+]

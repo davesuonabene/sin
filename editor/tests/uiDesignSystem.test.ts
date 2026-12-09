@@ -1,11 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { BaseNode } from '../src/nodes/BaseNode.ts';
 import { SampleNode } from '../src/nodes/SampleNode.ts';
 import { SequenceNode } from '../src/nodes/SequenceNode.ts';
 import { ArrangementNode } from '../src/nodes/ArrangementNode.ts';
 import { TrackNode } from '../src/nodes/TrackNode.ts';
 import { ModulatorNode } from '../src/nodes/ModulatorNode.ts';
+import { computeNodeContextToolbarLocalLeft } from '../src/ui/NodeContextToolbar.ts';
 import { ICONS } from '../../packages/ui/src/icons.js';
 import {
     clampSliderValue,
@@ -163,4 +165,81 @@ test('shared waveform scrub downsamples peak pairs and interleaved buffers deter
     assert.equal(formatTransportTime(0), '0:00');
     assert.equal(formatTransportTime(65), '1:05');
     assert.equal(formatTransportTime(-3), '0:00');
+});
+
+test('NodeContextToolbar stays workspace-centered until pushed by panel collision', () => {
+    // 1. Full-width workspace (1440px), no side panels, 420px toolbar -> centered at 510px
+    const fullWidthLeft = computeNodeContextToolbarLocalLeft({
+        anchorLeft: 0,
+        anchorWidth: 1440,
+        containerLeft: 0,
+        containerWidth: 1440,
+        toolbarWidth: 420,
+        edgePadding: 12
+    });
+    assert.equal(fullWidthLeft, 510);
+
+    // 2. Opening right Inspector (380px -> graph width 1060px) does not collide (930 + 12 <= 1060)
+    const inspectorOpenLeft = computeNodeContextToolbarLocalLeft({
+        anchorLeft: 0,
+        anchorWidth: 1440,
+        containerLeft: 0,
+        containerWidth: 1060,
+        toolbarWidth: 420,
+        edgePadding: 12
+    });
+    assert.equal(inspectorOpenLeft, 510);
+
+    // 3. Expanding right Inspector past bar edge pushes toolbar left with 12px gap
+    const pushedBy510Left = computeNodeContextToolbarLocalLeft({
+        anchorLeft: 0,
+        anchorWidth: 1440,
+        containerLeft: 0,
+        containerWidth: 930,
+        toolbarWidth: 420,
+        edgePadding: 12
+    });
+    assert.equal(pushedBy510Left, 498);
+
+    const pushedBy580Left = computeNodeContextToolbarLocalLeft({
+        anchorLeft: 0,
+        anchorWidth: 1440,
+        containerLeft: 0,
+        containerWidth: 860,
+        toolbarWidth: 420,
+        edgePadding: 12
+    });
+    assert.equal(pushedBy580Left, 428);
+
+    // 4. Opening left Library (210px) without collision keeps screen X at 510px (localLeft = 300)
+    const libraryOpenLocalLeft = computeNodeContextToolbarLocalLeft({
+        anchorLeft: 0,
+        anchorWidth: 1440,
+        containerLeft: 210,
+        containerWidth: 1230,
+        toolbarWidth: 420,
+        edgePadding: 12
+    });
+    assert.equal(libraryOpenLocalLeft, 300);
+    assert.equal(210 + libraryOpenLocalLeft, 510);
+
+    // 5. Narrow squeeze clamps cleanly inside container edge padding
+    const squeezedLeft = computeNodeContextToolbarLocalLeft({
+        anchorLeft: 0,
+        anchorWidth: 1440,
+        containerLeft: 210,
+        containerWidth: 410,
+        toolbarWidth: 420,
+        edgePadding: 12
+    });
+    assert.equal(squeezedLeft, 12);
+});
+
+test('NodeContextToolbar CSS is borderless and shadowless', () => {
+    const css = readFileSync(new URL('../src/style.css', import.meta.url), 'utf8');
+    const ruleMatch = css.match(/\.node-context-toolbar\s*\{([^}]*)\}/);
+    assert.ok(ruleMatch, 'Expected .node-context-toolbar rule in style.css');
+    const ruleBody = ruleMatch[1];
+    assert.match(ruleBody, /border:\s*none;/);
+    assert.match(ruleBody, /box-shadow:\s*none;/);
 });

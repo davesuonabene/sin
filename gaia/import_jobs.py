@@ -33,6 +33,7 @@ from . import (
     models,
     multitrack_analyzer,
     paths,
+    type_analyzers,
     profiles,
     schemas,
     vaults,
@@ -2443,12 +2444,20 @@ class ImportJobManager:
                                 streamable=True,
                             )
                         else:
+                            if not item.file_hash:
+                                item.file_hash = integrity.calculate_file_hash(str(path))
                             analysis_seed = _manifest_seed(preview, record["entry"], path.name, 0)
                             analyzed_entry = collection_importer.analyze_manifest_entry(path.parent, analysis_seed)
                             # The type selected in the inspect table is authoritative.
                             analyzed_entry["type"] = item.type
-                            if not item.file_hash:
-                                item.file_hash = integrity.calculate_file_hash(str(path))
+                            if item.type == "track":
+                                type_analyzers.attach_track_loudness(
+                                    analyzed_entry,
+                                    path,
+                                    db_item=item,
+                                    force=False,
+                                    file_hash=item.file_hash,
+                                )
                         item.availability = "ready"
                         attributes = dict(item.attributes or {})
                         import_attributes = dict(attributes.get("import") or {})

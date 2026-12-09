@@ -605,6 +605,252 @@ class TestSinNativeEngine(unittest.TestCase):
             self.assertGreater(in_pk, 0.35)
             self.assertLess(in_pk, 0.45)
 
+    def test_failed_source_registration_clears_stale_source_and_fails_load_plan(self) -> None:
+        from core.audio_engine import SinAudioEngine
+        from core.render_plan import BusSpec, ClipSpec, SinRenderPlan, SourceSpec
+
+        wav_ok = self._write_tone("valid_src.wav", 440.0, 0.2, sr=48000, amp=0.5)
+        missing_wav = self.root / "missing_src.wav"
+
+        with SinAudioEngine(sample_rate=48000, max_block_size=512, offline_mode=True) as eng:
+            plan_ok = SinRenderPlan(
+                sample_rate=48000,
+                sources=[SourceSpec(source_id=1, filepath=str(wav_ok))],
+                buses=[BusSpec(bus_id=1, parent_bus_id=0, node_key="m")],
+                clips=[ClipSpec(clip_id=1, source_id=1, target_bus_id=1, timeline_length_frames=1024)],
+            )
+            self.assertTrue(eng.load_plan(plan_ok))
+            self.assertIsNotNone(eng.get_source_info(1))
+
+            plan_missing = SinRenderPlan(
+                sample_rate=48000,
+                sources=[SourceSpec(source_id=1, filepath=str(missing_wav))],
+                buses=[BusSpec(bus_id=1, parent_bus_id=0, node_key="m")],
+                clips=[ClipSpec(clip_id=1, source_id=1, target_bus_id=1, timeline_length_frames=1024)],
+            )
+            self.assertFalse(eng.load_plan(plan_missing))
+            self.assertIsNone(eng.get_source_info(1))
+
+    def test_noise_gate_native_cpp_matches_python_fallback(self) -> None:
+        """Noise Gate C++ module and Python fallback must match across expansion, hard kill, hysteresis/hold, and delta."""
+        from core.audio_engine import SinAudioEngine
+        from core.fx import PROCESSOR_REGISTRY
+        from core.render_plan import (
+            BusSpec, ChainStageSpec, ClipSpec, SIN_PROC_NOISE_GATE,
+            SinRenderPlan, SourceSpec, pack_processor_params,
+        )
+
+        sr = 48000
+        n = 19200  # 400ms
+        t = np.arange(n, dtype=np.float32) / sr
+        env = np.where(t < 0.08, 0.5, np.where(t < 0.16, 0.1, 0.002)).astype(np.float32)
+        sig = (env * np.sin(2.0 * np.pi * 240.0 * t)).astype(np.float32)
+        st = np.stack([sig, sig * 0.8], axis=0).astype(np.float32)
+
+        py_ng = PROCESSOR_REGISTRY.get("noise_gate")
+        self.assertIsNotNone(py_ng)
+
+        cases = [
+            # Neutral floor=0 passthrough
+            {"threshold_db": -40.0, "hysteresis_db": 3.0, "ratio": 3.0, "floor_db": 0.0, "knee_db": 6.0, "attack_ms": 1.0, "hold_ms": 30.0, "release_ms": 120.0, "delta": 0.0},
+            # Soft downward expander
+            {"threshold_db": -16.0, "hysteresis_db": 0.0, "ratio": 3.0, "floor_db": -24.0, "knee_db": 6.0, "attack_ms": 1.0, "hold_ms": 0.0, "release_ms": 25.0, "delta": 0.0},
+            # Hard kill gate with hysteresis + hold
+            {"threshold_db": -15.0, "hysteresis_db": 8.0, "ratio": 20.0, "floor_db": -96.0, "knee_db": 0.0, "attack_ms": 0.5, "hold_ms": 20.0, "release_ms": 10.0, "delta": 0.0},
+            # Delta audition
+            {"threshold_db": -16.0, "hysteresis_db": 2.0, "ratio": 4.0, "floor_db": -36.0, "knee_db": 6.0, "attack_ms": 1.0, "hold_ms": 10.0, "release_ms": 25.0, "delta": 1.0},
+        ]
+
+        with SinAudioEngine(sample_rate=sr, max_block_size=512, offline_mode=True) as eng:
+            for idx, pdict in enumerate(cases):
+                packed = pack_processor_params("noise_gate", pdict)
+                self.assertEqual(len(packed), 9)
+                plan = SinRenderPlan(
+                    sample_rate=sr,
+                    sources=[SourceSpec(source_id=200 + idx, pcm=st, sample_rate=sr, content_hash=7700 + idx)],
+                    buses=[BusSpec(bus_id=10, parent_bus_id=0, node_key="ng_bus")],
+                    clips=[ClipSpec(clip_id=1, source_id=200 + idx, target_bus_id=10, timeline_length_frames=n)],
+                    stages=[ChainStageSpec(bus_id=10, stage_index=0, processor_type=SIN_PROC_NOISE_GATE, enabled=True, params=packed)],
+                    bus_id_map={"ng_bus": 10},
+                    bus_key_map={10: "ng_bus"},
+                )
+                self.assertTrue(eng.load_plan(plan))
+                cpp_out, _ = eng.render_offline(total_frames=n)
+                py_out = py_ng.process(st, pdict, sample_rate=sr)
+                np.testing.assert_allclose(cpp_out, py_out, atol=2e-5, err_msg=f"NoiseGate parity mismatch for {pdict}")
+
+                if idx == 0:
+                    np.testing.assert_allclose(cpp_out, st, atol=1e-6)
+                elif idx == 2:
+                    # Tail of quiet 0.002 segment killed to exact 0.0
+                    self.assertEqual(float(np.max(np.abs(cpp_out[:, -512:]))), 0.0)
+                    tel = eng.read_telemetry()
+                    self.assertLess(tel["stage_meters"]["ng_bus"][0], -60.0)
+                    self.assertGreater(tel["stage_in_peaks"]["ng_bus"][0], 0.001)
+
+            # Verify wet + delta == dry in C++
+            wet_dict = {**cases[1], "delta": 0.0}
+            del_dict = {**cases[1], "delta": 1.0}
+            for s_id, pdict in [(301, wet_dict), (302, del_dict)]:
+                plan = SinRenderPlan(
+                    sample_rate=sr,
+                    sources=[SourceSpec(source_id=s_id, pcm=st, sample_rate=sr, content_hash=7800 + s_id)],
+                    buses=[BusSpec(bus_id=1, parent_bus_id=0, node_key="m")],
+                    clips=[ClipSpec(clip_id=1, source_id=s_id, target_bus_id=1, timeline_length_frames=n)],
+                    stages=[ChainStageSpec(bus_id=1, stage_index=0, processor_type=SIN_PROC_NOISE_GATE, enabled=True, params=pack_processor_params("noise_gate", pdict))],
+                )
+                self.assertTrue(eng.load_plan(plan))
+                out, _ = eng.render_offline(total_frames=n)
+                if s_id == 301:
+                    wet_out = out
+                else:
+                    del_out = out
+            np.testing.assert_allclose(wet_out + del_out, st, atol=1e-5)
+
+    def test_convolver_native_cpp_matches_python_fallback_and_packs_graphs(self) -> None:
+        """Convolver C++ module must match Python fallback across IR categories, RT controls, and graph packing."""
+        import os
+        import tempfile
+        from core.audio_engine import SinAudioEngine
+        from core.fx import PROCESSOR_REGISTRY
+        from core.ir_library import ensure_default_irs, resolve_ir_path
+        from core.peak_evaluator import PlanPeakEvaluator
+        from core.plan_packer import pack_canonical_graph
+        from core.render_plan import (
+            BusSpec, ChainStageSpec, ClipSpec, SIN_PROC_CONVOLVER,
+            SinRenderPlan, SourceSpec, pack_processor_params,
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            old_ir_dir = os.environ.get("SIN_IR_DIR")
+            os.environ["SIN_IR_DIR"] = tmpdir
+            try:
+                ensure_default_irs()
+                sr = 48000
+                n = 24000  # 0.5s
+                t = np.arange(n, dtype=np.float32) / sr
+                burst = np.where(t < 0.08, np.sin(2.0 * np.pi * 330.0 * t), 0.0).astype(np.float32)
+                st = np.stack([burst * 0.7, burst * 0.45], axis=0).astype(np.float32)
+
+                py_conv = PROCESSOR_REGISTRY.get("convolver")
+                self.assertIsNotNone(py_conv)
+
+                cases = [
+                    {
+                        "ir_id": "default:reverb/small_room.wav",
+                        "mix": 50.0,
+                        "predelay_ms": 15.0,
+                        "low_cut_hz": 180.0,
+                        "high_cut_hz": 6500.0,
+                        "width": 125.0,
+                        "output_db": -1.5,
+                        "auto_gain": 1.0,
+                    },
+                    {
+                        "ir_id": "default:lofi_phone/telephone_handset.wav",
+                        "mix": 100.0,
+                        "predelay_ms": 0.0,
+                        "low_cut_hz": 20.0,
+                        "high_cut_hz": 20000.0,
+                        "width": 0.0,
+                        "output_db": 0.0,
+                        "auto_gain": 0.0,
+                    },
+                ]
+
+                with SinAudioEngine(sample_rate=sr, max_block_size=512, offline_mode=True) as eng:
+                    for idx, pdict in enumerate(cases):
+                        ir_path = str(resolve_ir_path(pdict["ir_id"]))
+                        packed = pack_processor_params("convolver", pdict)
+                        self.assertEqual(len(packed), 7)
+                        dry_sid = 400 + idx * 2
+                        ir_sid = 401 + idx * 2
+                        plan = SinRenderPlan(
+                            sample_rate=sr,
+                            sources=[
+                                SourceSpec(source_id=dry_sid, pcm=st, sample_rate=sr, content_hash=8800 + idx),
+                                SourceSpec(source_id=ir_sid, filepath=ir_path, force_ram=True),
+                            ],
+                            buses=[BusSpec(bus_id=10, parent_bus_id=0, node_key="conv_bus")],
+                            clips=[ClipSpec(clip_id=1, source_id=dry_sid, target_bus_id=10, timeline_length_frames=n)],
+                            stages=[
+                                ChainStageSpec(
+                                    bus_id=10,
+                                    stage_index=0,
+                                    processor_type=SIN_PROC_CONVOLVER,
+                                    enabled=True,
+                                    params=packed,
+                                    resource_source_id=ir_sid,
+                                    resource_filepath=ir_path,
+                                )
+                            ],
+                            bus_id_map={"conv_bus": 10},
+                            bus_key_map={10: "conv_bus"},
+                        )
+                        self.assertTrue(eng.load_plan(plan))
+                        cpp_out, _ = eng.render_offline(total_frames=n)
+                        py_out = py_conv.process(st, pdict, sample_rate=sr)
+                        np.testing.assert_allclose(cpp_out, py_out, atol=2e-4, err_msg=f"Convolver parity mismatch for {pdict}")
+
+                # Canonical graph packing + PlanPeakEvaluator integration
+                dry_wav = Path(tmpdir) / "dry_test.wav"
+                sf.write(str(dry_wav), st.T, sr, subtype="PCM_16")
+                canon = {
+                    "schema_version": 1,
+                    "settings": {"bpm": 120.0, "total_bars": "auto"},
+                    "nodes": [
+                        {
+                            "id": "master",
+                            "type": "master",
+                            "properties": {
+                                "chain": [
+                                    {"id": "pre", "type": "gain", "enabled": True, "fixed": True, "params": {"gain_db": 0.0}},
+                                    {
+                                        "id": "conv_1",
+                                        "type": "convolver",
+                                        "enabled": True,
+                                        "params": {
+                                            "ir_id": "default:reamp/british_stack_4x12.wav",
+                                            "mix": 100,
+                                            "predelay_ms": 0,
+                                            "low_cut_hz": 20,
+                                            "high_cut_hz": 20000,
+                                            "width": 100,
+                                            "output_db": 0,
+                                            "auto_gain": 1,
+                                        },
+                                    },
+                                    {"id": "post", "type": "gain", "enabled": True, "fixed": True, "params": {"gain_db": 0.0}},
+                                ]
+                            },
+                        },
+                        {
+                            "id": "smp_1",
+                            "type": "sample",
+                            "properties": {"filepath": str(dry_wav)},
+                        },
+                    ],
+                    "connections": [{"from": "smp_1", "to": "master"}],
+                }
+                g_plan = pack_canonical_graph(canon, sample_rate=sr)
+                conv_stages = [s for s in g_plan.stages if s.processor_type == SIN_PROC_CONVOLVER]
+                self.assertEqual(len(conv_stages), 1)
+                self.assertGreater(conv_stages[0].resource_source_id, 0)
+                self.assertTrue(any(src.source_id == conv_stages[0].resource_source_id and src.force_ram for src in g_plan.sources))
+
+                evaluator = PlanPeakEvaluator()
+                try:
+                    m_peaks, _ = evaluator.evaluate(g_plan, duration_sec=0.5, start_sec=0.0, end_sec=0.5, columns=32)
+                    self.assertEqual(len(m_peaks), 64)
+                    self.assertGreater(max(abs(v) for v in m_peaks), 0.01)
+                finally:
+                    evaluator.close()
+            finally:
+                if old_ir_dir is None:
+                    os.environ.pop("SIN_IR_DIR", None)
+                else:
+                    os.environ["SIN_IR_DIR"] = old_ir_dir
+
 
 if __name__ == "__main__":
     unittest.main()

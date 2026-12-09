@@ -4,15 +4,57 @@ import { RandomParamOverlay } from './RandomParamOverlay.ts';
 import { renderIcon, type IconName } from '../../../packages/ui/src/icons.js';
 import { enhanceSelect } from '../../../packages/ui/src/dropdown.js';
 
+export interface NodeContextToolbarLayoutInput {
+    anchorLeft: number;
+    anchorWidth: number;
+    containerLeft: number;
+    containerWidth: number;
+    toolbarWidth: number;
+    edgePadding?: number;
+}
+
+export interface NodeContextToolbarOptions {
+    anchorContainer?: HTMLElement | null;
+    edgePadding?: number;
+}
+
+export function computeNodeContextToolbarLocalLeft(input: NodeContextToolbarLayoutInput): number {
+    const edgePadding = Number.isFinite(input.edgePadding) ? Math.max(0, Number(input.edgePadding)) : 12;
+    const anchorLeft = Number.isFinite(input.anchorLeft) ? input.anchorLeft : 0;
+    const anchorWidth = Number.isFinite(input.anchorWidth) ? Math.max(0, input.anchorWidth) : 0;
+    const containerLeft = Number.isFinite(input.containerLeft) ? input.containerLeft : 0;
+    const containerWidth = Number.isFinite(input.containerWidth) ? Math.max(0, input.containerWidth) : 0;
+    const toolbarWidth = Number.isFinite(input.toolbarWidth) ? Math.max(0, input.toolbarWidth) : 0;
+
+    const maxAvailableWidth = Math.max(0, containerWidth - edgePadding * 2);
+    const effectiveToolbarWidth = Math.min(toolbarWidth, maxAvailableWidth);
+    const workspaceCenterX = anchorLeft + anchorWidth / 2;
+    const idealViewportLeft = workspaceCenterX - effectiveToolbarWidth / 2;
+    const minViewportLeft = containerLeft + edgePadding;
+    const maxViewportLeft = Math.max(
+        minViewportLeft,
+        containerLeft + containerWidth - edgePadding - effectiveToolbarWidth
+    );
+    const clampedViewportLeft = Math.min(Math.max(idealViewportLeft, minViewportLeft), maxViewportLeft);
+    return Math.round(clampedViewportLeft - containerLeft);
+}
+
 export class NodeContextToolbar {
     readonly element: HTMLElement;
     private nodes: any[] = [];
     private colorPopover: HTMLElement | null = null;
     private disposed = false;
+    private container: HTMLElement | null = null;
+    private anchorContainer: HTMLElement | null;
+    private readonly edgePadding: number;
+    private resizeObserver: ResizeObserver | null = null;
     private readonly handleGraphRefresh: () => void;
     private readonly handleDocumentPointerDown: (event: PointerEvent) => void;
+    private readonly handleWindowResize: () => void;
 
-    constructor() {
+    constructor(options: NodeContextToolbarOptions = {}) {
+        this.anchorContainer = options.anchorContainer ?? null;
+        this.edgePadding = Number.isFinite(options.edgePadding) ? Math.max(0, Number(options.edgePadding)) : 12;
         this.element = document.createElement('div');
         this.element.className = 'node-context-toolbar is-hidden';
         this.element.setAttribute('role', 'toolbar');
@@ -38,12 +80,63 @@ export class NodeContextToolbar {
             }
         };
 
+        this.handleWindowResize = () => {
+            this.updatePosition();
+        };
+
         window.addEventListener('node-properties-refreshed', this.handleGraphRefresh);
         window.addEventListener('node-property-changed', this.handleGraphRefresh);
         window.addEventListener('node-visualization-changed', this.handleGraphRefresh);
         window.addEventListener('modifier-assignment-changed', this.handleGraphRefresh);
         window.addEventListener('graph-connections-changed', this.handleGraphRefresh);
+        window.addEventListener('resize', this.handleWindowResize);
         document.addEventListener('pointerdown', this.handleDocumentPointerDown, true);
+    }
+
+    public attachTo(container: HTMLElement, anchorContainer?: HTMLElement | null): void {
+        if (this.disposed) return;
+        this.container = container;
+        if (anchorContainer !== undefined) {
+            this.anchorContainer = anchorContainer;
+        }
+        if (this.element.parentElement !== container) {
+            container.appendChild(this.element);
+        }
+        this.resizeObserver?.disconnect();
+        this.resizeObserver = null;
+        if (typeof ResizeObserver !== 'undefined') {
+            const ro = new ResizeObserver(() => this.updatePosition());
+            ro.observe(container);
+            ro.observe(this.element);
+            if (this.anchorContainer && this.anchorContainer !== container) {
+                ro.observe(this.anchorContainer);
+            }
+            this.resizeObserver = ro;
+        }
+        this.updatePosition();
+    }
+
+    public updatePosition(): void {
+        if (this.disposed || this.element.classList.contains('is-hidden')) return;
+        const container = this.container ?? this.element.parentElement;
+        if (!container) return;
+        const containerRect = container.getBoundingClientRect();
+        if (containerRect.width <= 0) return;
+
+        const rawAnchorRect = this.anchorContainer?.getBoundingClientRect();
+        const anchorRect = rawAnchorRect && rawAnchorRect.width > 0
+            ? rawAnchorRect
+            : { left: 0, width: window.innerWidth };
+        const toolbarWidth = this.element.offsetWidth || this.element.getBoundingClientRect().width;
+        const localLeft = computeNodeContextToolbarLocalLeft({
+            anchorLeft: anchorRect.left,
+            anchorWidth: anchorRect.width,
+            containerLeft: containerRect.left,
+            containerWidth: containerRect.width,
+            toolbarWidth,
+            edgePadding: this.edgePadding
+        });
+        this.element.style.transform = `translateX(${localLeft}px)`;
     }
 
     public setNodes(selectedNodes: any[]): void {
@@ -63,11 +156,14 @@ export class NodeContextToolbar {
         if (this.disposed) return;
         this.disposed = true;
         this.closeColorPopover();
+        this.resizeObserver?.disconnect();
+        this.resizeObserver = null;
         window.removeEventListener('node-properties-refreshed', this.handleGraphRefresh);
         window.removeEventListener('node-property-changed', this.handleGraphRefresh);
         window.removeEventListener('node-visualization-changed', this.handleGraphRefresh);
         window.removeEventListener('modifier-assignment-changed', this.handleGraphRefresh);
         window.removeEventListener('graph-connections-changed', this.handleGraphRefresh);
+        window.removeEventListener('resize', this.handleWindowResize);
         document.removeEventListener('pointerdown', this.handleDocumentPointerDown, true);
         this.element.remove();
     }
@@ -598,5 +694,6 @@ export class NodeContextToolbar {
         } else {
             this.renderMultiSelection(this.nodes);
         }
+        this.updatePosition();
     }
 }

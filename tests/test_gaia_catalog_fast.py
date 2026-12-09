@@ -76,7 +76,7 @@ class TestGaiaCatalogAcceleration(GaiaTestCase):
         self.assertTrue(etag and etag.startswith('"rev-'))
 
         snap = json.loads(gzip.decompress(resp.body).decode("utf-8"))
-        self.assertEqual(snap["schema"], "gaia-catalog-v1")
+        self.assertEqual(snap["schema"], "gaia-catalog-v2")
         rev0 = snap["rev"]
         self.assertGreaterEqual(rev0, 1)
         row_by_id = {r[0]: r for r in snap["rows"]}
@@ -86,7 +86,7 @@ class TestGaiaCatalogAcceleration(GaiaTestCase):
         self.assertEqual(row_by_id[kick.id][2], sub.id)
         self.assertEqual(row_by_id[kick.id][11], 124)  # bpm
         self.assertEqual(row_by_id[kick.id][12], "C")  # key
-        kick_tag_names = {snap["tags"][str(tid)] for tid in row_by_id[kick.id][21]}
+        kick_tag_names = {snap["tags"][str(tid)] for tid in row_by_id[kick.id][20]}
         self.assertEqual(kick_tag_names, {"Kick", "Punchy"})
 
         # Conditional 304 on matching ETag
@@ -103,10 +103,10 @@ class TestGaiaCatalogAcceleration(GaiaTestCase):
         self.assertEqual(delta_empty["upserted"], [])
         self.assertEqual(delta_empty["deleted_ids"], [])
 
-        # 3. Mutate metadata (subtype bpm + favourite + tags) -> triggers bump rev & record delta
+        # 3. Mutate metadata (subtype bpm + tags) -> triggers bump rev & record delta
         items_router.update_item(
             kick.id,
-            schemas.ItemUpdate(bpm=128, favourite=True, tags=["Kick", "Analog"]),
+            schemas.ItemUpdate(bpm=128, tags=["Kick", "Analog"]),
             db=self.db,
         )
         delta1 = catalog_router.read_catalog_delta(since_rev=rev0, db=self.db)
@@ -115,8 +115,7 @@ class TestGaiaCatalogAcceleration(GaiaTestCase):
         upserted_map = {r[0]: r for r in delta1["upserted"]}
         self.assertIn(kick.id, upserted_map)
         self.assertEqual(upserted_map[kick.id][11], 128)
-        self.assertTrue(upserted_map[kick.id][14])  # favourite
-        new_tags = {delta1["tags"][str(tid)] for tid in upserted_map[kick.id][21]}
+        new_tags = {delta1["tags"][str(tid)] for tid in upserted_map[kick.id][20]}
         self.assertEqual(new_tags, {"Kick", "Analog"})
 
         # 4. Playlist creation + addition -> triggers playlist delta

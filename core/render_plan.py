@@ -45,6 +45,8 @@ SIN_PROC_COMP        = 3
 SIN_PROC_CLIPPER     = 4
 SIN_PROC_LIMITER     = 5
 SIN_PROC_UTILITY     = 6
+SIN_PROC_NOISE_GATE  = 7
+SIN_PROC_CONVOLVER   = 8
 
 _MANIFEST_PATH = Path(__file__).resolve().parent.parent / "dsp_modules" / "manifest.json"
 
@@ -73,6 +75,8 @@ PROCESSOR_TYPE_TO_ID: Dict[str, int] = {
     "clipper": SIN_PROC_CLIPPER,
     "limiter": SIN_PROC_LIMITER,
     "utility": SIN_PROC_UTILITY,
+    "noise_gate": SIN_PROC_NOISE_GATE,
+    "convolver": SIN_PROC_CONVOLVER,
 }
 
 
@@ -203,6 +207,8 @@ class ChainStageSpec:
     processor_type: int = SIN_PROC_NONE
     enabled: bool = True
     params: List[float] = field(default_factory=list)
+    resource_source_id: int = 0
+    resource_filepath: Optional[str] = None
 
 
 @dataclass

@@ -30,6 +30,8 @@ from .. import (
     portable_vaults,
     project_service,
     reference_service,
+    track_analyzer,
+    type_analyzers,
     type_registry,
     vaults,
 )
@@ -437,6 +439,10 @@ def _analysis_update_request(db_item: models.Item, analysis: dict) -> schemas.It
         values["attributes"] = _analysis_attributes(db_item, analysis)
         if db_item.type == "audio" and analysis.get("type") == "track":
             values["type"] = "track"
+        if db_item.type == "track" or values.get("type") == "track":
+            for field in (*track_analyzer.TRACK_LOUDNESS_FIELDS, "loudness_file_hash"):
+                if field in analysis:
+                    values[field] = analysis[field]
     elif db_item.type == "video":
         attributes = dict(getattr(db_item, "attributes", {}) or {})
         if analysis.get("video_metadata"):
@@ -457,26 +463,18 @@ def _analysis_update_request(db_item: models.Item, analysis: dict) -> schemas.It
     return schemas.ItemUpdate(**values)
 
 
-def _analyze_and_update_item(db: Session, db_item: models.Item):
-    """Run the one canonical file-analysis path used by single and batch requests."""
+def _analyze_and_update_item(db: Session, db_item: models.Item, *, force: bool = True):
+    """Run the one canonical type-dispatched file-analysis path used by single and batch requests."""
     path = Path(db_item.absolute_path)
     if not path.is_file():
         raise FileNotFoundError("Asset is missing on disk")
 
-    if path.suffix.casefold() in collection_importer.AUDIO_EXTENSIONS:
-        analysis = collection_importer.analyze_audio_file(path)
-    elif path.suffix.casefold() in collection_importer.VIDEO_EXTENSIONS:
-        analysis = collection_importer.analyze_video_file(path)
-    else:
-        analysis = text_analyzer.analyze_path(db_item.absolute_path)
-
-    if db_item.type == "midi":
-        midi_values = midi_parser.parse_midi_file(db_item.absolute_path)
-        analysis["bpm"] = midi_values.get("bpm") or analysis.get("bpm")
-        role = text_analyzer.key_role(db_item.absolute_path, False, analysis.get("tags", []))
-        analysis["key"] = text_analyzer.normalize_key_for_role(
-            midi_values.get("key") or analysis.get("key"), role
-        )
+    analysis = type_analyzers.analyze_item_by_type(
+        path,
+        db_item.type,
+        db_item=db_item,
+        force=force,
+    )
     return _apply_item_update(db_item, _analysis_update_request(db_item, analysis), db)
 
 
@@ -492,9 +490,12 @@ def _apply_item_update(db_item, req: schemas.ItemUpdate, db: Session, *, commit:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
     requested_type = req.type if "type" in fields else None
     current_effective_type = crud.effective_item_type(db_item)
+    reclassified_to_track = False
     if requested_type and (requested_type != db_item.type or requested_type != current_effective_type):
         if db_item.type in {"audio", "sample", "track"} and requested_type in {"audio", "sample", "track"}:
+            prev_type = db_item.type
             db_item = crud.reclassify_audio(db, db_item.id, requested_type)
+            reclassified_to_track = prev_type != "track" and requested_type == "track"
         elif db_item.type in crud.CONTAINER_RECLASSIFY_TYPES and requested_type in crud.CONTAINER_TARGET_TYPES:
             try:
                 db_item = crud.reclassify_container(db, db_item.id, requested_type)
@@ -548,11 +549,6 @@ def _apply_item_update(db_item, req: schemas.ItemUpdate, db: Session, *, commit:
             raise HTTPException(status_code=400, detail="Only samples store loop metadata")
         db_item.is_loop = bool(req.is_loop)
 
-    if "favourite" in fields:
-        attributes = dict(db_item.attributes or {})
-        attributes["favourite"] = bool(req.favourite)
-        db_item.attributes = attributes
-
     if "attributes" in fields:
         attributes = dict(req.attributes or {})
         existing_attributes = dict(db_item.attributes or {})
@@ -583,7 +579,23 @@ def _apply_item_update(db_item, req: schemas.ItemUpdate, db: Session, *, commit:
         attributes["audio_metadata"] = {key: value for key, value in metadata.items() if value is not None}
         db_item.attributes = attributes
 
-    if fields.intersection({"title", "bpm", "key", "is_loop", "favourite", "attributes"} | metadata_fields):
+    loudness_fields = set(track_analyzer.TRACK_LOUDNESS_FIELDS) | {"loudness_file_hash"}
+    loudness_updated = False
+    if fields.intersection(loudness_fields):
+        if db_item.type != "track":
+            raise HTTPException(status_code=400, detail="Only tracks store loudness metrics")
+        for field in fields.intersection(loudness_fields):
+            setattr(db_item, field, getattr(req, field))
+        loudness_updated = True
+    elif reclassified_to_track and not track_analyzer.has_track_loudness(db_item):
+        loudness = type_analyzers.analyze_reclassified_track(Path(db_item.absolute_path), db_item)
+        if loudness:
+            for field, val in loudness.items():
+                if hasattr(db_item, field):
+                    setattr(db_item, field, val)
+            loudness_updated = True
+
+    if loudness_updated or fields.intersection({"title", "bpm", "key", "is_loop", "attributes"} | metadata_fields):
         if commit:
             db.commit()
             db.refresh(db_item)
@@ -616,6 +628,9 @@ def _analyze_collection_content(db_item, content: dict) -> dict:
     analysis_entry = dict(content)
     analysis_entry["relative_path"] = os.path.relpath(candidate, root).replace(os.sep, "/")
     analyzed = collection_importer.analyze_manifest_entry(root, analysis_entry)
+    effective_type = content.get("type") or analyzed.get("type")
+    if effective_type == "track":
+        type_analyzers.attach_track_loudness(analyzed, candidate, force=True)
     # Keep the manifest's public path stable; only the filesystem lookup used
     # for analysis should change.
     analyzed["relative_path"] = relative_path
@@ -1384,8 +1399,6 @@ def update_collection_content(item_id: int, content_index: int, req: schemas.Col
                 update_kwargs["key"] = req.key
             if "is_loop" in fields:
                 update_kwargs["is_loop"] = req.is_loop
-            if "favourite" in fields:
-                update_kwargs["favourite"] = req.favourite
             for field in fields.intersection(set(crud.TRACK_METADATA_FIELDS)):
                 update_kwargs[field] = getattr(req, field)
             if "tags" in fields:
@@ -1398,8 +1411,6 @@ def update_collection_content(item_id: int, content_index: int, req: schemas.Col
             if getattr(db_item, "contents", None):
                 if "title" in fields:
                     content["title"] = (req.title or "").strip() or text_analyzer.clean_title(content["filename"])
-                if "favourite" in fields:
-                    content["favourite"] = bool(req.favourite)
                 crud.save_collection_contents(db, db_item, db_item.contents)
             return content
 
@@ -1408,8 +1419,6 @@ def update_collection_content(item_id: int, content_index: int, req: schemas.Col
             content[field] = _clean_tags(req.tags)
         elif field == "title":
             content[field] = (req.title or "").strip() or text_analyzer.clean_title(content["filename"])
-        elif field == "favourite":
-            content[field] = bool(req.favourite)
         elif field in {"type", "bpm", "key", "is_loop", *crud.TRACK_METADATA_FIELDS}:
             value = getattr(req, field)
             content[field] = value.strip() or None if isinstance(value, str) else value

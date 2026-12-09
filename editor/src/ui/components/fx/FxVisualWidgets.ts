@@ -6,12 +6,16 @@ import {
     readChainParamValue,
 } from '../../../dsp/processorRegistry.ts';
 import { type BaseNode } from '../../../nodes/BaseNode.ts';
+import { irideProbeRegistry } from '../../../irideProbeRegistry.ts';
 import { defaultTransportClock } from '../../../../../packages/iride/src/telemetry/TransportClock.ts';
 import { type SignalTelemetry, type WaveformSignal } from '../../../../../packages/iride/src/types.ts';
 import {
     FFT_SIZE,
+    SPECTRUM_MAX_FREQ,
+    SPECTRUM_MIN_FREQ,
+    SPECTRUM_NUM_BANDS,
     computeLogSpectrum,
-    computeLogSpectrumFromByteBins,
+    detectDominantPeakFreq,
 } from '../../../../../packages/iride/src/utils/fft.ts';
 
 export interface FxVisualHandle {
@@ -45,7 +49,8 @@ export interface FxVisualContext {
     node?: BaseNode;
     module: ChainModuleInstance;
     def: DspProcessorDef;
-    onParamChange: (paramKey: string, value: number) => void;
+    stageIndex?: number;
+    onParamChange: (paramKey: string, value: number | string) => void;
 }
 
 type FxVisualFactory = (ctx: FxVisualContext) => FxVisualHandle;
@@ -225,7 +230,8 @@ function makeParamPill(
 function makeMinimalControlRow(
     ctx: FxVisualContext,
     params: ProcessorParamDef[],
-    onLocalUpdate: () => void
+    onLocalUpdate: () => void,
+    pillOverrides?: Record<string, PillOverrides>
 ): { element: HTMLElement; sync: () => void } {
     const strip = document.createElement('div');
     strip.className = 'fx-visual-controls fx-minimal-controls';
@@ -281,7 +287,7 @@ function makeMinimalControlRow(
             strip.appendChild(btn);
             continue;
         }
-        const pill = makeParamPill(ctx, param, onLocalUpdate);
+        const pill = makeParamPill(ctx, param, onLocalUpdate, pillOverrides?.[param.key]);
         updaters.push(pill.sync);
         strip.appendChild(pill.element);
     }
@@ -436,9 +442,9 @@ const EQ_BANDS = [
     { prefix: 'b4', num: '4', defaultType: 4, defaultFreq: 8000, defaultQ: 0.71 },
 ] as const;
 
-const EQ_RTA_BANDS = 64;
-const EQ_RTA_MIN_HZ = 30;
-const EQ_RTA_MAX_HZ = 20000;
+const EQ_RTA_BANDS = SPECTRUM_NUM_BANDS;
+const EQ_RTA_MIN_HZ = SPECTRUM_MIN_FREQ;
+const EQ_RTA_MAX_HZ = SPECTRUM_MAX_FREQ;
 const EQ_RTA_FREQS = new Float32Array(EQ_RTA_BANDS);
 for (let i = 0; i < EQ_RTA_BANDS; i++) {
     const t = (i + 0.5) / EQ_RTA_BANDS;
@@ -598,13 +604,22 @@ function createParamEqVisual(ctx: FxVisualContext): FxVisualHandle {
     let meterPeak = 0;
     let destroyed = false;
 
-    // Lightweight zero-allocation RTA state (reuses IRIDE 1024-pt LUT FFT)
+    // Lightweight zero-allocation RTA state (driven by live C++ probe or local 4096-pt FFT)
     const rtaSlice = new Float32Array(FFT_SIZE);
     const rtaTarget = new Float32Array(EQ_RTA_BANDS);
     const rtaSmooth = new Float32Array(EQ_RTA_BANDS);
+    const rtaPeakHold = new Float32Array(EQ_RTA_BANDS);
+    let rtaPeakFreqHz = 0;
     let rtaActive = false;
     let rtaUsesPreFxSource = false;
     let lastRtaComputeMs = 0;
+    const probeStageIndex = (typeof ctx.stageIndex === 'number' && ctx.stageIndex >= 0) ? ctx.stageIndex : -1;
+    const probeKey = ctx.node?.id != null
+        ? (probeStageIndex >= 0 ? `${ctx.node.id}:${probeStageIndex}` : String(ctx.node.id))
+        : '';
+    const releaseProbe = ctx.node?.id != null
+        ? irideProbeRegistry.acquire(String(ctx.node.id), probeStageIndex)
+        : () => {};
 
     const getParamDef = (key: string): ProcessorParamDef =>
         ctx.def.params.find(p => p.key === key) || {
@@ -791,56 +806,56 @@ function createParamEqVisual(ctx: FxVisualContext): FxVisualHandle {
 
     const updateRtaFromTelemetry = (telemetry: SignalTelemetry): boolean => {
         const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-        if (telemetry.isPlaying && (now - lastRtaComputeMs) < 30) {
+        if (telemetry.isPlaying && (now - lastRtaComputeMs) < 28) {
             return false;
         }
+        const dt = lastRtaComputeMs > 0 ? Math.max(0.016, Math.min(0.12, (now - lastRtaComputeMs) / 1000)) : 0.033;
         lastRtaComputeMs = now;
 
         let computed = false;
         rtaUsesPreFxSource = false;
+        rtaPeakFreqHz = 0;
 
         if (telemetry.isPlaying) {
-            const src = resolveIrideWaveSource(ctx.node, telemetry);
-            const buf = src.buffer;
-            if (buf && buf.length > 0) {
-                const sr = buf.sampleRate || 48000;
-                const total = buf.length;
-                const dur = src.duration > 0 ? src.duration : (total / sr);
-                const normPos = dur > 0 ? ((((telemetry.time % dur) + dur) % dur) / dur) : 0;
-                const center = Math.floor(normPos * total);
-                const start = Math.max(0, Math.min(total - FFT_SIZE, center - (FFT_SIZE >> 1)));
-                const ch0 = buf.getChannelData(0);
-                const ch1 = buf.numberOfChannels > 1 ? buf.getChannelData(1) : null;
-                if (ch1) {
-                    for (let i = 0; i < FFT_SIZE; i++) {
-                        const idx = (start + i) % total;
-                        rtaSlice[i] = (ch0[idx] + ch1[idx]) * 0.5;
-                    }
-                } else {
-                    for (let i = 0; i < FFT_SIZE; i++) {
-                        rtaSlice[i] = ch0[(start + i) % total];
-                    }
+            const probeSpectrum = probeKey ? telemetry.nodeSpectra?.get(probeKey) : undefined;
+            if (probeSpectrum && probeSpectrum.length > 0) {
+                const len = Math.min(EQ_RTA_BANDS, probeSpectrum.length);
+                for (let i = 0; i < len; i++) {
+                    rtaTarget[i] = probeSpectrum[i];
                 }
-                computeLogSpectrum(rtaSlice, rtaTarget, sr);
-                rtaUsesPreFxSource = src.isPreFx;
-                computed = true;
-            } else if (telemetry.realtimeSpectrum && telemetry.realtimeSpectrum.length > 0) {
-                computeLogSpectrumFromByteBins(telemetry.realtimeSpectrum, rtaTarget);
-                computed = true;
-            } else if (telemetry.realtimeScope && telemetry.realtimeScope.length >= 32) {
-                // Center short C++ scope packet inside FFT_SIZE with local Hann window & unity energy compensation
-                const scope = telemetry.realtimeScope;
-                const sLen = Math.min(FFT_SIZE, scope.length);
-                const offset = (FFT_SIZE - sLen) >> 1;
-                const normGain = FFT_SIZE / sLen;
-                rtaSlice.fill(0);
-                const invDenom = sLen > 1 ? (2 * Math.PI) / (sLen - 1) : 0;
-                for (let i = 0; i < sLen; i++) {
-                    const win = 0.5 * (1 - Math.cos(invDenom * i));
-                    rtaSlice[offset + i] = scope[i] * win * normGain;
+                for (let i = len; i < EQ_RTA_BANDS; i++) {
+                    rtaTarget[i] = 0;
                 }
-                computeLogSpectrum(rtaSlice, rtaTarget, 48000);
+                rtaPeakFreqHz = (probeKey && telemetry.nodePeakFreqs?.get(probeKey)) || 0;
+                rtaUsesPreFxSource = false;
                 computed = true;
+            } else {
+                const src = resolveIrideWaveSource(ctx.node, telemetry);
+                const buf = src.buffer;
+                if (buf && buf.length > 0) {
+                    const sr = buf.sampleRate || 48000;
+                    const total = buf.length;
+                    const dur = src.duration > 0 ? src.duration : (total / sr);
+                    const normPos = dur > 0 ? ((((telemetry.time % dur) + dur) % dur) / dur) : 0;
+                    const center = Math.floor(normPos * total);
+                    const start = Math.max(0, Math.min(total - FFT_SIZE, center - (FFT_SIZE >> 1)));
+                    const ch0 = buf.getChannelData(0);
+                    const ch1 = bufferChannel(buf);
+                    if (ch1) {
+                        for (let i = 0; i < FFT_SIZE; i++) {
+                            const idx = (start + i) % total;
+                            rtaSlice[i] = (ch0[idx] + ch1[idx]) * 0.5;
+                        }
+                    } else {
+                        for (let i = 0; i < FFT_SIZE; i++) {
+                            rtaSlice[i] = ch0[(start + i) % total];
+                        }
+                    }
+                    computeLogSpectrum(rtaSlice, rtaTarget, sr);
+                    rtaPeakFreqHz = detectDominantPeakFreq(sr);
+                    rtaUsesPreFxSource = src.isPreFx;
+                    computed = true;
+                }
             }
         }
 
@@ -848,20 +863,35 @@ function createParamEqVisual(ctx: FxVisualContext): FxVisualHandle {
             rtaTarget.fill(0);
         }
 
+        const attackAlpha = 1 - Math.exp(-dt / 0.018);
+        const releaseDecay = Math.exp(-dt / 0.140);
+        const peakDrop = 0.34 * dt;
+
         let anyEnergy = false;
         for (let i = 0; i < EQ_RTA_BANDS; i++) {
             const target = rtaTarget[i];
             const prev = rtaSmooth[i];
             const next = target > prev
-                ? prev * 0.25 + target * 0.75
-                : prev * 0.72;
+                ? prev + (target - prev) * attackAlpha
+                : prev * releaseDecay;
             rtaSmooth[i] = next < 0.004 ? 0 : next;
-            if (rtaSmooth[i] > 0.004) anyEnergy = true;
+
+            if (rtaSmooth[i] >= rtaPeakHold[i]) {
+                rtaPeakHold[i] = rtaSmooth[i];
+            } else {
+                rtaPeakHold[i] = Math.max(0, rtaPeakHold[i] - peakDrop);
+            }
+
+            if (rtaPeakHold[i] > 0.004) anyEnergy = true;
         }
         const changed = anyEnergy || rtaActive;
         rtaActive = anyEnergy;
         return changed;
     };
+
+    function bufferChannel(buf: AudioBuffer): Float32Array | null {
+        return buf.numberOfChannels > 1 ? buf.getChannelData(1) : null;
+    }
 
     const draw = () => {
         if (destroyed) return;
@@ -897,23 +927,42 @@ function createParamEqVisual(ctx: FxVisualContext): FxVisualHandle {
         const bands = EQ_BANDS.map((_, i) => getBandState(i));
         const bottomY = padTop + plotH;
 
-        // Lightweight background RTA silhouette aligned precisely to the EQ Hz grid
+        // Lightweight background RTA silhouette aligned precisely to the 20Hz-20kHz EQ Hz grid
         if (rtaActive) {
             const eqEnabled = ctx.module.enabled !== false;
-            c.beginPath();
-            c.moveTo(freqToX(EQ_RTA_FREQS[0]), bottomY);
-            for (let i = 0; i < EQ_RTA_BANDS; i++) {
-                const f = EQ_RTA_FREQS[i];
-                let norm = rtaSmooth[i];
+            const resolveNorm = (rawNorm: number, freqHz: number) => {
+                let norm = rawNorm;
                 if (rtaUsesPreFxSource && eqEnabled && norm > 0.004) {
                     let eqDb = 0;
                     for (let b = 0; b < 4; b++) {
                         if (bands[b].enabled) {
-                            eqDb += computeEqBandMagDb(bands[b].type, bands[b].freq, bands[b].gain, bands[b].q, f);
+                            eqDb += computeEqBandMagDb(bands[b].type, bands[b].freq, bands[b].gain, bands[b].q, freqHz);
                         }
                     }
-                    norm = Math.max(0, Math.min(1, norm + eqDb / 64));
+                    norm = Math.max(0, Math.min(1, norm + eqDb / 80));
                 }
+                return norm;
+            };
+
+            // Subtle RTA peak-hold trace
+            c.beginPath();
+            for (let i = 0; i < EQ_RTA_BANDS; i++) {
+                const f = EQ_RTA_FREQS[i];
+                const norm = resolveNorm(rtaPeakHold[i], f);
+                const rx = freqToX(f);
+                const ry = bottomY - norm * plotH;
+                if (i === 0) c.moveTo(rx, ry);
+                else c.lineTo(rx, ry);
+            }
+            c.strokeStyle = 'rgba(148, 163, 184, 0.18)';
+            c.lineWidth = 0.85;
+            c.stroke();
+
+            c.beginPath();
+            c.moveTo(freqToX(EQ_RTA_FREQS[0]), bottomY);
+            for (let i = 0; i < EQ_RTA_BANDS; i++) {
+                const f = EQ_RTA_FREQS[i];
+                const norm = resolveNorm(rtaSmooth[i], f);
                 const rx = freqToX(f);
                 const ry = bottomY - norm * plotH;
                 c.lineTo(rx, ry);
@@ -926,24 +975,26 @@ function createParamEqVisual(ctx: FxVisualContext): FxVisualHandle {
             c.beginPath();
             for (let i = 0; i < EQ_RTA_BANDS; i++) {
                 const f = EQ_RTA_FREQS[i];
-                let norm = rtaSmooth[i];
-                if (rtaUsesPreFxSource && eqEnabled && norm > 0.004) {
-                    let eqDb = 0;
-                    for (let b = 0; b < 4; b++) {
-                        if (bands[b].enabled) {
-                            eqDb += computeEqBandMagDb(bands[b].type, bands[b].freq, bands[b].gain, bands[b].q, f);
-                        }
-                    }
-                    norm = Math.max(0, Math.min(1, norm + eqDb / 64));
-                }
+                const norm = resolveNorm(rtaSmooth[i], f);
                 const rx = freqToX(f);
                 const ry = bottomY - norm * plotH;
                 if (i === 0) c.moveTo(rx, ry);
                 else c.lineTo(rx, ry);
             }
-            c.strokeStyle = 'rgba(203, 213, 225, 0.34)';
+            c.strokeStyle = 'rgba(203, 213, 225, 0.38)';
             c.lineWidth = 1;
             c.stroke();
+
+            if (rtaPeakFreqHz >= 25) {
+                const hzLabel = rtaPeakFreqHz >= 1000
+                    ? `${(rtaPeakFreqHz / 1000).toFixed(2)}k`
+                    : `${Math.round(rtaPeakFreqHz)} Hz`;
+                c.fillStyle = 'rgba(203, 213, 225, 0.62)';
+                c.font = '8px monospace';
+                c.textAlign = 'right';
+                c.textBaseline = 'top';
+                c.fillText(hzLabel, W - padX - 2, padTop + 1);
+            }
         }
 
         // Minimal axis tick labels
@@ -1187,6 +1238,7 @@ function createParamEqVisual(ctx: FxVisualContext): FxVisualHandle {
         destroy() {
             if (destroyed) return;
             destroyed = true;
+            releaseProbe();
             unsubscribeClock();
             ro?.disconnect();
         },
@@ -1326,6 +1378,11 @@ interface DynamicsScopeConfig {
     zeroDbSplit: number;
     refDbTicks: readonly number[];
     showGrTrace: boolean;
+    highlightBelowThreshold?: boolean;
+    outputStroke?: string;
+    outputFillTop?: string;
+    outputFillBottom?: string;
+    pillOverrides?: Record<string, PillOverrides>;
     getDriveGainLin: () => number;
     computeReducedAmp?: (inAmp: number) => number;
 }
@@ -1489,10 +1546,14 @@ function createDynamicsScopeVisual(ctx: FxVisualContext, cfg: DynamicsScopeConfi
                 c.lineWidth = 1;
                 c.stroke();
 
-                // Highlight only the actual wave tips exceeding threshold (no background area box!)
+                // Highlight only the actual wave material in the active region (above or below threshold)
                 c.save();
                 c.beginPath();
-                c.rect(padLeft, padTop, plotW, Math.max(0, threshY - padTop));
+                if (cfg.highlightBelowThreshold) {
+                    c.rect(padLeft, threshY, plotW, Math.max(0, bottomY - threshY));
+                } else {
+                    c.rect(padLeft, padTop, plotW, Math.max(0, threshY - padTop));
+                }
                 c.clip();
                 traceWavePath(drawY, true);
                 c.fillStyle = cfg.highlightFill;
@@ -1503,15 +1564,15 @@ function createDynamicsScopeVisual(ctx: FxVisualContext, cfg: DynamicsScopeConfi
                 c.stroke();
                 c.restore();
 
-                // Compressed output waveform body
+                // Attenuated / compressed output waveform body
                 traceWavePath(reducedY, true);
                 const compGrad = c.createLinearGradient(0, padTop, 0, bottomY);
-                compGrad.addColorStop(0, 'rgba(56, 189, 248, 0.52)');
-                compGrad.addColorStop(1, 'rgba(56, 189, 248, 0.14)');
+                compGrad.addColorStop(0, cfg.outputFillTop ?? 'rgba(56, 189, 248, 0.52)');
+                compGrad.addColorStop(1, cfg.outputFillBottom ?? 'rgba(56, 189, 248, 0.14)');
                 c.fillStyle = compGrad;
                 c.fill();
                 traceWavePath(reducedY, false);
-                c.strokeStyle = '#38bdf8';
+                c.strokeStyle = cfg.outputStroke ?? '#38bdf8';
                 c.lineWidth = 1.25;
                 c.stroke();
             } else {
@@ -1650,7 +1711,7 @@ function createDynamicsScopeVisual(ctx: FxVisualContext, cfg: DynamicsScopeConfi
         draw();
     }, { passive: false });
 
-    const strip = makeMinimalControlRow(ctx, ctx.def.params, draw);
+    const strip = makeMinimalControlRow(ctx, ctx.def.params, draw, cfg.pillOverrides);
     root.appendChild(strip.element);
 
     // Subscribe to IRIDE TransportClock ONLY while expanded & mounted (0 overhead when collapsed/closed)
@@ -1817,11 +1878,594 @@ function createLimiterVisual(ctx: FxVisualContext): FxVisualHandle {
     });
 }
 
+/* ---------------- 6. Noise Gate Visual (Zoomed Single-Sided Scope + Below-Threshold Expander/Gate) ---------------- */
+
+function createNoiseGateVisual(ctx: FxVisualContext): FxVisualHandle {
+    return createDynamicsScopeVisual(ctx, {
+        height: 136,
+        accentColor: '#6ee7b7',
+        highlightFill: 'rgba(244, 63, 94, 0.36)',
+        highlightStroke: '#fb7185',
+        lineColor: '#34d399',
+        outputStroke: '#34d399',
+        outputFillTop: 'rgba(52, 211, 153, 0.44)',
+        outputFillBottom: 'rgba(52, 211, 153, 0.12)',
+        thresholdParamKey: 'threshold_db',
+        thresholdLabel: 'THR',
+        meterLabel: 'GR',
+        minThreshDb: -80,
+        maxThreshDb: 0,
+        ampExp: 0.25,
+        zeroDbSplit: 0.92,
+        refDbTicks: [0, -12, -24, -40, -60],
+        showGrTrace: true,
+        highlightBelowThreshold: true,
+        pillOverrides: {
+            ratio: {
+                formatValue: (v) => (v >= 19.95 ? '∞:1' : `${v.toFixed(1)}:1`),
+            },
+            floor_db: {
+                formatValue: (v) => (v <= -95.5 ? '-∞ dB' : `${v.toFixed(1)} dB`),
+            },
+        },
+        getDriveGainLin: () => 1.0,
+        computeReducedAmp: (inAmp: number) => {
+            if (inAmp <= 1e-6) return 0;
+            const p = ctx.module.params || {};
+            const thresh = Number(p.threshold_db ?? -40);
+            const ratio = Math.max(1, Number(p.ratio ?? 3));
+            const floorDb = Math.max(-96, Math.min(0, Number(p.floor_db ?? 0)));
+            const knee = Math.max(0, Number(p.knee_db ?? 6));
+            const delta = Number(p.delta ?? 0) >= 0.5;
+
+            let gainLin = 1.0;
+            if (floorDb < -1e-4) {
+                const inDb = 20 * Math.log10(inAmp);
+                const under = thresh - inDb;
+                let gr = 0;
+                if (under > 0) {
+                    if (ratio >= 19.95) {
+                        if (knee > 1e-4 && under < knee) {
+                            const t = under / knee;
+                            gr = floorDb * (t * t);
+                        } else {
+                            gr = floorDb;
+                        }
+                    } else {
+                        const slope = Math.max(0, ratio - 1);
+                        if (knee > 1e-4 && under < knee) {
+                            gr = -0.5 * slope * (under * under) / knee;
+                        } else {
+                            gr = -slope * (under - 0.5 * knee);
+                        }
+                    }
+                }
+                gr = Math.max(floorDb, Math.min(0, gr));
+                if (floorDb <= -95.5 && gr <= -95.5) {
+                    gainLin = 0;
+                } else if (gr < -1e-5) {
+                    gainLin = Math.pow(10, gr / 20);
+                }
+            }
+            const effGain = delta ? Math.abs(1 - gainLin) : gainLin;
+            return inAmp * effGain;
+        },
+    });
+}
+
+/* ---------------- 7. Convolver Visual (IR Browser + Waveform/Spectrum + Wet Tone Curve) ---------------- */
+
+export interface IrLibraryItem {
+    id: string;
+    scope: 'default' | 'user' | string;
+    category: string;
+    category_label?: string;
+    name: string;
+    filename: string;
+    duration_sec: number;
+    effective_duration_sec: number;
+    sample_rate: number;
+    channels: number;
+    truncated?: boolean;
+}
+
+export interface IrPreviewData {
+    ir_id: string;
+    duration_sec: number;
+    effective_duration_sec: number;
+    sample_rate: number;
+    channels: number;
+    truncated?: boolean;
+    peaks: number[];
+    spectrum_db: number[];
+}
+
+let cachedIrItems: IrLibraryItem[] | null = null;
+let inflightIrList: Promise<IrLibraryItem[]> | null = null;
+let irListGen = 0;
+const cachedIrPreviews = new Map<string, IrPreviewData>();
+
+export async function fetchIrLibrary(forceRefresh = false): Promise<IrLibraryItem[]> {
+    if (!forceRefresh && cachedIrItems) return cachedIrItems;
+    if (!forceRefresh && inflightIrList) return inflightIrList;
+    if (typeof fetch !== 'function') return cachedIrItems || [];
+
+    const gen = ++irListGen;
+    const req = (async () => {
+        try {
+            const res = await fetch('/api/dsp/irs');
+            if (!res.ok) return cachedIrItems || [];
+            const data = await res.json();
+            const items = Array.isArray(data?.items) ? (data.items as IrLibraryItem[]) : [];
+            cachedIrItems = items;
+            return items;
+        } catch {
+            return cachedIrItems || [];
+        } finally {
+            if (irListGen === gen) inflightIrList = null;
+        }
+    })();
+    inflightIrList = req;
+    return req;
+}
+
+export async function fetchIrPreview(irId: string, forceRefresh = false): Promise<IrPreviewData | null> {
+    const key = String(irId || '').trim();
+    if (!key) return null;
+    if (!forceRefresh && cachedIrPreviews.has(key)) {
+        return cachedIrPreviews.get(key) || null;
+    }
+    if (typeof fetch !== 'function') return null;
+    try {
+        const res = await fetch(`/api/dsp/irs/preview?ir_id=${encodeURIComponent(key)}&columns=128&spec_bins=64`);
+        if (!res.ok) return null;
+        const data = (await res.json()) as IrPreviewData;
+        if (data && typeof data === 'object') {
+            cachedIrPreviews.set(key, data);
+            return data;
+        }
+        return null;
+    } catch {
+        return null;
+    }
+}
+
+export function createConvolverIrSelectorBar(opts: {
+    getIrId: () => string;
+    onSelectIr: (irId: string) => void;
+    onItemsLoaded?: (items: IrLibraryItem[]) => void;
+    extraControls?: HTMLElement[];
+}): { element: HTMLElement; sync: () => void; refresh: (force?: boolean) => Promise<void>; destroy: () => void } {
+    let destroyed = false;
+    let currentItems: IrLibraryItem[] = cachedIrItems ? [...cachedIrItems] : [];
+
+    const bar = document.createElement('div');
+    bar.className = 'fx-conv-top-bar';
+
+    const select = document.createElement('select');
+    select.className = 'fx-conv-select';
+    select.title = 'Select Impulse Response (Defaults or User folder)';
+
+    const prevBtn = document.createElement('button');
+    prevBtn.type = 'button';
+    prevBtn.className = 'fx-conv-nav-btn';
+    prevBtn.title = 'Previous IR';
+    prevBtn.textContent = '‹';
+
+    const nextBtn = document.createElement('button');
+    nextBtn.type = 'button';
+    nextBtn.className = 'fx-conv-nav-btn';
+    nextBtn.title = 'Next IR';
+    nextBtn.textContent = '›';
+
+    const refreshBtn = document.createElement('button');
+    refreshBtn.type = 'button';
+    refreshBtn.className = 'fx-conv-nav-btn fx-conv-refresh-btn';
+    refreshBtn.title = 'Rescan Default & User IR folders (.gaia/irs/user/)';
+    refreshBtn.textContent = '↻';
+
+    const badge = document.createElement('span');
+    badge.className = 'fx-conv-badge';
+    badge.textContent = 'Empty';
+
+    const populateOptions = (items: IrLibraryItem[]) => {
+        const curId = String(opts.getIrId() || '').trim();
+        select.replaceChildren();
+
+        const noneOpt = document.createElement('option');
+        noneOpt.value = '';
+        noneOpt.textContent = 'None (Pass-Through)';
+        select.appendChild(noneOpt);
+
+        const groups = new Map<string, { label: string; items: IrLibraryItem[] }>();
+        for (const item of items) {
+            const scopePrefix = item.scope === 'user' ? 'User' : 'Default';
+            const catLabel = item.category_label || item.category || 'General';
+            const gKey = `${item.scope}:${item.category}`;
+            let grp = groups.get(gKey);
+            if (!grp) {
+                grp = { label: `${scopePrefix} · ${catLabel}`, items: [] };
+                groups.set(gKey, grp);
+            }
+            grp.items.push(item);
+        }
+
+        let foundCurrent = curId === '';
+        for (const grp of groups.values()) {
+            const optgroup = document.createElement('optgroup');
+            optgroup.label = grp.label;
+            for (const item of grp.items) {
+                const opt = document.createElement('option');
+                opt.value = item.id;
+                const chStr = item.channels === 1 ? 'M' : 'ST';
+                opt.textContent = `${item.name} (${item.effective_duration_sec.toFixed(2)}s · ${chStr})`;
+                if (item.id === curId) foundCurrent = true;
+                optgroup.appendChild(opt);
+            }
+            select.appendChild(optgroup);
+        }
+
+        if (curId && !foundCurrent) {
+            const customOpt = document.createElement('option');
+            customOpt.value = curId;
+            customOpt.textContent = curId.split(/[/:\\]/).pop() || curId;
+            select.appendChild(customOpt);
+        }
+
+        select.value = curId;
+        const match = items.find(i => i.id === curId);
+        if (!curId) {
+            badge.textContent = 'Empty';
+            badge.title = 'Clean pass-through — select an IR';
+        } else if (match) {
+            const chStr = match.channels === 1 ? 'M' : 'ST';
+            badge.textContent = `${match.effective_duration_sec.toFixed(2)}s · ${chStr}`;
+            badge.title = match.truncated
+                ? `Truncated to 4.00s cap (source ${match.duration_sec.toFixed(2)}s @ ${match.sample_rate} Hz)`
+                : `${match.filename} (${match.sample_rate} Hz)`;
+        } else {
+            badge.textContent = 'Custom';
+            badge.title = curId;
+        }
+        prevBtn.disabled = items.length === 0;
+        nextBtn.disabled = items.length === 0;
+    };
+
+    const stepIr = (delta: number) => {
+        if (currentItems.length === 0) return;
+        const curId = String(opts.getIrId() || '').trim();
+        const idx = currentItems.findIndex(i => i.id === curId);
+        let nextIdx: number;
+        if (idx === -1) {
+            nextIdx = delta > 0 ? 0 : currentItems.length - 1;
+        } else {
+            nextIdx = (idx + delta + currentItems.length) % currentItems.length;
+        }
+        const nextItem = currentItems[nextIdx];
+        if (nextItem) {
+            opts.onSelectIr(nextItem.id);
+            populateOptions(currentItems);
+        }
+    };
+
+    select.addEventListener('change', () => {
+        opts.onSelectIr(String(select.value || ''));
+        populateOptions(currentItems);
+    });
+    prevBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        stepIr(-1);
+    });
+    nextBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        stepIr(1);
+    });
+
+    const refresh = async (force = false) => {
+        if (force) cachedIrPreviews.clear();
+        const items = await fetchIrLibrary(force);
+        if (destroyed) return;
+        currentItems = items;
+        populateOptions(currentItems);
+        opts.onItemsLoaded?.(currentItems);
+    };
+
+    refreshBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        void refresh(true);
+    });
+
+    bar.append(select, prevBtn, nextBtn, refreshBtn, badge);
+    if (opts.extraControls?.length) {
+        bar.append(...opts.extraControls);
+    }
+
+    populateOptions(currentItems);
+    void refresh(false);
+
+    return {
+        element: bar,
+        sync: () => populateOptions(currentItems),
+        refresh,
+        destroy: () => {
+            destroyed = true;
+        },
+    };
+}
+
+function evalButterworth2MagDb(freqHz: number, cutoffHz: number, isHighPass: boolean): number {
+    const ratio = freqHz / Math.max(1e-3, cutoffHz);
+    const r2 = ratio * ratio;
+    const r4 = r2 * r2;
+    const magSq = isHighPass ? (r4 / (1.0 + r4)) : (1.0 / (1.0 + r4));
+    return 10.0 * Math.log10(Math.max(1e-8, magSq));
+}
+
+function createConvolverVisual(ctx: FxVisualContext): FxVisualHandle {
+    let destroyed = false;
+    let viewMode: 'wav' | 'spec' = 'wav';
+    let previewData: IrPreviewData | null = null;
+    let meterLevel = 0;
+
+    const root = document.createElement('div');
+    root.className = 'fx-visual-container fx-conv-container';
+
+    const modeBtn = document.createElement('button');
+    modeBtn.type = 'button';
+    modeBtn.className = 'fx-conv-mode-btn';
+    modeBtn.title = 'Toggle IR Waveform / Spectrum view';
+    modeBtn.textContent = 'WAV';
+
+    const canvasWrap = document.createElement('div');
+    canvasWrap.className = 'fx-conv-canvas-wrap';
+    const canvas = document.createElement('canvas');
+    canvas.className = 'fx-visual-canvas fx-conv-canvas';
+    canvas.height = 112;
+    canvasWrap.appendChild(canvas);
+
+    const getIrId = (): string => String((ctx.module.params as any)?.ir_id || '').trim();
+
+    const loadPreviewForCurrentIr = async (force = false) => {
+        const irId = getIrId();
+        if (!irId) {
+            previewData = null;
+            draw();
+            return;
+        }
+        const data = await fetchIrPreview(irId, force);
+        if (destroyed) return;
+        if (getIrId() === irId) {
+            previewData = data;
+            draw();
+        }
+    };
+
+    const draw = () => {
+        if (destroyed) return;
+        const W = Math.max(220, canvas.clientWidth || 320);
+        const H = Math.max(88, canvas.clientHeight || 112);
+        const c = setupHiDpiCanvas(canvas, W, H);
+        if (!c) return;
+
+        c.fillStyle = '#14171c';
+        c.fillRect(0, 0, W, H);
+
+        const meterW = 8;
+        const plotW = Math.max(60, W - meterW - 10);
+        const midY = H * 0.5;
+
+        // Subtle grid lines
+        c.strokeStyle = 'rgba(148, 163, 184, 0.12)';
+        c.lineWidth = 1;
+        c.beginPath();
+        c.moveTo(0, midY);
+        c.lineTo(plotW, midY);
+        for (const frac of [0.25, 0.5, 0.75]) {
+            const gx = Math.round(plotW * frac) + 0.5;
+            c.moveTo(gx, 0);
+            c.lineTo(gx, H);
+        }
+        c.stroke();
+
+        const irId = getIrId();
+        const params = ctx.module.params || {};
+        const predelayMs = Math.max(0, Math.min(250, Number(params.predelay_ms ?? 0)));
+        const lowCutHz = Math.max(20, Math.min(2000, Number(params.low_cut_hz ?? 20)));
+        const highCutHz = Math.max(500, Math.min(20000, Number(params.high_cut_hz ?? 20000)));
+        const mixPct = Math.max(0, Math.min(100, Number(params.mix ?? 35)));
+
+        if (viewMode === 'wav') {
+            if (!irId) {
+                c.fillStyle = 'rgba(148, 163, 184, 0.55)';
+                c.font = '600 10px ui-monospace, SFMono-Regular, Menlo, monospace';
+                c.textAlign = 'center';
+                c.textBaseline = 'middle';
+                c.fillText('Clean Pass-Through — Select an IR above', plotW * 0.5, midY - 6);
+            } else if (previewData && previewData.peaks.length > 0) {
+                const effDurMs = Math.max(120, previewData.effective_duration_sec * 1000);
+                const totalSpanMs = effDurMs + predelayMs;
+                const pdX = (predelayMs / totalSpanMs) * plotW;
+
+                // Pre-delay gap indicator
+                if (predelayMs > 0.5 && pdX > 1) {
+                    c.fillStyle = 'rgba(245, 158, 11, 0.10)';
+                    c.fillRect(0, 0, pdX, H);
+                    c.strokeStyle = 'rgba(245, 158, 11, 0.55)';
+                    c.setLineDash([3, 3]);
+                    c.beginPath();
+                    c.moveTo(pdX, 0);
+                    c.lineTo(pdX, H);
+                    c.stroke();
+                    c.setLineDash([]);
+                }
+
+                // IR symmetric waveform envelope
+                const waveW = Math.max(8, plotW - pdX);
+                const peaks = previewData.peaks;
+                const maxAmpY = H * 0.41;
+                const barStep = waveW / peaks.length;
+
+                c.fillStyle = 'rgba(56, 189, 248, 0.30)';
+                c.strokeStyle = '#38bdf8';
+                c.lineWidth = 1.1;
+                c.beginPath();
+                c.moveTo(pdX, midY);
+                for (let i = 0; i < peaks.length; i++) {
+                    const x = pdX + (i + 0.5) * barStep;
+                    const y = midY - peaks[i] * maxAmpY;
+                    c.lineTo(x, y);
+                }
+                for (let i = peaks.length - 1; i >= 0; i--) {
+                    const x = pdX + (i + 0.5) * barStep;
+                    const y = midY + peaks[i] * maxAmpY;
+                    c.lineTo(x, y);
+                }
+                c.closePath();
+                c.fill();
+                c.stroke();
+            } else {
+                c.fillStyle = 'rgba(148, 163, 184, 0.55)';
+                c.font = '600 10px ui-monospace, SFMono-Regular, Menlo, monospace';
+                c.textAlign = 'center';
+                c.textBaseline = 'middle';
+                c.fillText('Loading IR preview…', plotW * 0.5, midY);
+            }
+        } else {
+            // SPEC mode: 64 log-freq spectrum bars
+            if (previewData && previewData.spectrum_db.length > 0) {
+                const bins = previewData.spectrum_db;
+                const bw = plotW / bins.length;
+                c.fillStyle = 'rgba(56, 189, 248, 0.28)';
+                for (let i = 0; i < bins.length; i++) {
+                    const mag = Math.max(0, Math.min(1, bins[i]));
+                    const bh = mag * (H - 14);
+                    c.fillRect(i * bw + 0.5, H - bh - 4, Math.max(1, bw - 1), bh);
+                }
+            } else if (!irId) {
+                c.fillStyle = 'rgba(148, 163, 184, 0.45)';
+                c.font = '600 10px ui-monospace, SFMono-Regular, Menlo, monospace';
+                c.textAlign = 'center';
+                c.textBaseline = 'middle';
+                c.fillText('No IR loaded', plotW * 0.5, midY);
+            }
+        }
+
+        // Translucent wet HPF/LPF tone curve overlay (20 Hz .. 20 kHz log x-axis, +6 .. -30 dB)
+        const hasHpf = lowCutHz > 20.5;
+        const hasLpf = highCutHz < 19950;
+        if (hasHpf || hasLpf || viewMode === 'spec') {
+            const minLog = Math.log(20);
+            const maxLog = Math.log(20000);
+            const zeroY = H * 0.22;
+            const spanDb = 36;
+            const steps = 64;
+            c.strokeStyle = viewMode === 'spec' ? 'rgba(251, 191, 36, 0.92)' : 'rgba(251, 191, 36, 0.52)';
+            c.lineWidth = viewMode === 'spec' ? 1.6 : 1.15;
+            c.beginPath();
+            for (let i = 0; i <= steps; i++) {
+                const t = i / steps;
+                const freq = Math.exp(minLog + t * (maxLog - minLog));
+                let db = 0;
+                if (hasHpf) db += evalButterworth2MagDb(freq, lowCutHz, true);
+                if (hasLpf) db += evalButterworth2MagDb(freq, highCutHz, false);
+                db = Math.max(-34, Math.min(6, db));
+                const x = t * plotW;
+                const y = Math.max(4, Math.min(H - 4, zeroY + (-db / spanDb) * (H - zeroY - 6)));
+                if (i === 0) c.moveTo(x, y);
+                else c.lineTo(x, y);
+            }
+            c.stroke();
+        }
+
+        // Corner telemetry readout
+        c.fillStyle = 'rgba(226, 232, 240, 0.72)';
+        c.font = '600 9px ui-monospace, SFMono-Regular, Menlo, monospace';
+        c.textAlign = 'left';
+        c.textBaseline = 'top';
+        const lcText = hasHpf ? `${Math.round(lowCutHz)}Hz` : '20Hz';
+        const hcText = hasLpf ? (highCutHz >= 1000 ? `${(highCutHz / 1000).toFixed(1)}k` : `${Math.round(highCutHz)}Hz`) : '20k';
+        c.fillText(`MIX ${Math.round(mixPct)}% · PD ${predelayMs.toFixed(0)}ms · ${lcText}–${hcText}`, 6, 5);
+
+        // Right-edge live wet output peak meter
+        const mx = W - meterW - 2;
+        c.fillStyle = '#0b0d11';
+        c.fillRect(mx, 4, meterW, H - 8);
+        const normMeter = Math.max(0, Math.min(1, Math.pow(meterLevel, 0.5)));
+        const mh = normMeter * (H - 10);
+        if (mh > 0.5) {
+            c.fillStyle = meterLevel > 0.95 ? '#ef4444' : '#38bdf8';
+            c.fillRect(mx + 1, H - 5 - mh, meterW - 2, mh);
+        }
+    };
+
+    const selectorBar = createConvolverIrSelectorBar({
+        getIrId,
+        onSelectIr: (nextId) => {
+            ctx.onParamChange('ir_id', nextId);
+            void loadPreviewForCurrentIr(false);
+            draw();
+        },
+        extraControls: [modeBtn],
+    });
+
+    modeBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        viewMode = viewMode === 'wav' ? 'spec' : 'wav';
+        modeBtn.textContent = viewMode === 'wav' ? 'WAV' : 'SPEC';
+        modeBtn.classList.toggle('is-spec', viewMode === 'spec');
+        draw();
+    });
+
+    const controls = makeMinimalControlRow(
+        ctx,
+        ctx.def.params,
+        () => draw(),
+        {
+            low_cut_hz: {
+                formatValue: (v) => (v <= 20.5 ? 'Off' : (v >= 1000 ? `${(v / 1000).toFixed(2)}k` : `${Math.round(v)} Hz`)),
+            },
+            high_cut_hz: {
+                formatValue: (v) => (v >= 19950 ? 'Off' : (v >= 1000 ? `${(v / 1000).toFixed(2)}k` : `${Math.round(v)} Hz`)),
+            },
+        }
+    );
+
+    root.append(selectorBar.element, canvasWrap, controls.element);
+    void loadPreviewForCurrentIr(false);
+    draw();
+
+    return {
+        element: root,
+        syncFromParams() {
+            selectorBar.sync();
+            controls.sync();
+            void loadPreviewForCurrentIr(false);
+            draw();
+        },
+        updateMeter(meterValue: number) {
+            const next = Math.max(0, Math.min(2, Number(meterValue) || 0));
+            if (Math.abs(next - meterLevel) > 0.005 || next > 0.001) {
+                meterLevel = next;
+                draw();
+            }
+        },
+        refreshWaveform() {
+            draw();
+        },
+        destroy() {
+            destroyed = true;
+            selectorBar.destroy();
+        },
+    };
+}
+
 export const FX_VISUAL_REGISTRY: Record<string, FxVisualFactory> = {
     param_eq: createParamEqVisual,
     comp: createCompVisual,
     clipper: createClipperVisual,
     limiter: createLimiterVisual,
+    noise_gate: createNoiseGateVisual,
+    convolver: createConvolverVisual,
 };
 
 export function createFxVisualWidget(ctx: FxVisualContext): FxVisualHandle | null {

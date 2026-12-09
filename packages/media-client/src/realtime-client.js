@@ -29,6 +29,7 @@ export class RealtimeAudioClient {
         this._modelDownloadListeners = new Set();
         this._tileUpdateListeners = new Set();
         this._engineSettingsListeners = new Set();
+        this._peaksViewportListeners = new Set();
         this._reconnectTimer = null;
         this._closedExplicitly = false;
         this._selfPlaying = false;
@@ -187,6 +188,12 @@ export class RealtimeAudioClient {
                         try { cb(msg); } catch { /* ignore */ }
                     }
                     return;
+                }
+
+                if (msg.type === 'peaks_viewport') {
+                    for (const cb of this._peaksViewportListeners) {
+                        try { cb(msg); } catch { /* ignore */ }
+                    }
                 }
 
                 if (msg.type === 'engine_settings') {
@@ -420,6 +427,14 @@ export class RealtimeAudioClient {
         });
     }
 
+    setProbes(probes) {
+        if (!this.available) return false;
+        return this._sendFireAndForget({
+            type: 'set_probes',
+            probes: Array.isArray(probes) ? probes : [],
+        });
+    }
+
     setTransport({ playing, seekSec = -1, bpm = 0, loopStartSec = 0, loopEndSec = 0, loop = false }) {
         if (!this.available) return false;
         const nextPlaying = Boolean(playing);
@@ -532,6 +547,11 @@ export class RealtimeAudioClient {
     onTileUpdate(cb) {
         this._tileUpdateListeners.add(cb);
         return () => this._tileUpdateListeners.delete(cb);
+    }
+
+    onPeaksViewport(cb) {
+        this._peaksViewportListeners.add(cb);
+        return () => this._peaksViewportListeners.delete(cb);
     }
 
     onEngineSettings(cb) {

@@ -9,6 +9,9 @@ import {
     extractRealtimeSliceFromSignal,
     sampleSignalAmplitude,
     computeLogSpectrum,
+    computeLogSpectrumFromByteBins,
+    detectDominantPeakFreq,
+    SPECTRUM_NUM_BANDS,
     FFT_SIZE,
     type SignalTelemetry
 } from '../../packages/iride/src/index.ts';
@@ -203,6 +206,65 @@ test('TransportClock exposes master RMS and peak levels while playing and resets
     assert.equal(stoppedTel.isPlaying, false);
     assert.equal(stoppedTel.masterRms, 0);
     assert.equal(stoppedTel.masterPeak, 0);
+});
+
+test('4096-pt FFT resolves low bass fundamentals (60 Hz vs 82.4 Hz) and prevents global master leakage', () => {
+    const sr = 48000;
+    const buf60 = createFakeAudioBuffer(1.0, sr, 60);
+    const buf82 = createFakeAudioBuffer(1.0, sr, 82.4);
+    const slice = new Float32Array(FFT_SIZE);
+    const bands60 = new Float32Array(SPECTRUM_NUM_BANDS);
+    const bands82 = new Float32Array(SPECTRUM_NUM_BANDS);
+
+    const tel: SignalTelemetry = {
+        time: 0.5,
+        duration: 1.0,
+        beat: 1.0,
+        bar: 0.25,
+        step: 4,
+        isPlaying: true,
+        realtimeScope: new Float32Array(128).fill(0.75),
+        realtimeSpectrum: new Uint8Array(512).fill(200),
+        busLevels: new Map([['10', { rms: 0.3, peak: 0.5 }]]),
+    };
+
+    extractRealtimeSliceFromSignal({ buffer: buf60, duration: 1.0, playbackProgress: 0.5, nodeId: '10' }, tel, slice);
+    computeLogSpectrum(slice, bands60, sr);
+    const hz60 = detectDominantPeakFreq(sr);
+
+    extractRealtimeSliceFromSignal({ buffer: buf82, duration: 1.0, playbackProgress: 0.5, nodeId: '10' }, tel, slice);
+    computeLogSpectrum(slice, bands82, sr);
+    const hz82 = detectDominantPeakFreq(sr);
+
+    const pkIdx60 = bands60.indexOf(Math.max(...bands60));
+    const pkIdx82 = bands82.indexOf(Math.max(...bands82));
+    assert.ok(pkIdx60 < pkIdx82, `Expected 60 Hz peak (${pkIdx60}) < 82.4 Hz peak (${pkIdx82})`);
+    assert.ok(Math.abs(hz60 - 60.0) <= 2.0, `Expected ~60 Hz, got ${hz60}`);
+    assert.ok(Math.abs(hz82 - 82.4) <= 2.0, `Expected ~82.4 Hz, got ${hz82}`);
+
+    // Non-master node without buffer must NOT fall back to global master scope
+    const leaked = extractRealtimeSliceFromSignal({ duration: 1.0, nodeId: '42', isMaster: false }, tel, slice);
+    assert.equal(leaked, false);
+    assert.ok(slice.every(v => v === 0));
+
+    // Silent non-master node not present in busLevels must report zero amplitude
+    const amp = sampleSignalAmplitude({ duration: 1.0, nodeId: '42', isMaster: false }, tel);
+    assert.equal(amp.active, false);
+    assert.equal(amp.max, 0);
+
+    // Master node still falls back cleanly when marked isMaster
+    const masterAmp = sampleSignalAmplitude({ duration: 1.0, nodeId: '99', isMaster: true }, tel);
+    assert.equal(masterAmp.active, true);
+    assert.ok(masterAmp.max > 0.7);
+
+    // Byte-bin log mapper places 1 kHz bin near true log coordinate (~72/128)
+    const byteBins = new Uint8Array(512);
+    const bin1k = Math.round(1000 / (24000 / 512));
+    byteBins[bin1k] = 255;
+    const mapped = new Float32Array(SPECTRUM_NUM_BANDS);
+    computeLogSpectrumFromByteBins(byteBins, mapped, 48000);
+    const mappedIdx = mapped.indexOf(Math.max(...mapped));
+    assert.ok(mappedIdx >= 68 && mappedIdx <= 76, `Expected 1kHz bin near band ~72, got ${mappedIdx}`);
 });
 
 

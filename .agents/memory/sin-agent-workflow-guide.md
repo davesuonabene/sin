@@ -102,7 +102,7 @@ sin
 1. **Sole Manager Authority:** GAIA is the sole library-management application. It owns asset indexing, physical storage under `assets/vaults/<storage_key>/`, and `gaia.db`.
 2. **SIN Read-Only Rule:** SIN is strictly a read-only consumer. SIN never creates, deletes, moves, renames, tags, or modifies files in GAIA.
 3. **Folders as Logical Bins:** Folders anywhere in GAIA are purely logical organizational bins. Moving or deleting folders never touches files on disk.
-4. **Metadata Proposals:** If SIN needs to propose metadata changes (BPM, key, favourite), it must submit a proposal via `POST http://127.0.0.1:8001/sin-proposals/` using `SinMetadataProposalCreate`:
+4. **Metadata Proposals:** If SIN needs to propose metadata changes (BPM, key), it must submit a proposal via `POST http://127.0.0.1:8001/sin-proposals/` using `SinMetadataProposalCreate`:
    ```json
    {
      "asset_ref": "352",

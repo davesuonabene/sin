@@ -6,8 +6,17 @@ from sqlalchemy.orm import sessionmaker, declarative_base
 
 SQLALCHEMY_DATABASE_URL = os.environ.get("GAIA_DATABASE_URL", "sqlite:///./gaia.db")
 
+_engine_kwargs = {"connect_args": {"check_same_thread": False}}
+if ":memory:" not in SQLALCHEMY_DATABASE_URL:
+    _engine_kwargs.update({
+        "pool_size": 20,
+        "max_overflow": 40,
+        "pool_timeout": 30,
+    })
+
 engine = create_engine(
-    SQLALCHEMY_DATABASE_URL, connect_args={"check_same_thread": False}
+    SQLALCHEMY_DATABASE_URL,
+    **_engine_kwargs,
 )
 
 
@@ -271,8 +280,50 @@ def migrate_project_engines() -> None:
         connection.execute(text("CREATE INDEX IF NOT EXISTS ix_project_items_project_kind ON project_items (project_kind)"))
         connection.execute(text("CREATE INDEX IF NOT EXISTS ix_project_items_editor_engine ON project_items (editor_engine)"))
 
+
+_TRACK_LOUDNESS_COLUMN_DEFS = (
+    ("lufs_integrated", "FLOAT"),
+    ("lufs_short_term_max", "FLOAT"),
+    ("lufs_momentary_max", "FLOAT"),
+    ("lufs_median", "FLOAT"),
+    ("true_peak_dbtp", "FLOAT"),
+    ("loudness_file_hash", "VARCHAR"),
+)
+
+
+def _ensure_track_loudness_raw(raw_conn) -> None:
+    """Idempotently add loudness/true-peak columns to ``track_items`` on a raw sqlite3 connection."""
+    cur = raw_conn.cursor()
+    try:
+        tables = {
+            row[0]
+            for row in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        if "track_items" not in tables:
+            return
+        columns = {row[1] for row in cur.execute("PRAGMA table_info(track_items)").fetchall()}
+        for col_name, col_type in _TRACK_LOUDNESS_COLUMN_DEFS:
+            if col_name not in columns:
+                cur.execute(f"ALTER TABLE track_items ADD COLUMN {col_name} {col_type}")
+    finally:
+        cur.close()
+
+
+def migrate_track_loudness(target_engine=None) -> None:
+    """Add loudness and true-peak columns to existing ``track_items`` tables."""
+    eng = target_engine or engine
+    table_names = set(inspect(eng).get_table_names())
+    if "track_items" not in table_names:
+        return
+    columns = {column["name"] for column in inspect(eng).get_columns("track_items")}
+    with eng.begin() as connection:
+        for col_name, col_type in _TRACK_LOUDNESS_COLUMN_DEFS:
+            if col_name not in columns:
+                connection.execute(text(f"ALTER TABLE track_items ADD COLUMN {col_name} {col_type}"))
+
 def ensure_catalog_acceleration_raw(raw_conn) -> None:
     """Idempotently install revision tracking, changelog triggers, and FTS5 on a raw sqlite3 connection."""
+    _ensure_track_loudness_raw(raw_conn)
     cur = raw_conn.cursor()
     try:
         tables = {
@@ -619,7 +670,7 @@ def ensure_catalog_acceleration_raw(raw_conn) -> None:
             ),
         ]
 
-        for subtype_table in ("sample_items", "midi_items", "multitrack_items", "collection_items", "project_items"):
+        for subtype_table in ("sample_items", "track_items", "midi_items", "multitrack_items", "collection_items", "project_items"):
             trigger_defs.append(
                 (
                     subtype_table,

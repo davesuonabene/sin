@@ -36,7 +36,6 @@ SNAPSHOT_COLUMNS = (
     "bpm",
     "key",
     "is_loop",
-    "favourite",
     "duration_seconds",
     "source_kind",
     "source_path",
@@ -360,9 +359,15 @@ def _pack_item_rows(
                p.editor_engine,
                mt.stems_json,
                mt.is_valid_length,
-               mt.length_variance
+               mt.length_variance,
+               t.lufs_integrated,
+               t.lufs_short_term_max,
+               t.lufs_momentary_max,
+               t.lufs_median,
+               t.true_peak_dbtp
         FROM items i
         LEFT JOIN sample_items s ON s.id = i.id
+        LEFT JOIN track_items t ON t.id = i.id
         LEFT JOIN midi_items m ON m.id = i.id
         LEFT JOIN multitrack_items mt ON mt.id = i.id
         LEFT JOIN collection_items c ON c.id = i.id
@@ -414,6 +419,11 @@ def _pack_item_rows(
             stems_json,
             is_valid_length,
             length_variance,
+            lufs_integrated,
+            lufs_short_term_max,
+            lufs_momentary_max,
+            lufs_median,
+            true_peak_dbtp,
         ) = row
 
         attrs: dict[str, Any] = {}
@@ -442,7 +452,6 @@ def _pack_item_rows(
         eff_bpm = bpm if bpm is not None else analysis.get("bpm")
         eff_key = key if key is not None else analysis.get("key")
         eff_is_loop = bool(is_loop) if is_loop is not None else analysis.get("is_loop")
-        favourite = bool(attrs.get("favourite", False))
         duration = analysis.get("duration_seconds")
         if duration is None:
             duration = video_meta.get("duration_seconds")
@@ -478,6 +487,15 @@ def _pack_item_rows(
                         extra["length_variance"] = float(length_variance)
             except (TypeError, ValueError):
                 pass
+        for field_name, field_val in (
+            ("lufs_integrated", lufs_integrated),
+            ("lufs_short_term_max", lufs_short_term_max),
+            ("lufs_momentary_max", lufs_momentary_max),
+            ("lufs_median", lufs_median),
+            ("true_peak_dbtp", true_peak_dbtp),
+        ):
+            if field_val is not None:
+                extra[field_name] = float(field_val)
 
         packed.append(
             [
@@ -495,7 +513,6 @@ def _pack_item_rows(
                 eff_bpm,
                 eff_key,
                 eff_is_loop,
-                favourite,
                 duration,
                 source_kind,
                 eff_source_path,
@@ -542,7 +559,7 @@ def build_snapshot_dict(
 
     rows = _pack_item_rows(raw_conn, where_sql=where_sql, params=params)
     return {
-        "schema": "gaia-catalog-v1",
+        "schema": "gaia-catalog-v2",
         "rev": rev,
         "total_items": len(rows),
         "columns": list(SNAPSHOT_COLUMNS),

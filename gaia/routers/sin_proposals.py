@@ -56,10 +56,6 @@ def _normalize_value(field: str, value):
             raise HTTPException(status_code=422, detail="BPM must be between 20 and 400")
         # GAIA metadata stores tempo as an integer, matching its regular editor.
         return int(round(bpm))
-    if field == "favourite":
-        if not isinstance(value, bool):
-            raise HTTPException(status_code=422, detail="Favourite must be true or false")
-        return value
     raise HTTPException(status_code=422, detail="Unsupported proposal field")
 
 

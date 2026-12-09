@@ -189,6 +189,7 @@ export class TimelineView {
     private selectedTrackId: number | null = null;
     private selectedLaneKey: string | null = null;
     private hasPeakPyramid = false;
+    private hasDynamicServerPeaks = false;
     private lastFetchedCssW = 0;
     private rulerMode: TimelineRulerMode = 'auto';
 
@@ -625,6 +626,7 @@ export class TimelineView {
         this.viewEndSec = 0;
         this.playheadSec = 0;
         this.waveformCache.clearPyramidViewportPeaks();
+        this.waveformCache.clearViewportBusPeaks();
         this.refreshModel();
     }
 
@@ -690,7 +692,8 @@ export class TimelineView {
             this.viewStartSec,
             this.viewEndSec,
             reqCols,
-            this.zoom
+            this.zoom,
+            graph
         );
 
         this.requestDraw(true);
@@ -1025,6 +1028,8 @@ export class TimelineView {
         duration_sec?: number;
         tiled?: boolean;
         has_peak_pyramid?: boolean;
+        has_dynamic_peaks?: boolean;
+        post_fx?: boolean;
         tiled_bus_node_ids?: string[];
         tiled_stage_node_ids?: string[];
     }): void {
@@ -1032,7 +1037,9 @@ export class TimelineView {
             this.realtimeDurationSec = res.duration_sec;
         }
         this.hasPeakPyramid = Boolean(res?.has_peak_pyramid || res?.tiled);
+        this.hasDynamicServerPeaks = Boolean(res?.has_peak_pyramid || res?.has_dynamic_peaks || res?.post_fx || res?.tiled);
         this.waveformCache.clearPyramidViewportPeaks();
+        this.waveformCache.clearViewportBusPeaks();
         if (res?.tiled) {
             this.tileStore.setSessionScope(
                 res.tiled_bus_node_ids || [],
@@ -1049,8 +1056,11 @@ export class TimelineView {
     public onMasterPeaks(res: {
         duration_sec?: number;
         master_peaks?: number[];
+        bus_peaks?: Record<string, number[]>;
         peak_tiers?: number[] | null;
         has_peak_pyramid?: boolean;
+        has_dynamic_peaks?: boolean;
+        post_fx?: boolean;
         tiled_bus_node_ids?: string[];
         tiled_stage_node_ids?: string[];
     }): void {
@@ -1058,6 +1068,9 @@ export class TimelineView {
         if (dur > 0) this.realtimeDurationSec = dur;
         if (res?.has_peak_pyramid) {
             this.hasPeakPyramid = true;
+        }
+        if (res?.has_dynamic_peaks || res?.post_fx || (res?.bus_peaks && Object.keys(res.bus_peaks).length > 0)) {
+            this.hasDynamicServerPeaks = true;
         }
         const hasTiledInfo = Boolean(
             (Array.isArray(res?.tiled_bus_node_ids) && res.tiled_bus_node_ids.length > 0)
@@ -1071,6 +1084,12 @@ export class TimelineView {
                 tiers: res.peak_tiers || null,
                 durationSec: dur,
             });
+        } else if (res?.post_fx) {
+            if (this.zoom <= 1.01) {
+                this.waveformCache.clearViewportBusPeaks();
+            } else if (this.active) {
+                this.scheduleTiledViewportFetch(false);
+            }
         } else if (this.hasPeakPyramid && Array.isArray(res?.master_peaks) && res.master_peaks.length >= 2) {
             this.waveformCache.setPyramidViewportPeaks(res.master_peaks, 0, dur, dur);
             if (this.active && (this.zoom > 1.01 || this.computeDynamicPeakColumns() > res.master_peaks.length / 2)) {
@@ -1081,6 +1100,43 @@ export class TimelineView {
             this.syncToolbarControls();
             this.markWaveDirty();
         }
+    }
+
+    public onPeaksViewport(vp: {
+        ok?: boolean;
+        start_sec?: number;
+        end_sec?: number;
+        duration_sec?: number;
+        peaks?: number[];
+        bus_peaks?: Record<string, number[]>;
+        tiers?: number[] | null;
+        post_fx?: boolean;
+        tiled_bus_node_ids?: string[];
+    }): void {
+        if (!vp?.ok) return;
+        const dur = Number(vp.duration_sec) || this.timebase.durationSec;
+        const vs = vp.start_sec ?? this.viewStartSec;
+        const ve = vp.end_sec ?? this.viewEndSec;
+        if (vp.bus_peaks && typeof vp.bus_peaks === 'object' && Object.keys(vp.bus_peaks).length > 0) {
+            this.hasDynamicServerPeaks = true;
+            this.waveformCache.setViewportBusPeaks(vp.bus_peaks, vs, ve, dur);
+            this.markWaveDirty();
+            return;
+        }
+        if (!Array.isArray(vp.peaks) || vp.peaks.length < 2) return;
+        if (this.tileStore.hasActiveTiledSession()) {
+            this.tileStore.applyPeaks({
+                busNodeIds: vp.tiled_bus_node_ids,
+                peaks: vp.peaks,
+                tiers: vp.tiers || null,
+                durationSec: dur,
+                viewStartSec: vs,
+                viewEndSec: ve,
+            });
+        } else {
+            this.waveformCache.setPyramidViewportPeaks(vp.peaks, vs, ve, dur);
+        }
+        this.markWaveDirty();
     }
 
     public onTileUpdate(msg: any): void {
@@ -1195,7 +1251,8 @@ export class TimelineView {
 
     private scheduleTiledViewportFetch(immediate: boolean): void {
         const isTiled = this.tileStore.hasActiveTiledSession();
-        if (!isTiled && !this.hasPeakPyramid) return;
+        const shouldFetchDynamic = this.hasDynamicServerPeaks && this.zoom > 1.05;
+        if (!isTiled && !this.hasPeakPyramid && !shouldFetchDynamic) return;
         if (this.tiledZoomTimer !== null) {
             window.clearTimeout(this.tiledZoomTimer);
             this.tiledZoomTimer = null;
@@ -1207,23 +1264,8 @@ export class TimelineView {
             const s = this.viewStartSec;
             const e = this.viewEndSec;
             void this.callbacks.queryTiledPeaks(s, e, cols).then((vp) => {
-                if (token !== this.tiledZoomToken || !vp?.ok || !Array.isArray(vp.peaks) || vp.peaks.length < 2) return;
-                const dur = Number(vp.duration_sec) || this.timebase.durationSec;
-                const vs = vp.start_sec ?? s;
-                const ve = vp.end_sec ?? e;
-                if (this.tileStore.hasActiveTiledSession()) {
-                    this.tileStore.applyPeaks({
-                        busNodeIds: vp.tiled_bus_node_ids,
-                        peaks: vp.peaks,
-                        tiers: vp.tiers || null,
-                        durationSec: dur,
-                        viewStartSec: vs,
-                        viewEndSec: ve,
-                    });
-                } else {
-                    this.waveformCache.setPyramidViewportPeaks(vp.peaks, vs, ve, dur);
-                }
-                this.markWaveDirty();
+                if (token !== this.tiledZoomToken || !vp?.ok) return;
+                this.onPeaksViewport(vp);
             }).catch(() => { });
         };
         if (immediate) run();

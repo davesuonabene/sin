@@ -167,6 +167,9 @@ export class SimpleMediaEngine {
         if (this.realtime) {
             try {
                 this.realtime.setTransport({ playing: false });
+                if (this.liveLoadedTargetKey || this.livePlaying) {
+                    this.realtime.release();
+                }
             } catch { /* ignore */ }
         }
         this.stopPlayback(false);

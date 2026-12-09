@@ -18,9 +18,7 @@ from sqlalchemy import event
 
 from api import (
     LibraryBpmUpdateRequest,
-    LibraryFavouriteUpdateRequest,
     update_library_bpm,
-    update_library_favourite,
 )
 from gaia import collection_importer, crud, deletion_service, import_jobs as import_jobs_module, midi_parser, models, profiles, project_service, reference_service, schemas, text_analyzer, vaults
 from gaia.import_jobs import ImportPreviewError, import_job_manager
@@ -1633,51 +1631,6 @@ class TestGaiaLibrary(GaiaTestCase):
             with self.subTest(bpm=invalid), self.assertRaises(HTTPException):
                 update_library_bpm(LibraryBpmUpdateRequest(file_id=sample.id, bpm=invalid))
 
-    def test_favourite_toggle_and_serialization(self):
-        audio_path = self.write_audio(vaults.vault_store(self.vault) / "library", "FavSample.wav")
-        sample = crud.create_item(
-            self.db,
-            schemas.SampleItemCreate(
-                absolute_path=str(audio_path.resolve()),
-                vault_id=self.vault.id,
-                type="sample",
-                bpm=128,
-                is_loop=True,
-            ),
-        )
-
-        # Initially favourite is False
-        summary = crud.item_summary(sample)
-        self.assertFalse(summary["favourite"])
-        hydrated = crud.get_item(self.db, sample.id)
-        self.assertFalse(hydrated.favourite)
-
-        # Update favourite to True via items_router
-        updated = items_router.update_item(sample.id, schemas.ItemUpdate(favourite=True), self.db)
-        self.assertTrue(updated.favourite)
-
-        self.db.expire_all()
-        summary = crud.item_summary(crud.get_item(self.db, sample.id))
-        self.assertTrue(summary["favourite"])
-
-        # Update favourite via SIN backend API endpoint (with mock offline HTTP fallback)
-        with patch.object(urllib.request, "urlopen", side_effect=OSError("offline")):
-            resp = update_library_favourite(
-                LibraryFavouriteUpdateRequest(file_id=sample.id, favourite=False)
-            )
-        self.assertEqual(resp["status"], "pending")
-        self.assertEqual(resp["field"], "favourite")
-        self.assertFalse(resp["proposed_value"])
-
-        self.db.expire_all()
-        hydrated = crud.get_item(self.db, sample.id)
-        self.assertTrue(hydrated.favourite)
-
-        sin_proposals_router.accept_metadata_proposal(resp["id"], self.db)
-        self.db.expire_all()
-        hydrated = crud.get_item(self.db, sample.id)
-        self.assertFalse(hydrated.favourite)
-
     def test_import_folder_action_contain_and_ignore(self):
         source = self.temp_path / "folder-actions"
         self.write_audio(source / "Pack" / "Drums", "Kick.wav")
@@ -2168,8 +2121,8 @@ class TestGaiaLibrary(GaiaTestCase):
         # Catalog snapshot carries profile_id and profile_label so GAIA Manager & SIN render "Sample pack"
         snap = catalog.build_snapshot_dict(self.db, vault_id=self.vault.id)
         pack_row = next(row for row in snap["rows"] if row[0] == folder_id)
-        self.assertEqual(pack_row[23]["profile_id"], "sample_pack")
-        self.assertEqual(pack_row[23]["profile_label"], "Sample pack")
+        self.assertEqual(pack_row[22]["profile_id"], "sample_pack")
+        self.assertEqual(pack_row[22]["profile_label"], "Sample pack")
 
         # Dissolve and plain export target exclude sample packs
         with self.assertRaises(ValueError):

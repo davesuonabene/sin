@@ -560,7 +560,7 @@
                 ${renderImportFilters(preview, filterSummary)}
                 ${conflictPanel}
                 <section class="import-transfer-choice"><label for="import-transfer-mode"><strong>File handling</strong></label><select id="import-transfer-mode"><option value="copy" ${state.importTransferMode !== 'move' ? 'selected' : ''}>Copy files into vault</option><option value="move" ${state.importTransferMode === 'move' ? 'selected' : ''}>Move files into vault</option></select><p>${escapeHtml(transferHelp)}</p></section>
-                ${hasAudioEntries ? `<label class="import-analysis-choice"><input id="import-skip-track-analysis" type="checkbox" ${state.skipTrackAnalysis ? 'checked' : ''}><span><strong>Skip analysis for tracks</strong><small>Import rows assigned the Track type using inspection only; BPM, key, duration, and embedded metadata will remain empty until analyzed later.</small></span></label>` : ''}
+                ${hasAudioEntries ? `<label class="import-analysis-choice"><input id="import-skip-track-analysis" type="checkbox" ${state.skipTrackAnalysis ? 'checked' : ''}><span><strong>Skip analysis for tracks</strong><small>Import rows assigned the Track type using inspection only; duration, loudness, true peak, and embedded metadata will remain empty until analyzed later.</small></span></label>` : ''}
             </div>
             <section class="import-table-section">
                 <div class="import-section-heading">

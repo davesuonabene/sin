@@ -9,6 +9,7 @@ from pathlib import Path
 import tempfile
 import time
 import unittest
+from unittest import mock
 import numpy as np
 import soundfile as sf
 
@@ -575,6 +576,39 @@ class TestLongTrackTiling(unittest.TestCase):
         self.assertIsNone(tape_plan.sources[0].pcm)
         sample_bus = next(b for b in tape_plan.buses if b.node_key == "12")
         self.assertAlmostEqual(sample_bus.playback_rate, 2.0, places=3)
+
+    def test_peak_pyramid_quick_overview_caches_and_writes_atomically_under_concurrency(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        wav = _write_test_wav(self.tmp_dir / "concurrent_24s.wav", dur_sec=24.0, sr=8000)
+        pyr_cache = PeakPyramidCache(cache_dir=self.tmp_dir / "concurrent_peaks")
+        tile_cache = HybridTileCache(cache_dir=self.tmp_dir / "concurrent_tiles", ram_budget_mb=32)
+
+        def _read_quick(_idx: int):
+            return pyr_cache.scan_quick_overview(str(wav), 0.0, 24.0, 256)
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(_read_quick, range(12)))
+        self.assertTrue(all(r is not None and len(r[0]) == 512 for r in results))
+
+        # Second call with smaller column count must hit _quick_ram without re-reading disk
+        with unittest.mock.patch("soundfile.SoundFile", side_effect=AssertionError("Should hit quick RAM cache")):
+            cached = pyr_cache.scan_quick_overview(str(wav), 0.0, 24.0, 128)
+        self.assertIsNotNone(cached)
+        self.assertEqual(len(cached[0]), 256)
+
+        # Concurrent disk spills to the same tile path must never collide on temp filenames
+        pcm = np.zeros((2, 1024), dtype=np.float32)
+        peaks = np.zeros(64, dtype=np.float32)
+
+        def _write_tile(i: int):
+            tile_cache.put_pcm_tile("shared_fp", 0, pcm, peaks, tier=1, generation=i + 1, persist_disk=True)
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(_write_tile, range(16)))
+        loaded = tile_cache.get_pcm_tile("shared_fp", 0)
+        self.assertIsNotNone(loaded)
+        self.assertEqual(loaded.pcm.shape, (2, 1024))
 
 
 if __name__ == "__main__":

@@ -36,9 +36,15 @@ export interface SignalTelemetry {
     masterRms?: number;       // Combined stereo master RMS amplitude (0..1+)
     masterPeak?: number;      // Instantaneous pre-clamp master peak (0..1+; >= 0.999 = clip)
     busLevels?: ReadonlyMap<string, NodeLevelTelemetry>; // Per-node/bus RMS & peak telemetry
+    nodeSpectra?: ReadonlyMap<string, Float32Array>; // Per-probe normalized [0..1] 128-band log spectra
+    nodePeakFreqs?: ReadonlyMap<string, number>; // Per-probe dominant peak frequency in Hz
 }
 
 export interface WaveformSignal {
+    nodeId?: string;          // Graph node id for per-node telemetry/probe isolation
+    probeKey?: string;        // Optional probe key (`nodeId` or `nodeId:stageIndex`)
+    isMaster?: boolean;       // True only for the master output / active preview sink
+    sampleRate?: number;      // Optional sample rate hint
     buffer?: AudioBuffer | null;
     peaks?: Float32Array | null;
     duration: number;

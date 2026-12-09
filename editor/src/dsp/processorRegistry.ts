@@ -38,7 +38,7 @@ export interface ChainModuleInstance {
     fixed?: boolean;
     expanded?: boolean;
     viewMode?: 'visual' | 'numeric';
-    params: Record<string, number>;
+    params: Record<string, number | string>;
 }
 
 export interface DspProcessorDef {
@@ -48,7 +48,7 @@ export interface DspProcessorDef {
     addable: boolean;
     meterKind: 'none' | 'peak' | 'gr_db';
     params: ProcessorParamDef[];
-    defaultParams(): Record<string, number>;
+    defaultParams(): Record<string, number | string>;
     createModule(id: string, name?: string, overrides?: Partial<ChainModuleInstance>): ChainModuleInstance;
 }
 
@@ -92,12 +92,15 @@ function buildProcessorDef(raw: any): DspProcessorDef {
         addable: Boolean(raw.addable),
         meterKind: (raw.meterKind || 'none') as 'none' | 'peak' | 'gr_db',
         params,
-        defaultParams(): Record<string, number> {
-            const out: Record<string, number> = {};
+        defaultParams(): Record<string, number | string> {
+            const out: Record<string, number | string> = {};
             if (type === 'gain') {
                 out.gain = 1.0;
                 out.gain_db = 0.0;
                 return out;
+            }
+            if (type === 'convolver') {
+                out.ir_id = '';
             }
             for (const p of params) {
                 out[p.key] = p.defaultValue;
@@ -197,7 +200,14 @@ export function getUserFxStages(chain: unknown): UserFxStageEntry[] {
 
 export function getChainStructureSignature(chain: unknown): string {
     return getUserFxStages(chain)
-        .map(entry => `${entry.stageIndex}:${entry.def.type}:${entry.module.id}`)
+        .map(entry => {
+            const base = `${entry.stageIndex}:${entry.def.type}:${entry.module.id}`;
+            if (entry.def.type === 'convolver') {
+                const irId = String((entry.module.params as any)?.ir_id || '');
+                return `${base}:${irId}`;
+            }
+            return base;
+        })
         .join('|');
 }
 

@@ -19,7 +19,6 @@ export interface LibraryFile {
     folder?: string | null;
     is_external?: boolean;
     reference_id?: number | string;
-    favourite?: boolean;
     stems?: any[];
     is_valid_length?: boolean;
     length_variance?: number;
@@ -33,15 +32,15 @@ export interface LibraryBpmUpdateResult {
     updated: boolean;
 }
 
-export type LibraryMetadataProposalField = 'key' | 'bpm' | 'favourite';
+export type LibraryMetadataProposalField = 'key' | 'bpm';
 
 export interface LibraryMetadataProposal {
     id: number;
     asset_ref: string;
     absolute_path: string;
     field: LibraryMetadataProposalField;
-    proposed_value: string | number | boolean;
-    previous_value?: string | number | boolean | null;
+    proposed_value: string | number;
+    previous_value?: string | number | null;
     source_node_id?: number | null;
     status: 'pending' | 'accepted' | 'rejected';
     created_at: string;
@@ -53,8 +52,8 @@ export async function submitLibraryMetadataProposal(input: {
     filepath: string;
     fileId?: number | string | null;
     field: LibraryMetadataProposalField;
-    value: string | number | boolean;
-    previousValue?: string | number | boolean | null;
+    value: string | number;
+    previousValue?: string | number | null;
     sourceNodeId?: number | null;
 }): Promise<LibraryMetadataProposal> {
     const files = await resolveLibraryAssets([{

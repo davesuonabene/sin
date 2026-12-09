@@ -35,14 +35,18 @@ def read_item_waveform(
     resolution: int = Query(default=1200, ge=64, le=10_000),
     start_frame: int | None = Query(default=None, ge=0),
     end_frame: int | None = Query(default=None, ge=0),
-    db: Session = Depends(database.get_db),
 ):
-    item = crud.get_item(db, item_id)
-    if not item:
-        raise HTTPException(status_code=404, detail="Item not found")
+    with database.SessionLocal() as db:
+        item = crud.get_item(db, item_id)
+        if not item:
+            raise HTTPException(status_code=404, detail="Item not found")
+        try:
+            audio_path = media_editor._audio_path(item)
+        except ValueError as exc:
+            _bad_request(exc)
     try:
         return media_editor.waveform_for_path(
-            media_editor._audio_path(item),
+            audio_path,
             resolution,
             start_frame,
             end_frame,
@@ -58,10 +62,13 @@ def read_stem_waveform(
     resolution: int = Query(default=1200, ge=64, le=10_000),
     start_frame: int | None = Query(default=None, ge=0),
     end_frame: int | None = Query(default=None, ge=0),
-    db: Session = Depends(database.get_db),
 ):
+    with database.SessionLocal() as db:
+        try:
+            path = media_editor.multitrack_stem_path(db, item_id, stem_index)
+        except ValueError as exc:
+            _bad_request(exc)
     try:
-        path = media_editor.multitrack_stem_path(db, item_id, stem_index)
         return media_editor.waveform_for_path(path, resolution, start_frame, end_frame)
     except ValueError as exc:
         _bad_request(exc)

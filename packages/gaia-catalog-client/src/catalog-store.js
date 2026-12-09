@@ -10,8 +10,8 @@
 
 const IDB_NAME = 'gaia_catalog_cache_v1';
 const IDB_STORE = 'snapshots';
-const SCHEMA_VERSION = 'gaia-catalog-v1';
-const CACHE_FORMAT_VERSION = 2;
+const SCHEMA_VERSION = 'gaia-catalog-v2';
+const CACHE_FORMAT_VERSION = 4;
 const CONTAINER_TYPES = new Set(['folder', 'collection', 'multitrack', 'zoom_h4', 'project']);
 
 function effectiveCatalogType(item) {
@@ -126,23 +126,21 @@ function unpackRow(row, tagsMap) {
     const bpm = row[11] ?? null;
     const key = row[12] ?? null;
     const isLoop = row[13] ?? null;
-    const favourite = Boolean(row[14]);
-    const durationSeconds = row[15] ?? null;
-    const sourceKind = row[16] ?? null;
-    const sourcePath = row[17] ?? null;
-    const projectKind = row[18] ?? null;
-    const editorEngine = row[19] ?? null;
-    const contentCount = row[20] ?? null;
-    const tagIds = Array.isArray(row[21]) ? row[21] : [];
-    const audioMeta = row[22] && typeof row[22] === 'object' ? row[22] : null;
-    const extra = row[23] && typeof row[23] === 'object' ? row[23] : null;
+    const durationSeconds = row[14] ?? null;
+    const sourceKind = row[15] ?? null;
+    const sourcePath = row[16] ?? null;
+    const projectKind = row[17] ?? null;
+    const editorEngine = row[18] ?? null;
+    const contentCount = row[19] ?? null;
+    const tagIds = Array.isArray(row[20]) ? row[20] : [];
+    const audioMeta = row[21] && typeof row[21] === 'object' ? row[21] : null;
+    const extra = row[22] && typeof row[22] === 'object' ? row[22] : null;
 
     const tags = tagIds.length
         ? tagIds.map((tid) => tagsMap[String(tid)]).filter(Boolean)
         : [];
 
     const attributes = {};
-    if (favourite) attributes.favourite = true;
     if (extra?.is_folder) attributes.is_folder = true;
     if (extra?.folder) attributes.folder = extra.folder;
     if (extra?.profile_id) attributes.profile_id = extra.profile_id;
@@ -175,7 +173,6 @@ function unpackRow(row, tagsMap) {
         bpm,
         key,
         is_loop: isLoop,
-        favourite,
         duration_seconds: durationSeconds,
         source_kind: sourceKind,
         source_path: sourcePath,
@@ -198,6 +195,11 @@ function unpackRow(row, tagsMap) {
         stems: extra?.stems || undefined,
         is_valid_length: extra?.is_valid_length,
         length_variance: extra?.length_variance,
+        lufs_integrated: extra?.lufs_integrated ?? null,
+        lufs_short_term_max: extra?.lufs_short_term_max ?? null,
+        lufs_momentary_max: extra?.lufs_momentary_max ?? null,
+        lufs_median: extra?.lufs_median ?? null,
+        true_peak_dbtp: extra?.true_peak_dbtp ?? null,
         streamable: type === 'audio' || type === 'track' || type === 'sample' || type === 'video',
         _search: '',
     };
@@ -490,11 +492,6 @@ export class GaiaCatalogStore {
             item.attributes = { ...updates.attributes };
         }
         if (updates.title) item.name = updates.title;
-        if (updates.favourite !== undefined) {
-            item.favourite = Boolean(updates.favourite);
-            if (!item.attributes) item.attributes = {};
-            item.attributes.favourite = item.favourite;
-        }
         if (Array.isArray(updates.tags)) {
             item.tags = updates.tags.map((t) => (typeof t === 'string' ? t : t?.name)).filter(Boolean);
         }
@@ -730,7 +727,7 @@ export class GaiaCatalogStore {
      * Returns `{ matchingItemIds: Set<number>, matchingBranchIds: Set<number> }`
      * where `matchingBranchIds` includes every ancestor container leading to a match.
      */
-    computeFilterMatches({ roots, query = '', selectedTypes = null, selectedTags = null, onlyFavourites = false }) {
+    computeFilterMatches({ roots, query = '', selectedTypes = null, selectedTags = null }) {
         const cleanQuery = String(query || '').trim().toLowerCase();
         const tokens = cleanQuery ? cleanQuery.split(/\s+/).filter(Boolean) : [];
         const hasTypes = Boolean(selectedTypes && selectedTypes.size > 0);
@@ -741,7 +738,6 @@ export class GaiaCatalogStore {
         const matchingBranchIds = new Set();
 
         const matchesSelf = (item) => {
-            if (onlyFavourites && !item.favourite) return false;
             if (hasTypes) {
                 const effType = effectiveCatalogType(item);
                 if (effType === 'sample_pack') {

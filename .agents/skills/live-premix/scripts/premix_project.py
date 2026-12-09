@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
-"""Closed-loop live multitrack Pre-Mix calibration engine (v4.0) for GAIA/SIN projects.
+"""Closed-loop live multitrack Pre-Mix calibration engine (v4.1) for GAIA/SIN projects.
 
-Implements the `live-premix` v4.0 selectable-jam schema:
+NOTE: For promoting a calibrated reference snapshot (e.g. Dekap Track 11) and extending
+across projects/vaults, prefer `promote_reference_mix.py` (v4.1).
+
+Implements the `live-premix` v4.1 selectable-jam schema:
   - Safety GAIA checkpoint before any edit
+  - Strict Stem (`ch-*`) vs Group Bus (`grp-*`) separation (no clippers/limiters on stems)
   - Never auto-mutes Guitar (human-only decision)
-  - Topology: Overhead L/R -> OHs sub-bus -> grp-drums; Utility stereo pan (-0.5/+0.5)
-    with track pan = 0.0; Mono Utility + Compressor on Keys; Master Soft Clipper -> -1.0 dB Safety Limiter
-  - Drastic all-rounder Base graph (Kick Body Restore, fuller Bass/Keys foundation, heavy Vocal/Brass/Flute
-    channel compression + Vocals Bus Glue)
-  - Minimal per-snapshot deltas: Sample Pre/Post Gain + crops only (zero channel/bus overrides; idle bleed-only
-    vocal mics tucked cleanly on Sample gain)
-  - Full numeric QA telemetry (optional `--inspect-song` detail)
+  - Topology: Overheads -> `grp-ohs` (`pre +1.5, comp thr -35, post -7.0/-8.5`) -> `grp-drums`
+    with Utility stereo pan (-0.5/+0.5, track pan = 0.0); Mono Utility + Comp on Keys
+  - Generalized Base: Kick Peak Controller comp (`4:1, 2.8/80 ms, thr -7`), Drum Bus start
+    Soft Clipper (`mode 1, ceil -6.8, soft 0.9`), broad LowShelf (-1.5 dB) on Drums/Melodics,
+    calmer Bass/Guitar/OH staging, Rimshot sample-gain cap (`<= +10 dB`)
+  - Minimal per-snapshot deltas: Sample Pre/Post Gain + crops (+ Vocal-Bus silence auto-mute)
 """
 
 from __future__ import annotations
@@ -94,9 +97,11 @@ ROLE_SPECS: dict[str, dict[str, Any]] = {
         "steep_hpf": False,
         "lpf_hz": 8500.0,
         "search_zones": [(115.0, 480.0), (800.0, 3200.0)],
-        "peak_tame": False,
+        "peak_tame": True,
         "is_drum_punch": True,
         "sample_target_rms_db": -28.0,
+        "max_gain_db": 12.0,
+        "fixed_comp": dict(threshold_db=-7.0, ratio=4.0, attack_ms=2.8, release_ms=80.0, knee_db=3.0, makeup_db=0.0, mix=100.0),
         "mix_offset_db": 0.5,
     },
     "snare": {
@@ -107,9 +112,10 @@ ROLE_SPECS: dict[str, dict[str, Any]] = {
         "search_zones": [(260.0, 850.0), (1400.0, 3400.0), (4000.0, 8500.0)],
         "peak_tame": True,
         "is_drum_punch": True,
-        "sample_target_rms_db": -23.7,
+        "sample_target_rms_db": -24.5,
+        "max_gain_db": 10.0,
         "comp_cfg": dict(ratio=5.0, attack_ms=12.0, release_ms=70.0, knee_db=2.5, target_gr_db=5.5),
-        "mix_offset_db": -5.0,
+        "mix_offset_db": -4.5,
     },
     "snare_bottom": {
         "hpf_range": (210.0, 260.0, 0.71),
@@ -160,8 +166,9 @@ ROLE_SPECS: dict[str, dict[str, Any]] = {
         "search_zones": [(420.0, 1100.0), (3500.0, 7500.0)],
         "peak_tame": False,
         "bleed_mic": True,
-        "sample_target_rms_db": -31.0,
-        "mix_offset_db": -2.5,
+        "max_gain_db": 10.0,
+        "sample_target_rms_db": -31.5,
+        "mix_offset_db": -3.0,
     },
     "overhead_mono": {
         "hpf_range": (300.0, 380.0, 0.43),
@@ -170,8 +177,9 @@ ROLE_SPECS: dict[str, dict[str, Any]] = {
         "search_zones": [(420.0, 1100.0), (3500.0, 7500.0)],
         "peak_tame": False,
         "bleed_mic": True,
-        "sample_target_rms_db": -31.0,
-        "mix_offset_db": -2.5,
+        "max_gain_db": 10.0,
+        "sample_target_rms_db": -31.5,
+        "mix_offset_db": -3.0,
     },
     "perc": {
         "hpf_range": (140.0, 200.0, 0.71),
@@ -188,7 +196,8 @@ ROLE_SPECS: dict[str, dict[str, Any]] = {
         "lpf_hz": 5500.0,
         "search_zones": [(130.0, 420.0), (700.0, 2500.0)],
         "peak_tame": True,
-        "sample_target_rms_db": -23.6,
+        "max_gain_db": 8.0,
+        "sample_target_rms_db": -25.0,
         "comp_cfg": dict(ratio=4.2, attack_ms=19.4, release_ms=95.0, knee_db=3.5, target_gr_db=5.5),
         "mix_offset_db": -1.0,
     },
@@ -198,8 +207,9 @@ ROLE_SPECS: dict[str, dict[str, Any]] = {
         "lpf_hz": 9500.0,
         "search_zones": [(170.0, 520.0), (1800.0, 5500.0)],
         "peak_tame": False,
-        "sample_target_rms_db": -25.0,
-        "mix_offset_db": -5.0,
+        "max_gain_db": 8.0,
+        "sample_target_rms_db": -26.5,
+        "mix_offset_db": -6.0,
     },
     "keys": {
         "hpf_range": (95.0, 135.0, 0.71),
@@ -207,7 +217,7 @@ ROLE_SPECS: dict[str, dict[str, Any]] = {
         "lpf_hz": None,
         "search_zones": [(170.0, 520.0), (1200.0, 3400.0), (3500.0, 8000.0)],
         "peak_tame": True,
-        "sample_target_rms_db": -28.2,
+        "sample_target_rms_db": -27.0,
         "comp_cfg": dict(ratio=4.0, attack_ms=10.0, release_ms=100.0, knee_db=3.0, target_gr_db=4.5),
         "mix_offset_db": 0.0,
     },
@@ -217,7 +227,7 @@ ROLE_SPECS: dict[str, dict[str, Any]] = {
         "lpf_hz": None,
         "search_zones": [(300.0, 900.0), (1800.0, 5500.0)],
         "peak_tame": True,
-        "sample_target_rms_db": -22.5,
+        "sample_target_rms_db": -20.5,
         "comp_cfg": dict(ratio=3.5, attack_ms=4.0, release_ms=95.0, knee_db=5.0, target_gr_db=6.0),
         "mix_offset_db": -4.0,
     },
@@ -227,7 +237,7 @@ ROLE_SPECS: dict[str, dict[str, Any]] = {
         "lpf_hz": None,
         "search_zones": [(170.0, 480.0), (900.0, 2500.0), (2800.0, 7500.0)],
         "peak_tame": True,
-        "sample_target_rms_db": -20.5,
+        "sample_target_rms_db": -19.5,
         "comp_cfg": dict(ratio=3.5, attack_ms=8.0, release_ms=95.0, knee_db=5.0, target_gr_db=6.0),
         "mix_offset_db": -5.0,
     },
@@ -237,7 +247,7 @@ ROLE_SPECS: dict[str, dict[str, Any]] = {
         "lpf_hz": None,
         "search_zones": [(170.0, 480.0), (900.0, 2500.0), (2800.0, 7500.0)],
         "peak_tame": True,
-        "sample_target_rms_db": -22.5,
+        "sample_target_rms_db": -20.5,
         "comp_cfg": dict(ratio=3.5, attack_ms=2.0, release_ms=95.0, knee_db=5.0, target_gr_db=6.0),
         "mix_offset_db": -4.0,
     },
@@ -1145,8 +1155,11 @@ def calibrate_project_premix(
     multi_melodic_trim_db = -round_half_db(clamp((n_live_melodic_non_bass - 1) * 0.4, 0.0, 1.0)) if n_live_melodic_non_bass >= 2 else 0.0
 
     # Helper: split desired sample input gain across Sample node's native Post Gain (+ Pre Gain if > +12 dB)
-    def _split_sample_gain(total_db: float, bleed_mic: bool) -> tuple[float, float, float, bool]:
-        max_total = GAIN_MAX_DB if bleed_mic else (GAIN_MAX_DB * 2.0)
+    def _split_sample_gain(total_db: float, bleed_mic: bool, max_gain_db: float | None = None) -> tuple[float, float, float, bool]:
+        if max_gain_db is not None:
+            max_total = float(max_gain_db)
+        else:
+            max_total = GAIN_MAX_DB if bleed_mic else (GAIN_MAX_DB * 2.0)
         clamped = round_half_db(clamp(total_db, GAIN_MIN_DB, max_total))
         capped = total_db > max_total + 0.25
         if clamped <= GAIN_MAX_DB:
@@ -1157,7 +1170,9 @@ def calibrate_project_premix(
 
     # 3. Stage 1 (Sample node -> role input target RMS) + Clean-up EQ precomputation
     used_groups = sorted({st["group"] for st in stems}, key=lambda g: ("drums", "melodics", "vocals").index(g))
-    has_ohs_bus = any(not st["is_dead"] and st["role"] in ("overhead", "overhead_mono") for st in stems)
+    oh_count = sum(1 for st in stems if not st["is_dead"] and st["role"] in ("overhead", "overhead_mono"))
+    has_ohs_bus = oh_count > 0
+    ohs_post_db = -8.5 if oh_count >= 3 else -7.0
     sample_stage_cache: dict[str, dict[str, Any]] = {}
     for st in stems:
         if st["is_dead"]:
@@ -1174,7 +1189,9 @@ def calibrate_project_premix(
             p99_ceil - raw_lvl["peak_p99_db"],
             (-1.5) - raw_lvl["peak_db"],
         )
-        s_pre_db, s_post_db, s_tot_db, s_capped = _split_sample_gain(want_s_gain, bool(rspec.get("bleed_mic", False)))
+        s_pre_db, s_post_db, s_tot_db, s_capped = _split_sample_gain(
+            want_s_gain, bool(rspec.get("bleed_mic", False)), rspec.get("max_gain_db")
+        )
         x_staged = (raw_x * db_to_lin(s_tot_db)).astype(np.float32)
         staged_lvl = measure_active_levels(x_staged, sr)
 
@@ -1236,7 +1253,11 @@ def calibrate_project_premix(
             ch_pre_db = 0.0
             x_into_comp = post_eq_x
 
-            if bool(rspec.get("peak_tame", False)):
+            if rspec.get("fixed_comp"):
+                comp_params = dict(rspec["fixed_comp"])
+                x_post_comp, p995_gr, _ = apply_fast_comp(x_into_comp, sr, comp_params)
+                comp_qa = {"gr_p995_db": p995_gr, "gr_max_db": p995_gr, "makeup_db": float(comp_params.get("makeup_db", 0.0)), "threshold_db": comp_params["threshold_db"]}
+            elif bool(rspec.get("peak_tame", False)):
                 punch_bias = 0.5 if role == "snare" else 0.0
                 comp_params, x_post_comp, comp_qa = solve_comp_closed_loop(
                     x_into_comp, sr, rspec["comp_cfg"], punch_makeup_bias=punch_bias,
@@ -1324,16 +1345,19 @@ def calibrate_project_premix(
             gspec = GROUP_BUS_SPECS[g]
             p = {
                 "b1_enabled": 1, "b1_type": 0, "b1_freq": gspec["hpf_hz"], "b1_gain": 0.0, "b1_q": gspec["hpf_q"],
-                "b2_enabled": 0, "b2_type": 2, "b2_freq": 190.0, "b2_gain": 0.0, "b2_q": 1.15,
-                "b3_enabled": 0, "b3_type": 2, "b3_freq": 4300.0, "b3_gain": 0.0, "b3_q": 0.80,
+                "b2_enabled": 0, "b2_type": 1, "b2_freq": 110.0, "b2_gain": 0.0, "b2_q": 0.65,
+                "b3_enabled": 0, "b3_type": 2, "b3_freq": 165.0, "b3_gain": 0.0, "b3_q": 1.15,
                 "b4_enabled": 0, "b4_type": 4, "b4_freq": 8000.0, "b4_gain": 0.0, "b4_q": 0.71,
             }
-            # Clean Drum Bus low-mid mud trim ONLY (ZERO muddy 90 Hz bus boosts!)
-            if g == "drums" and drum_bus_mud_cut > 0.25:
-                p.update({
-                    "b2_enabled": 1, "b2_type": 2, "b2_freq": 190.0,
-                    "b2_gain": -round_half_db(clamp(drum_bus_mud_cut, 0.5, 3.5)), "b2_q": 1.15,
-                })
+            if g == "drums":
+                p.update({"b2_enabled": 1, "b2_type": 1, "b2_freq": 115.0, "b2_gain": -1.5, "b2_q": 0.65})
+                if drum_bus_mud_cut > 0.25:
+                    p.update({
+                        "b3_enabled": 1, "b3_type": 2, "b3_freq": 165.0,
+                        "b3_gain": -round_half_db(clamp(drum_bus_mud_cut, 0.5, 3.5)), "b3_q": 1.15,
+                    })
+            elif g == "melodics":
+                p.update({"b2_enabled": 1, "b2_type": 1, "b2_freq": 110.0, "b2_gain": -1.5, "b2_q": 0.65})
             return p
 
         def _sim_buses_master(
@@ -1364,18 +1388,25 @@ def calibrate_project_premix(
                     bus_sums[st["group"]][1] += sig_r
 
             if has_ohs_bus and oh_present and "drums" in bus_sums:
-                oh_pre = oh_sum * db_to_lin(2.4)
+                oh_pre = oh_sum * db_to_lin(1.5)
                 oh_comp, _, _ = apply_fast_comp(
-                    oh_pre, sr, {"threshold_db": -38.0, "ratio": 4.0, "attack_ms": 10.0, "release_ms": 100.0, "knee_db": 3.0, "makeup_db": 0.0, "mix": 100.0},
+                    oh_pre, sr, {"threshold_db": -35.0, "ratio": 4.0, "attack_ms": 10.0, "release_ms": 100.0, "knee_db": 3.0, "makeup_db": 0.0, "mix": 100.0},
                 )
-                bus_sums["drums"] += oh_comp * db_to_lin(-6.2)
+                bus_sums["drums"] += oh_comp * db_to_lin(ohs_post_db)
 
             res_comps: dict[str, dict[str, Any]] = {}
             b_qa: dict[str, dict[str, Any]] = {}
             master_sum = np.zeros((2, n_samp), dtype=np.float32)
             for g in used_groups:
                 gspec = GROUP_BUS_SPECS[g]
-                bx = _EQ_PROC.process(bus_sums[g], _bus_eq_for(g), sample_rate=sr)
+                bx_in = bus_sums[g]
+                if g == "drums":
+                    bx_in = _CLIP_PROC.process(
+                        bx_in,
+                        {"mode": 1, "drive_db": 0.0, "ceiling_db": -6.8, "softness": 0.9, "output_db": 0.0},
+                        sample_rate=sr,
+                    )
+                bx = _EQ_PROC.process(bx_in, _bus_eq_for(g), sample_rate=sr)
                 if float(np.max(np.abs(bx))) < 1e-5:
                     cp = {
                         "threshold_db": -18.0, "ratio": gspec["comp"]["ratio"],
@@ -1405,7 +1436,7 @@ def calibrate_project_premix(
 
             master_clipped = _CLIP_PROC.process(
                 master_sum,
-                {"mode": 1, "drive_db": 9.6, "ceiling_db": 0.0, "softness": 0.67, "output_db": 0.0},
+                {"mode": 1, "drive_db": 9.4, "ceiling_db": 0.0, "softness": 0.70, "output_db": 0.0},
                 sample_rate=sr,
             )
             m_lvl = measure_active_levels(master_clipped, sr)
@@ -1600,16 +1631,16 @@ def calibrate_project_premix(
                 "chain": [
                     {
                         "enabled": True, "fixed": True, "id": "pre_gain_ohs", "name": "Pre Gain",
-                        "params": {"gain": db_to_lin(2.4), "gain_db": 2.4}, "type": "gain",
+                        "params": {"gain": db_to_lin(1.5), "gain_db": 1.5}, "type": "gain",
                     },
                     {
                         "enabled": True, "id": "comp_ohs", "name": "Compressor",
-                        "params": {"attack_ms": 10.0, "knee_db": 3.0, "makeup_db": 0.0, "mix": 100.0, "ratio": 4.0, "release_ms": 100.0, "threshold_db": -38.0},
+                        "params": {"attack_ms": 10.0, "knee_db": 3.0, "makeup_db": 0.0, "mix": 100.0, "ratio": 4.0, "release_ms": 100.0, "threshold_db": -35.0},
                         "type": "comp",
                     },
                     {
                         "enabled": True, "fixed": True, "id": "post_gain_ohs", "name": "Post Gain",
-                        "params": {"gain": db_to_lin(-6.2), "gain_db": -6.2}, "type": "gain",
+                        "params": {"gain": db_to_lin(ohs_post_db), "gain_db": float(ohs_post_db)}, "type": "gain",
                     },
                 ],
                 "color": COLORS["drums"],
@@ -1626,29 +1657,38 @@ def calibrate_project_premix(
         grp_id = f"grp-{g}"
         beq = bus_eq_fn(g)
         beq_name = "Bus HPF / Mud" if (g == "drums" and beq.get("b2_enabled")) else "Bus HPF"
+        grp_chain: list[dict[str, Any]] = [
+            {
+                "enabled": True, "fixed": True, "id": f"pre_gain_{g}", "name": "Pre Gain",
+                "params": {"gain": 1.0, "gain_db": 0.0}, "type": "gain",
+            },
+        ]
+        if g == "drums":
+            grp_chain.append({
+                "enabled": True, "id": "clipper_drums", "name": "Soft Clipper",
+                "params": {"ceiling_db": -6.8, "drive_db": 0.0, "mode": 1, "output_db": 0.0, "softness": 0.9},
+                "type": "clipper",
+            })
+        grp_chain.extend([
+            {
+                "enabled": True, "id": f"bus_eq_{g}", "name": beq_name,
+                "params": beq, "type": "param_eq",
+            },
+            {
+                "enabled": True, "id": f"bus_comp_{g}", "name": "Bus Glue",
+                "params": base_bus_comps[g], "type": "comp",
+            },
+            {
+                "enabled": True, "fixed": True, "id": f"post_gain_{g}", "name": "Post Gain",
+                "params": {"gain": 1.0, "gain_db": 0.0}, "type": "gain",
+            },
+        ])
         nodes.append({
             "id": grp_id,
             "name": gspec["label"],
             "type": "track",
             "properties": {
-                "chain": [
-                    {
-                        "enabled": True, "fixed": True, "id": f"pre_gain_{g}", "name": "Pre Gain",
-                        "params": {"gain": 1.0, "gain_db": 0.0}, "type": "gain",
-                    },
-                    {
-                        "enabled": True, "id": f"bus_eq_{g}", "name": beq_name,
-                        "params": beq, "type": "param_eq",
-                    },
-                    {
-                        "enabled": True, "id": f"bus_comp_{g}", "name": "Bus Glue",
-                        "params": base_bus_comps[g], "type": "comp",
-                    },
-                    {
-                        "enabled": True, "fixed": True, "id": f"post_gain_{g}", "name": "Post Gain",
-                        "params": {"gain": 1.0, "gain_db": 0.0}, "type": "gain",
-                    },
-                ],
+                "chain": grp_chain,
                 "color": COLORS[g],
                 "color_is_custom": True,
                 "node_name": gspec["label"],
@@ -1671,7 +1711,7 @@ def calibrate_project_premix(
                 },
                 {
                     "enabled": True, "id": "clipper_master", "name": "Clipper",
-                    "params": {"ceiling_db": 0.0, "drive_db": 9.6, "mode": 1, "output_db": 0.0, "softness": 0.67},
+                    "params": {"ceiling_db": 0.0, "drive_db": 9.4, "mode": 1, "output_db": 0.0, "softness": 0.70},
                     "type": "clipper",
                 },
                 {
@@ -1792,7 +1832,9 @@ def calibrate_project_premix(
                         p99_ceil - raw_sx_lvl["peak_p99_db"],
                         (-1.5) - raw_sx_lvl["peak_db"],
                     )
-                    cand_pre, cand_post, cand_tot, _ = _split_sample_gain(want_s, bool(rspec.get("bleed_mic", False)))
+                    cand_pre, cand_post, cand_tot, _ = _split_sample_gain(
+                        want_s, bool(rspec.get("bleed_mic", False)), rspec.get("max_gain_db")
+                    )
                     if abs(cand_tot - base_s_tot) >= 0.5:
                         use_s_pre, use_s_post, use_s_tot = cand_pre, cand_post, cand_tot
 

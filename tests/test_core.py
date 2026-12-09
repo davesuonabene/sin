@@ -1006,7 +1006,7 @@ class TestRenderExportResolution(unittest.TestCase):
     def test_dsp_processor_registry_and_passthrough(self):
         from ermes.py.compiler import KNOWN_FX_TYPES
 
-        expected_types = frozenset({"gain", "param_eq", "comp", "clipper", "limiter", "utility"})
+        expected_types = frozenset({"gain", "param_eq", "comp", "clipper", "limiter", "utility", "noise_gate", "convolver"})
         self.assertEqual(PROCESSOR_REGISTRY.types(), expected_types)
         self.assertEqual(KNOWN_FX_TYPES, expected_types)
         proc = PROCESSOR_REGISTRY.get("gain")
@@ -1016,6 +1016,9 @@ class TestRenderExportResolution(unittest.TestCase):
         buf = np.ones((2, 32), dtype=np.float32) * 0.5
         out = process_chain(buf, [{"type": "unregistered_noop", "params": {"x": 1}}, {"type": "gain", "params": {"gain": 0.5}}], sample_rate=48000)
         np.testing.assert_allclose(out, 0.25, atol=1e-6)
+
+        ng_pass = process_chain(buf, [{"type": "noise_gate", "params": {"floor_db": 0.0}}], sample_rate=48000)
+        np.testing.assert_allclose(ng_pass, buf, atol=1e-6)
 
         st_buf = np.stack([np.full(16, 0.8, dtype=np.float32), np.full(16, 0.2, dtype=np.float32)], axis=0)
         mid_out = process_chain(st_buf, [{"type": "utility", "params": {"mode": 5}}], sample_rate=48000)

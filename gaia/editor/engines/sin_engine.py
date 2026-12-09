@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+from datetime import datetime, timezone
 import math
 import os
 from pathlib import Path
@@ -12,7 +13,7 @@ import uuid
 
 from core import portable_paths
 from ermes.py.compiler import compute_auto_layout_positions
-from ermes.py.snapshot import SNAPSHOT_FORMAT, validate_snapshot
+from ermes.py.snapshot import SNAPSHOT_FORMAT, apply_snapshot, validate_snapshot
 import soundfile as sf
 from sqlalchemy.orm import Session
 
@@ -747,6 +748,9 @@ class SinEditorEngine(EditorEngine):
         else:
             merged.setdefault("active_snapshot_id", None)
 
+        if "extracted_from" in incoming_data and incoming_data["extracted_from"] is not None:
+            merged["extracted_from"] = copy.deepcopy(incoming_data["extracted_from"])
+
         # For portable vaults, normalize sample node filepaths to project-relative or portable URIs
         proj_vault = vaults.get_vault(db, project.vault_id) if project.vault_id else None
         if proj_vault and getattr(proj_vault, "is_portable", False):
@@ -806,6 +810,109 @@ class SinEditorEngine(EditorEngine):
         )
         return merged
 
+    def extract_snapshot_to_project(
+        self,
+        db: Session,
+        project: models.ProjectItem,
+        snapshot_id: str,
+        *,
+        name: str | None = None,
+    ) -> models.ProjectItem:
+        """Bake a cut snapshot into a standalone SIN project in the same folder."""
+        from ... import portable_vaults
+        from .. import checkpoints, session_service
+
+        stored = project_manifest.read_project_session(project)
+        existing_data = dict((stored or {}).get("data") or {})
+        base_graph = existing_data.get("graph")
+        if not isinstance(base_graph, dict) or base_graph.get("format") != "sin-graph":
+            raise ValueError("Project does not have a valid SIN graph")
+
+        snapshots = existing_data.get("snapshots") or []
+        snapshot = next(
+            (s for s in snapshots if isinstance(s, dict) and s.get("id") == snapshot_id),
+            None,
+        )
+        if not snapshot:
+            raise ValueError("Snapshot not found")
+
+        project_title = getattr(project, "title", None) or Path(project.absolute_path).name
+        snap_label = str(snapshot.get("label") or snapshot_id).strip() or snapshot_id
+        target_name = (name or "").strip() or f"{project_title} - {snap_label}"
+
+        baked_graph = apply_snapshot(base_graph, snapshot)
+        initial_session = {
+            "engine": self.engine_id,
+            "schema_version": 1,
+            "data": {
+                "graph": baked_graph,
+                "workspace": None,
+                "snapshots": [],
+                "active_snapshot_id": None,
+                "extracted_from": {
+                    "project_id": project.id,
+                    "project_title": project_title,
+                    "snapshot_id": snapshot_id,
+                    "snapshot_label": snap_label,
+                    "extracted_at": datetime.now(timezone.utc).isoformat(),
+                },
+            },
+        }
+
+        source_item_ids: list[int] = []
+        seen_ids: set[int] = set()
+        for ref in reference_service.list_references(db, project.id):
+            if getattr(ref, "relation_kind", "use") in {"derived", "supersedes"}:
+                continue
+            item = db.query(models.Item).filter(models.Item.id == ref.to_item_id).first()
+            if item and (isinstance(item, models.MultitrackItem) or item.type in AUDIO_TYPES):
+                if item.id not in seen_ids:
+                    source_item_ids.append(item.id)
+                    seen_ids.add(item.id)
+        for child in sorted(project.children or [], key=lambda value: value.absolute_path.casefold()):
+            if (isinstance(child, models.MultitrackItem) or child.type in AUDIO_TYPES) and child.id not in seen_ids:
+                source_item_ids.append(child.id)
+                seen_ids.add(child.id)
+
+        if source_item_ids:
+            created = project_service.create_from_items(
+                db,
+                source_item_ids,
+                "single",
+                target_name,
+                "project",
+                project.vault_id,
+                move_files=False,
+                parent_id=project.parent_id,
+                project_kind=getattr(project, "project_kind", "audio"),
+                editor_engine=self.engine_id,
+                initial_session=initial_session,
+            )
+            new_project = created[0]
+        else:
+            new_project = project_service.create_project(
+                db,
+                target_name,
+                "project",
+                project.vault_id,
+                parent_id=project.parent_id,
+                project_kind=getattr(project, "project_kind", "audio"),
+                editor_engine=self.engine_id,
+            )
+            session_service.initialize_project_session_on_create(
+                db,
+                new_project,
+                initial_session=initial_session,
+            )
+
+        checkpoints.create_checkpoint(
+            db,
+            new_project.id,
+            label=f"Extracted baseline ({project_title} - {snap_label})",
+        )
+        portable_vaults.sync_after_mutation(db, project.vault_id)
+        return new_project
+
     def delete_snapshot(
         self,
         db: Session,
@@ -828,6 +935,109 @@ class SinEditorEngine(EditorEngine):
             {"engine": self.engine_id, "schema_version": 1, "data": merged},
         )
         return merged
+
+    def extract_snapshot_to_project(
+        self,
+        db: Session,
+        project: models.ProjectItem,
+        snapshot_id: str,
+        *,
+        name: str | None = None,
+    ) -> models.ProjectItem:
+        """Bake a cut snapshot into a standalone SIN project in the same folder."""
+        from ... import portable_vaults
+        from .. import checkpoints, session_service
+
+        stored = project_manifest.read_project_session(project)
+        existing_data = dict((stored or {}).get("data") or {})
+        base_graph = existing_data.get("graph")
+        if not isinstance(base_graph, dict) or base_graph.get("format") != "sin-graph":
+            raise ValueError("Project does not have a valid SIN graph")
+
+        snapshots = existing_data.get("snapshots") or []
+        snapshot = next(
+            (s for s in snapshots if isinstance(s, dict) and s.get("id") == snapshot_id),
+            None,
+        )
+        if not snapshot:
+            raise ValueError("Snapshot not found")
+
+        project_title = getattr(project, "title", None) or Path(project.absolute_path).name
+        snap_label = str(snapshot.get("label") or snapshot_id).strip() or snapshot_id
+        target_name = (name or "").strip() or f"{project_title} - {snap_label}"
+
+        baked_graph = apply_snapshot(base_graph, snapshot)
+        initial_session = {
+            "engine": self.engine_id,
+            "schema_version": 1,
+            "data": {
+                "graph": baked_graph,
+                "workspace": None,
+                "snapshots": [],
+                "active_snapshot_id": None,
+                "extracted_from": {
+                    "project_id": project.id,
+                    "project_title": project_title,
+                    "snapshot_id": snapshot_id,
+                    "snapshot_label": snap_label,
+                    "extracted_at": datetime.now(timezone.utc).isoformat(),
+                },
+            },
+        }
+
+        source_item_ids: list[int] = []
+        seen_ids: set[int] = set()
+        for ref in reference_service.list_references(db, project.id):
+            if getattr(ref, "relation_kind", "use") in {"derived", "supersedes"}:
+                continue
+            item = db.query(models.Item).filter(models.Item.id == ref.to_item_id).first()
+            if item and (isinstance(item, models.MultitrackItem) or item.type in AUDIO_TYPES):
+                if item.id not in seen_ids:
+                    source_item_ids.append(item.id)
+                    seen_ids.add(item.id)
+        for child in sorted(project.children or [], key=lambda value: value.absolute_path.casefold()):
+            if (isinstance(child, models.MultitrackItem) or child.type in AUDIO_TYPES) and child.id not in seen_ids:
+                source_item_ids.append(child.id)
+                seen_ids.add(child.id)
+
+        if source_item_ids:
+            created = project_service.create_from_items(
+                db,
+                source_item_ids,
+                "single",
+                target_name,
+                "project",
+                project.vault_id,
+                move_files=False,
+                parent_id=project.parent_id,
+                project_kind=getattr(project, "project_kind", "audio"),
+                editor_engine=self.engine_id,
+                initial_session=initial_session,
+            )
+            new_project = created[0]
+        else:
+            new_project = project_service.create_project(
+                db,
+                target_name,
+                "project",
+                project.vault_id,
+                parent_id=project.parent_id,
+                project_kind=getattr(project, "project_kind", "audio"),
+                editor_engine=self.engine_id,
+            )
+            session_service.initialize_project_session_on_create(
+                db,
+                new_project,
+                initial_session=initial_session,
+            )
+
+        checkpoints.create_checkpoint(
+            db,
+            new_project.id,
+            label=f"Extracted baseline ({project_title} - {snap_label})",
+        )
+        portable_vaults.sync_after_mutation(db, project.vault_id)
+        return new_project
 
 
 sin_engine = SinEditorEngine()
