@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import tests.gaia_test_isolation  # noqa: F401  (must stay the first import)
 import tempfile
 import unittest
 from pathlib import Path

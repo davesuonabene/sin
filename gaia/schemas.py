@@ -269,6 +269,7 @@ class ItemLocation(BaseModel):
     title: Optional[str] = None
     filename: Optional[str] = None
     type: str
+    alias_folders: List[dict[str, Any]] = Field(default_factory=list)
 
 class MoveItemsRequest(BaseModel):
     item_ids: List[int]
@@ -448,6 +449,10 @@ class FolderPlacementRequest(BaseModel):
     source_context_ids: Optional[List[int]] = None
 
 
+class FolderUnreferenceRequest(BaseModel):
+    item_ids: List[int] = Field(default_factory=list)
+
+
 
 class FolderCreateRequest(BaseModel):
     name: str
@@ -502,7 +507,7 @@ class ProjectFromItemsRequest(BaseModel):
     initial_session: Optional[dict[str, Any]] = None
 
 
-ReferenceKind = Literal["component", "use", "derived", "supersedes"]
+ReferenceKind = Literal["component", "use", "derived", "supersedes", "alias"]
 
 
 class ItemReferenceCreate(BaseModel):
@@ -926,5 +931,30 @@ class MediaExportRequest(BaseModel):
     target_peak_db: float = -1.0
     output_format: Literal["wav", "mp3", "mp4", "mkv", "webm", "mov"] = "wav"
     destination: MediaExportDestination = Field(default_factory=MediaExportDestination)
+
+
+class TagUpdate(BaseModel):
+    name: str
+
+
+class FolderRenameRequest(BaseModel):
+    name: str
+    title_only: bool = False
+
+
+class BulkTagRequest(BaseModel):
+    item_ids: List[int] = Field(default_factory=list)
+    add: List[str] = Field(default_factory=list)
+    remove: List[str] = Field(default_factory=list)
+    set: Optional[List[str]] = None
+    recursive: bool = False
+
+
+class BulkPatchRequest(BaseModel):
+    item_ids: List[int] = Field(default_factory=list)
+    fields: ItemUpdate
+    recursive: bool = False
+    type_filter: Optional[List[str]] = None
+
 
 

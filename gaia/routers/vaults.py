@@ -1,8 +1,9 @@
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from typing import List
 
-from .. import database, mirrors, models, portable_vaults, reconciler, schemas, vaults
+from .. import crud, database, history_service, mirrors, models, portable_vaults, reconciler, schemas, vaults
 
 router = APIRouter(prefix="/vaults", tags=["vaults"])
 
@@ -115,11 +116,33 @@ def place_items_in_vault(
     vault_id: int,
     req: schemas.FolderPlacementRequest,
     db: Session = Depends(database.get_db),
+    request: Request = None,
 ):
+    before_items = [
+        {"id": it.id, "parent_id": it.parent_id, "vault_id": it.vault_id}
+        for it in db.query(models.Item).filter(models.Item.id.in_(req.item_ids or [])).all()
+    ]
     try:
-        return vaults.place_items_in_vault(db, vault_id, req.item_ids, req.mode, source_context_ids=req.source_context_ids)
+        res = vaults.place_items_in_vault(db, vault_id, req.item_ids, req.mode, source_context_ids=req.source_context_ids)
+        after_payload = {"target_vault_id": vault_id, "item_ids": res.get("item_ids", req.item_ids)}
+        if req.mode == "reference":
+            after_payload["created_item_ids"] = list(res.get("created_item_ids") or [])
+        history_service.record_op(
+            db,
+            op=req.mode,
+            summary=f"{req.mode.title()}d {len(req.item_ids)} item(s) to vault root #{vault_id}",
+            vault_id=vault_id,
+            actor=history_service.actor_from_request(request),
+            before={"items": before_items} if req.mode == "move" else {},
+            after=after_payload,
+        )
+        return res
     except portable_vaults.VaultOfflineError:
         raise
+    except crud.ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except IntegrityError as exc:
+        raise HTTPException(status_code=409, detail=f"Conflict placing items in vault: {exc.orig}") from exc
     except (ValueError, OSError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

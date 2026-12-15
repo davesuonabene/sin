@@ -424,6 +424,10 @@ def _clear_vault_local_rows(db: Session, vault_id: int) -> None:
                 )
             ).delete(synchronize_session=False)
             db.execute(models.item_tags.delete().where(models.item_tags.c.item_id.in_(batch)))
+            db.query(models.PlaylistItem).filter(models.PlaylistItem.item_id.in_(batch)).delete(synchronize_session=False)
+            db.query(models.VaultImportLog).filter(models.VaultImportLog.item_id.in_(batch)).update(
+                {models.VaultImportLog.item_id: None}, synchronize_session=False
+            )
 
     db.query(models.VaultImportLog).filter(models.VaultImportLog.vault_id == vault_id).delete(synchronize_session=False)
     db.query(models.VaultMirror).filter(models.VaultMirror.vault_id == vault_id).delete(synchronize_session=False)

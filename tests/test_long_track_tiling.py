@@ -4,6 +4,7 @@ hybrid PreampDenoise baseline, Free (-1) global bars, and native C++ LayeredTile
 
 from __future__ import annotations
 
+import tests.gaia_test_isolation  # noqa: F401  (must stay the first import)
 import os
 from pathlib import Path
 import tempfile

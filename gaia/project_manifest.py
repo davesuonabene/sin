@@ -23,7 +23,7 @@ except ImportError:  # pragma: no cover - Windows fallback
 
 from sqlalchemy.orm import Session
 
-from . import models, reference_service
+from . import crud, models, reference_service
 
 _MANIFEST_THREAD_LOCKS_GUARD = threading.Lock()
 _MANIFEST_THREAD_LOCKS: dict[str, threading.Lock] = {}
@@ -340,6 +340,7 @@ def _remove_legacy_editor_item(db: Session, project: models.ProjectItem, path: P
         for reference in relationships:
             db.delete(reference)
         db.flush()
+        crud.cleanup_item_dependents(db, [item.id], clear_references=False)
         db.delete(item)
         db.flush()
 

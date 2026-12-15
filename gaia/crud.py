@@ -2,10 +2,142 @@ import json
 import os
 import re
 import datetime
+import numbers
+from collections.abc import Iterable
 from pathlib import Path
 from sqlalchemy import delete, func, insert, or_, update
 from sqlalchemy.orm import Session, aliased, selectin_polymorphic, selectinload
 from . import models, schemas, type_registry
+
+
+class ConflictError(ValueError):
+    """Raised when an operation conflicts with an existing item or unique constraint."""
+
+
+_SQLITE_ID_CHUNK = 450
+
+
+def normalize_item_ids(item_ids: Iterable[int]) -> set[int]:
+    """Return item_ids as a set of plain ints, rejecting rows, ORM objects and strings.
+
+    Query rows look like ids but are not ids, and a caller that passes them
+    should fail loudly here instead of deep inside a cleanup statement.
+    """
+    if isinstance(item_ids, (str, bytes)) or not isinstance(item_ids, Iterable):
+        raise TypeError(
+            f"Expected an iterable of integer item ids, got {type(item_ids).__name__}"
+        )
+    normalized: set[int] = set()
+    for value in item_ids:
+        if value is None:
+            continue
+        if isinstance(value, bool) or not isinstance(value, numbers.Integral):
+            raise TypeError(
+                f"Expected integer item ids, got {type(value).__name__} ({value!r}). "
+                "Pass plain ids such as [row[0] for row in query.all()] or [item.id for item in items], "
+                "not query rows, queries or ORM objects."
+            )
+        normalized.add(int(value))
+    return normalized
+
+
+def _iter_id_chunks(item_ids: Iterable[int], chunk_size: int = _SQLITE_ID_CHUNK):
+    ordered = sorted(normalize_item_ids(item_ids))
+    for idx in range(0, len(ordered), chunk_size):
+        yield ordered[idx : idx + chunk_size]
+
+
+def cleanup_item_dependents(
+    db: Session,
+    item_ids: Iterable[int],
+    *,
+    clear_mirrors: bool = True,
+    clear_import_logs: bool = True,
+    clear_tags: bool = True,
+    clear_playlists: bool = True,
+    clear_references: bool = False,
+    clear_aliases: bool = True,
+) -> set[int]:
+    """Clear dependent rows referencing ``item_ids`` before calling ``db.delete(...)``.
+
+    Legacy SQLite databases may lack ``ON DELETE SET NULL`` / ``ON DELETE CASCADE``
+    rules on tables such as ``vault_import_logs`` or ``item_tags``. Centralizing
+    dependent-row cleanup ensures every item/folder deletion path (including
+    ``dissolve_folder``, mirror pruning, reconciler purge, and vault deletion)
+    succeeds cleanly without hitting ``IntegrityError``.
+
+    Returns the set of external alias folder IDs whose folder-alias edges were
+    removed so callers can refresh folder counts if needed.
+    """
+    id_set = normalize_item_ids(item_ids)
+    if not id_set:
+        return set()
+
+    affected_alias_folders: set[int] = set()
+    for batch in _iter_id_chunks(id_set):
+        if clear_mirrors:
+            db.query(models.VaultMirror).filter(
+                models.VaultMirror.root_item_id.in_(batch)
+            ).update({models.VaultMirror.root_item_id: None}, synchronize_session=False)
+
+        if clear_import_logs:
+            db.query(models.VaultImportLog).filter(
+                models.VaultImportLog.item_id.in_(batch)
+            ).update({models.VaultImportLog.item_id: None}, synchronize_session=False)
+
+        if clear_tags:
+            db.execute(models.item_tags.delete().where(models.item_tags.c.item_id.in_(batch)))
+            batch_set = set(batch)
+            for obj in list(db.identity_map.values()):
+                if isinstance(obj, models.Item) and getattr(obj, "id", None) in batch_set and "tags" in obj.__dict__:
+                    db.expire(obj, ["tags"])
+
+        if clear_playlists:
+            db.query(models.PlaylistItem).filter(
+                models.PlaylistItem.item_id.in_(batch)
+            ).delete(synchronize_session=False)
+
+        if clear_references:
+            alias_contexts = [
+                int(row[0])
+                for row in db.query(models.ItemReference.context_id)
+                .filter(
+                    models.ItemReference.relation_kind == "alias",
+                    models.ItemReference.to_item_id.in_(batch),
+                    ~models.ItemReference.context_id.in_(batch),
+                )
+                .all()
+            ]
+            affected_alias_folders.update(cid for cid in alias_contexts if cid not in id_set)
+            db.query(models.ItemReference).filter(
+                or_(
+                    models.ItemReference.context_id.in_(batch),
+                    models.ItemReference.from_item_id.in_(batch),
+                    models.ItemReference.to_item_id.in_(batch),
+                )
+            ).delete(synchronize_session=False)
+        elif clear_aliases:
+            alias_contexts = [
+                int(row[0])
+                for row in db.query(models.ItemReference.context_id)
+                .filter(
+                    models.ItemReference.relation_kind == "alias",
+                    models.ItemReference.to_item_id.in_(batch),
+                    ~models.ItemReference.context_id.in_(batch),
+                )
+                .all()
+            ]
+            affected_alias_folders.update(cid for cid in alias_contexts if cid not in id_set)
+            db.query(models.ItemReference).filter(
+                models.ItemReference.relation_kind == "alias",
+                or_(
+                    models.ItemReference.context_id.in_(batch),
+                    models.ItemReference.from_item_id.in_(batch),
+                    models.ItemReference.to_item_id.in_(batch),
+                ),
+            ).delete(synchronize_session=False)
+
+    return affected_alias_folders
 
 TRACK_METADATA_FIELDS = (
     "title",
@@ -917,6 +1049,7 @@ def externally_referenced_descendants_for_item(db: Session, db_item: models.Item
         for row in db.query(models.ItemReference.to_item_id)
         .filter(
             models.ItemReference.to_item_id.in_(descendant_ids),
+            models.ItemReference.relation_kind != "alias",
             ~models.ItemReference.context_id.in_(subtree_ids | owner_context_ids),
         )
         .all()
@@ -925,6 +1058,7 @@ def externally_referenced_descendants_for_item(db: Session, db_item: models.Item
         for row in db.query(models.ItemReference.from_item_id)
         .filter(
             models.ItemReference.from_item_id.in_(descendant_ids),
+            models.ItemReference.relation_kind != "alias",
             ~models.ItemReference.context_id.in_(subtree_ids | owner_context_ids),
         )
         .all()
@@ -952,12 +1086,14 @@ def delete_item(db: Session, item_id: int, *, commit: bool = True):
     owner_context_ids = owning_project_context_ids(db, db_item)
 
     # Reject deletion only if db_item itself is directly referenced by an external project
+    # (virtual folder aliases never block deleting or trashing the original item).
     item_external_references = (
         db.query(models.ItemReference)
         .filter(
             (models.ItemReference.from_item_id == db_item.id)
             | (models.ItemReference.to_item_id == db_item.id)
         )
+        .filter(models.ItemReference.relation_kind != "alias")
         .filter(~models.ItemReference.context_id.in_({db_item.id} | owner_context_ids))
         .count()
     )
@@ -996,27 +1132,32 @@ def delete_item(db: Session, item_id: int, *, commit: bool = True):
 
             subtree_ids -= preserved_ids
 
-    db.query(models.VaultMirror).filter(
-        models.VaultMirror.root_item_id.in_(subtree_ids)
-    ).update({models.VaultMirror.root_item_id: None}, synchronize_session=False)
-
     _remove_child_from_parent_manifest(db, db_item)
     # Project-owned generated files may be linked in their owning project's
     # context. Remove those links with the file, while retaining the guard
     # against deleting externally referenced source assets.
-    reference_filter = models.ItemReference.context_id.in_(subtree_ids)
-    if owner_context_ids:
-        reference_filter |= (
-            models.ItemReference.context_id.in_(owner_context_ids)
-            & (
-                models.ItemReference.from_item_id.in_(subtree_ids)
-                | models.ItemReference.to_item_id.in_(subtree_ids)
+    for batch in _iter_id_chunks(subtree_ids):
+        reference_filter = models.ItemReference.context_id.in_(batch)
+        if owner_context_ids:
+            reference_filter |= (
+                models.ItemReference.context_id.in_(owner_context_ids)
+                & (
+                    models.ItemReference.from_item_id.in_(batch)
+                    | models.ItemReference.to_item_id.in_(batch)
+                )
             )
-        )
-    db.query(models.ItemReference).filter(reference_filter).delete(synchronize_session=False)
-    db.query(models.VaultImportLog).filter(
-        models.VaultImportLog.item_id.in_(subtree_ids)
-    ).update({models.VaultImportLog.item_id: None}, synchronize_session=False)
+        db.query(models.ItemReference).filter(reference_filter).delete(synchronize_session=False)
+
+    affected_alias_folders = cleanup_item_dependents(
+        db,
+        subtree_ids,
+        clear_mirrors=True,
+        clear_import_logs=True,
+        clear_tags=True,
+        clear_playlists=True,
+        clear_references=False,
+        clear_aliases=True,
+    )
 
     remaining_descendants = subtree_ids - {db_item.id}
     if remaining_descendants:
@@ -1027,6 +1168,22 @@ def delete_item(db: Session, item_id: int, *, commit: bool = True):
 
     db.delete(db_item)
     try:
+        db.flush()
+        if affected_alias_folders:
+            for alias_fid in affected_alias_folders:
+                alias_folder = db.query(models.FolderItem).filter(models.FolderItem.id == alias_fid).first()
+                if alias_folder is not None:
+                    direct_count = db.query(models.Item.id).filter(models.Item.parent_id == alias_fid).count()
+                    alias_count = (
+                        db.query(models.ItemReference.id)
+                        .filter(
+                            models.ItemReference.context_id == alias_fid,
+                            models.ItemReference.from_item_id == alias_fid,
+                            models.ItemReference.relation_kind == "alias",
+                        )
+                        .count()
+                    )
+                    alias_folder.content_count = direct_count + alias_count
         if commit:
             db.commit()
         else:
@@ -1587,6 +1744,26 @@ def locate_item(db: Session, item_id: int) -> dict | None:
     fname = Path(target.absolute_path).name if target.absolute_path else None
     title = getattr(target, "title", None) or fname
 
+    alias_rows = (
+        db.query(models.ItemReference.id, models.FolderItem.id, models.FolderItem.title, models.FolderItem.absolute_path)
+        .join(models.FolderItem, models.FolderItem.id == models.ItemReference.context_id)
+        .filter(
+            models.ItemReference.to_item_id == target.id,
+            models.ItemReference.from_item_id == models.ItemReference.context_id,
+            models.ItemReference.relation_kind == "alias",
+        )
+        .order_by(models.ItemReference.id.asc())
+        .all()
+    )
+    alias_folders = [
+        {
+            "reference_id": int(ref_id),
+            "folder_id": int(fid),
+            "title": ftitle or (Path(fabs).name if fabs else f"Folder {fid}"),
+        }
+        for ref_id, fid, ftitle, fabs in alias_rows
+    ]
+
     return {
         "item_id": target.id,
         "vault_id": target.vault_id,
@@ -1596,6 +1773,7 @@ def locate_item(db: Session, item_id: int) -> dict | None:
         "title": title,
         "filename": fname,
         "type": target.type or "file",
+        "alias_folders": alias_folders,
     }
 
 

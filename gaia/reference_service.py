@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from . import integrity, models, profiles, schemas
 
 
-RELATION_KINDS = frozenset({"component", "use", "derived", "supersedes"})
+RELATION_KINDS = frozenset({"component", "use", "derived", "supersedes", "alias"})
 
 _VERSION_SUFFIX_RE = re.compile(r"^(?P<base>.+)\.(?P<revision>\d+)(?P<extension>\.[^.]+)$", re.IGNORECASE)
 

@@ -10,6 +10,7 @@ import shutil
 import uuid
 
 from sqlalchemy import or_, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from . import models, paths
@@ -550,41 +551,67 @@ def place_items_in_vault(
 
     if mode == "reference":
         from . import crud, schemas
+        created_item_ids: list[int] = []
         for item in items:
-            if item.vault_id == target_vault.id and item.parent_id is None:
-                continue
             path_str = str(Path(item.absolute_path).resolve())
+            display_name = getattr(item, "title", None) or Path(path_str).name
+            if item.vault_id == target_vault.id:
+                raise crud.ConflictError(
+                    f"File '{display_name}' (item #{item.id}) is already in vault '{target_vault.name}'. "
+                    f"To show it in another folder without duplicating it, reference it into a folder instead "
+                    f"(e.g. gaia mv --reference {item.id} {target_vault.storage_key}:/<Folder>)."
+                )
             existing = (
                 db.query(models.Item)
-                .filter(
-                    models.Item.vault_id == target_vault.id,
-                    models.Item.absolute_path == path_str,
-                    models.Item.parent_id.is_(None),
-                )
+                .filter(models.Item.absolute_path == path_str)
                 .first()
             )
-            if not existing:
-                schema = schemas.ItemCreate(
-                    absolute_path=path_str,
-                    vault_id=target_vault.id,
-                    parent_id=None,
-                    storage_mode="external_reference",
-                    type=item.type,
-                    file_hash=item.file_hash,
-                    size_bytes=item.size_bytes,
-                    mime_type=item.mime_type,
-                    attributes=dict(item.attributes),
+            if existing is not None:
+                if existing.vault_id == target_vault.id:
+                    raise crud.ConflictError(
+                        f"File '{display_name}' is already referenced in vault '{target_vault.name}' "
+                        f"(item #{existing.id}). To show it in another folder, reference it into a folder instead."
+                    )
+                raise crud.ConflictError(
+                    f"File '{display_name}' (item #{existing.id}) is already registered in GAIA, which keeps "
+                    f"one catalog entry per file path. Reference it into a folder inside its owning vault instead."
                 )
+            schema = schemas.ItemCreate(
+                absolute_path=path_str,
+                vault_id=target_vault.id,
+                parent_id=None,
+                storage_mode="external_reference",
+                type=item.type,
+                file_hash=item.file_hash,
+                size_bytes=item.size_bytes,
+                mime_type=item.mime_type,
+                attributes=dict(item.attributes),
+            )
+            try:
                 new_item = crud.create_item(db, schema, commit=False)
-                tags = [t.name for t in item.tags]
-                if tags:
-                    crud.set_item_tags(db, new_item.id, tags, commit=False)
-        db.commit()
+            except IntegrityError as exc:
+                db.rollback()
+                raise crud.ConflictError(
+                    f"File '{display_name}' (item #{item.id}) is already registered in GAIA, which keeps "
+                    f"one catalog entry per file path. Reference it into a folder of its own vault instead."
+                ) from exc
+            tags = [t.name for t in item.tags]
+            if tags:
+                crud.set_item_tags(db, new_item.id, tags, commit=False)
+            created_item_ids.append(new_item.id)
+        try:
+            db.commit()
+        except IntegrityError as exc:
+            db.rollback()
+            raise crud.ConflictError(
+                f"File is already registered in GAIA ({exc.orig}); reference it into a folder inside its vault instead."
+            ) from exc
         portable_vaults.sync_after_mutation(db, {target_vault.id})
         return {
             "vault_id": target_vault.id,
             "mode": mode,
             "item_ids": unique_ids,
+            "created_item_ids": created_item_ids,
         }
 
     if mode == "copy":
@@ -1002,25 +1029,16 @@ def delete_vault(
             )
             affected_project_ids.update(row[0] for row in external_refs)
 
-            db.query(models.ItemReference).filter(
-                or_(
-                    models.ItemReference.context_id.in_(vault_item_ids),
-                    models.ItemReference.from_item_id.in_(vault_item_ids),
-                    models.ItemReference.to_item_id.in_(vault_item_ids),
-                )
-            ).delete(synchronize_session=False)
-
-            # Clear import log references before deleting items so SQLite foreign key
-            # constraints do not block item deletion.
+            # Clear dependent rows (references, import logs, mirrors, tags, playlists)
+            # in chunks so SQLite foreign key constraints and bound-parameter limits
+            # never block item/vault deletion.
+            from . import crud
             db.query(models.VaultImportLog).filter(
                 models.VaultImportLog.vault_id == vault_id
             ).delete(synchronize_session=False)
-            db.query(models.VaultImportLog).filter(
-                models.VaultImportLog.item_id.in_(vault_item_ids)
-            ).update({models.VaultImportLog.item_id: None}, synchronize_session=False)
-
-            # Clear item tag associations before deleting items.
-            db.execute(models.item_tags.delete().where(models.item_tags.c.item_id.in_(vault_item_ids)))
+            # cleanup_item_dependents takes plain ids (it rejects Row objects).
+            vault_item_id_list = [int(row[0]) for row in vault_item_ids.all()]
+            crud.cleanup_item_dependents(db, vault_item_id_list, clear_references=True)
 
             # Joined-table inheritance needs ORM deletion so every concrete
             # subtype row is removed before its base Item row.
@@ -1434,9 +1452,11 @@ def migrate_to_1to1_physical_vaults(db: Session) -> dict[str, int]:
                     continue
                 if isinstance(data, dict) and data.get("project_id") == proj.id:
                     # Re-parent all children of duplicate FolderItem to the ProjectItem
+                    from . import crud
                     for child in db.query(models.Item).filter(models.Item.parent_id == sib.id).all():
                         child.parent_id = proj.id
                         stats["items_reparented"] += 1
+                    crud.cleanup_item_dependents(db, [sib.id], clear_references=True)
                     db.delete(sib)
                     db.flush()
                     proj.absolute_path = str(sib_dir)

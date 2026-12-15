@@ -1,5 +1,6 @@
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from typing import List
 import mimetypes
@@ -19,6 +20,7 @@ from .. import (
     collection_importer,
     crud,
     deletion_service,
+    history_service,
     schemas,
     models,
     database,
@@ -1034,7 +1036,11 @@ def read_items(skip: int = 0, limit: int = 10000, vault_id: int | None = None, i
     return items
 
 @router.post("/move-to-vault", response_model=List[schemas.Item])
-def move_items_to_vault(req: schemas.MoveItemsRequest, db: Session = Depends(database.get_db)):
+def move_items_to_vault(
+    req: schemas.MoveItemsRequest,
+    db: Session = Depends(database.get_db),
+    request: Request = None,
+):
     vault = _vault_for_request(db, req.vault_id)
     if req.mode == "move" and req.move_confirmed is not True:
         # This endpoint can remove external originals, so the confirmation is
@@ -1043,9 +1049,22 @@ def move_items_to_vault(req: schemas.MoveItemsRequest, db: Session = Depends(dat
         if any(getattr(item, "storage_mode", "managed") == "external_reference" for item in selected):
             raise HTTPException(status_code=400, detail="Moving requires confirmation that the original files will be removed")
     try:
-        return vaults.move_items_to_vault(db, req.item_ids, vault.id, mode=req.mode)
+        moved = vaults.move_items_to_vault(db, req.item_ids, vault.id, mode=req.mode)
+        history_service.record_op(
+            db,
+            op=req.mode,
+            summary=f"{req.mode.title()}d {len(moved)} item(s) to vault '{vault.name}'",
+            vault_id=vault.id,
+            actor=history_service.actor_from_request(request),
+            after={"item_ids": [it.id for it in moved], "vault_id": vault.id},
+        )
+        return moved
     except portable_vaults.VaultOfflineError:
         raise
+    except crud.ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except IntegrityError as exc:
+        raise HTTPException(status_code=409, detail=f"Database constraint conflict: {exc.orig}") from exc
     except (ValueError, OSError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -1054,6 +1073,7 @@ def move_items_to_vault(req: schemas.MoveItemsRequest, db: Session = Depends(dat
 def create_folder(
     req: schemas.FolderCreateRequest,
     db: Session = Depends(database.get_db),
+    request: Request = None,
 ):
     try:
         folder = project_service.create_folder(
@@ -1064,9 +1084,60 @@ def create_folder(
             item_ids=req.item_ids,
             reference_ids=req.reference_ids,
         )
+        history_service.record_op(
+            db,
+            op="mkdir",
+            summary=f"Created folder '{folder.title}'",
+            vault_id=folder.vault_id,
+            actor=history_service.actor_from_request(request),
+            after={"folder_id": folder.id, "title": folder.title, "parent_id": folder.parent_id},
+        )
         return crud.get_item(db, folder.id)
     except portable_vaults.VaultOfflineError:
         raise
+    except crud.ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except IntegrityError as exc:
+        raise HTTPException(status_code=409, detail=f"Database constraint conflict: {exc.orig}") from exc
+    except (ValueError, OSError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/folders/{folder_id}/rename", response_model=schemas.Item)
+def rename_folder_endpoint(
+    folder_id: int,
+    req: schemas.FolderRenameRequest,
+    request: Request,
+    db: Session = Depends(database.get_db),
+):
+    actor = history_service.actor_from_request(request)
+    existing = crud.get_item(db, folder_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail="Folder not found")
+    prev_title = getattr(existing, "title", None) or Path(existing.absolute_path).name
+    try:
+        renamed = project_service.rename_folder(
+            db,
+            folder_id,
+            req.name,
+            title_only=req.title_only,
+        )
+        history_service.record_op(
+            db,
+            op="rename",
+            summary=f"Renamed '{prev_title}' -> '{renamed.title}'",
+            vault_id=renamed.vault_id,
+            actor=actor,
+            before={"item_id": folder_id, "title": prev_title},
+            after={"item_id": folder_id, "title": renamed.title, "title_only": req.title_only},
+        )
+        return renamed
+    except portable_vaults.VaultOfflineError:
+        raise
+    except crud.ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except IntegrityError as exc:
+        raise HTTPException(status_code=409, detail=f"Database constraint conflict: {exc.orig}") from exc
     except (ValueError, OSError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -1075,11 +1146,311 @@ def create_folder(
 def dissolve_folder_endpoint(
     folder_id: int,
     db: Session = Depends(database.get_db),
+    request: Request = None,
 ):
+    existing = db.query(models.FolderItem).filter(models.FolderItem.id == folder_id).first()
     try:
-        return project_service.dissolve_folder(db, folder_id)
+        res = project_service.dissolve_folder(db, folder_id)
+        if existing:
+            history_service.record_op(
+                db,
+                op="dissolve",
+                summary=f"Dissolved folder '{existing.title}' ({res.get('moved_count', 0)} item(s))",
+                vault_id=existing.vault_id,
+                actor=history_service.actor_from_request(request),
+                after=res,
+            )
+        return res
     except portable_vaults.VaultOfflineError:
         raise
+    except crud.ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except IntegrityError as exc:
+        raise HTTPException(status_code=409, detail=f"Database constraint conflict: {exc.orig}") from exc
+    except (ValueError, OSError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _expand_bulk_target_ids(
+    db: Session,
+    item_ids: list[int],
+    *,
+    recursive: bool,
+    type_filter: list[str] | None = None,
+) -> list[int]:
+    unique_ids = list(dict.fromkeys(int(i) for i in item_ids))
+    if not unique_ids:
+        return []
+    if not recursive and not type_filter:
+        return unique_ids
+
+    rows = db.query(models.Item.id, models.Item.type).filter(models.Item.id.in_(unique_ids)).all()
+    type_by_id = {int(r[0]): r[1] for r in rows}
+    if not recursive:
+        allowed = {t.strip().lower() for t in (type_filter or []) if t.strip()}
+        return [iid for iid in unique_ids if (type_by_id.get(iid) or "").lower() in allowed]
+
+    folder_types = {"folder", "collection", "multitrack", "zoom_h4", "project"}
+    resolved: list[int] = []
+    seen: set[int] = set()
+    for iid in unique_ids:
+        itype = type_by_id.get(iid)
+        if itype in folder_types:
+            frontier = [iid]
+            visited = {iid}
+            leaves: list[int] = []
+            while frontier:
+                children = (
+                    db.query(models.Item.id, models.Item.type)
+                    .filter(models.Item.parent_id.in_(frontier))
+                    .all()
+                )
+                alias_children = (
+                    db.query(models.Item.id, models.Item.type)
+                    .join(models.ItemReference, models.ItemReference.to_item_id == models.Item.id)
+                    .filter(
+                        models.ItemReference.context_id.in_(frontier),
+                        models.ItemReference.from_item_id == models.ItemReference.context_id,
+                        models.ItemReference.relation_kind == "alias",
+                    )
+                    .all()
+                )
+                next_frontier: list[int] = []
+                for cid, ctype in children:
+                    if cid in visited:
+                        continue
+                    visited.add(cid)
+                    if ctype in folder_types:
+                        next_frontier.append(cid)
+                    else:
+                        leaves.append(cid)
+                for cid, ctype in alias_children:
+                    if cid in visited:
+                        continue
+                    visited.add(cid)
+                    if ctype not in folder_types:
+                        leaves.append(cid)
+                frontier = next_frontier
+            targets_for_root = leaves if leaves else [iid]
+            for tid in targets_for_root:
+                if tid not in seen:
+                    seen.add(tid)
+                    resolved.append(tid)
+        else:
+            if iid not in seen:
+                seen.add(iid)
+                resolved.append(iid)
+
+    if type_filter:
+        allowed = {t.strip().lower() for t in type_filter if t.strip()}
+        filtered_rows = db.query(models.Item.id, models.Item.type).filter(models.Item.id.in_(resolved)).all()
+        allowed_ids = {int(r[0]) for r in filtered_rows if (r[1] or "").lower() in allowed}
+        resolved = [iid for iid in resolved if iid in allowed_ids]
+    return resolved
+
+
+def apply_bulk_tags(
+    db: Session,
+    *,
+    item_ids: list[int],
+    add: list[str] | None = None,
+    remove: list[str] | None = None,
+    set_tags: list[str] | None = None,
+    recursive: bool = False,
+    actor: str = "ui",
+    record_history: bool = True,
+) -> dict:
+    from sqlalchemy.orm import selectinload
+
+    target_ids = _expand_bulk_target_ids(db, item_ids, recursive=recursive)
+    if not target_ids:
+        raise ValueError("No matching items found")
+    items = (
+        db.query(models.Item)
+        .options(selectinload(models.Item.tags))
+        .filter(models.Item.id.in_(target_ids))
+        .all()
+    )
+    by_id = {it.id: it for it in items}
+    vault_ids = {it.vault_id for it in items}
+    for vid in vault_ids:
+        portable_vaults.ensure_vault_online(db, vid)
+
+    add_clean = _clean_tags(add or [])
+    remove_keys = {t.strip().casefold() for t in (remove or []) if t and t.strip()}
+    set_clean = _clean_tags(set_tags) if set_tags is not None else None
+
+    before_records: list[dict] = []
+    assignments: list[tuple[models.Item, list[str]]] = []
+    for iid in target_ids:
+        it = by_id.get(iid)
+        if not it:
+            continue
+        prev_names = [t.name for t in (it.tags or [])]
+        before_records.append({"id": it.id, "tags": prev_names})
+        if set_clean is not None:
+            next_names = list(set_clean)
+        else:
+            next_names = [n for n in prev_names if n.casefold() not in remove_keys]
+            seen_low = {n.casefold() for n in next_names}
+            for a in add_clean:
+                if a.casefold() not in seen_low:
+                    seen_low.add(a.casefold())
+                    next_names.append(a)
+        assignments.append((it, next_names))
+
+    crud.set_items_tags(db, assignments, flush=True)
+    db.commit()
+    for vid in vault_ids:
+        portable_vaults.sync_after_mutation(db, vid)
+
+    primary_vid = next(iter(vault_ids)) if len(vault_ids) == 1 else None
+    hist_id = None
+    if record_history:
+        op_desc = (
+            f"Set tags on {len(assignments)} item(s)"
+            if set_clean is not None
+            else f"Updated tags on {len(assignments)} item(s)"
+        )
+        hist = history_service.record_op(
+            db,
+            op="tag",
+            summary=op_desc,
+            vault_id=primary_vid,
+            actor=actor,
+            before={"items": before_records},
+            after={"updated_ids": [it.id for it, _ in assignments]},
+        )
+        hist_id = hist.id
+
+    return {
+        "ok": True,
+        "updated_count": len(assignments),
+        "updated_ids": [it.id for it, _ in assignments],
+        "vault_ids": sorted(vault_ids),
+        "before": before_records,
+        "history_op_id": hist_id,
+    }
+
+
+def apply_bulk_patch(
+    db: Session,
+    *,
+    item_ids: list[int],
+    fields: dict,
+    recursive: bool = False,
+    type_filter: list[str] | None = None,
+    actor: str = "ui",
+    record_history: bool = True,
+) -> dict:
+    target_ids = _expand_bulk_target_ids(db, item_ids, recursive=recursive, type_filter=type_filter)
+    if not target_ids:
+        raise ValueError("No matching items found")
+    req_model = schemas.ItemUpdate(**fields)
+    patch_keys = _request_fields(req_model)
+    if not patch_keys:
+        raise ValueError("No metadata fields provided")
+
+    before_records: list[dict] = []
+    updated_ids: list[int] = []
+    vault_ids: set[int] = set()
+    for iid in target_ids:
+        db_item = crud.get_item(db, iid)
+        if not db_item:
+            continue
+        prev_fields: dict = {}
+        attrs = dict(db_item.attributes or {})
+        audio_meta = dict(attrs.get("audio_metadata") or {})
+        for k in patch_keys:
+            if k == "tags":
+                prev_fields["tags"] = [t.name for t in (db_item.tags or [])]
+            elif k in crud.TRACK_METADATA_FIELDS and k != "title":
+                prev_fields[k] = audio_meta.get(k)
+            elif hasattr(db_item, k):
+                prev_fields[k] = getattr(db_item, k)
+            elif k in ("bpm", "key"):
+                prev_fields[k] = (attrs.get("analysis") or {}).get(k)
+        before_records.append({"id": iid, "fields": prev_fields})
+        updated = _apply_item_update(db_item, req_model, db)
+        updated_ids.append(updated.id)
+        vault_ids.add(updated.vault_id)
+
+    primary_vid = next(iter(vault_ids)) if len(vault_ids) == 1 else None
+    hist_id = None
+    if record_history:
+        hist = history_service.record_op(
+            db,
+            op="patch",
+            summary=f"Updated {', '.join(sorted(patch_keys))} on {len(updated_ids)} item(s)",
+            vault_id=primary_vid,
+            actor=actor,
+            before={"items": before_records},
+            after={"updated_ids": updated_ids, "fields": sorted(patch_keys)},
+        )
+        hist_id = hist.id
+
+    return {
+        "ok": True,
+        "updated_count": len(updated_ids),
+        "updated_ids": updated_ids,
+        "vault_ids": sorted(vault_ids),
+        "before": before_records,
+        "history_op_id": hist_id,
+    }
+
+
+@router.post("/bulk-tags")
+def bulk_update_tags(
+    req: schemas.BulkTagRequest,
+    request: Request,
+    db: Session = Depends(database.get_db),
+):
+    actor = history_service.actor_from_request(request)
+    try:
+        res = apply_bulk_tags(
+            db,
+            item_ids=req.item_ids,
+            add=req.add,
+            remove=req.remove,
+            set_tags=req.set,
+            recursive=req.recursive,
+            actor=actor,
+        )
+        return {k: v for k, v in res.items() if k != "before"}
+    except portable_vaults.VaultOfflineError:
+        raise
+    except crud.ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except IntegrityError as exc:
+        raise HTTPException(status_code=409, detail=f"Database constraint conflict: {exc.orig}") from exc
+    except (ValueError, OSError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/bulk-patch")
+def bulk_patch_items(
+    req: schemas.BulkPatchRequest,
+    request: Request,
+    db: Session = Depends(database.get_db),
+):
+    actor = history_service.actor_from_request(request)
+    fields = req.fields.model_dump(exclude_unset=True) if hasattr(req.fields, "model_dump") else req.fields.dict(exclude_unset=True)
+    try:
+        res = apply_bulk_patch(
+            db,
+            item_ids=req.item_ids,
+            fields=fields,
+            recursive=req.recursive,
+            type_filter=req.type_filter,
+            actor=actor,
+        )
+        return {k: v for k, v in res.items() if k != "before"}
+    except portable_vaults.VaultOfflineError:
+        raise
+    except crud.ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except IntegrityError as exc:
+        raise HTTPException(status_code=409, detail=f"Database constraint conflict: {exc.orig}") from exc
     except (ValueError, OSError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -1088,11 +1459,27 @@ def dissolve_folder_endpoint(
 def collect_items_into_vault_endpoint(
     req: schemas.CollectItemsRequest,
     db: Session = Depends(database.get_db),
+    request: Request = None,
 ):
     try:
-        return vaults.collect_items_into_vault(db, req.item_ids)
+        collected = vaults.collect_items_into_vault(db, req.item_ids)
+        if collected:
+            vids = {it.vault_id for it in collected}
+            history_service.record_op(
+                db,
+                op="collect",
+                summary=f"Collected {len(collected)} external item(s) into vault",
+                vault_id=next(iter(vids)) if len(vids) == 1 else None,
+                actor=history_service.actor_from_request(request),
+                after={"item_ids": [it.id for it in collected]},
+            )
+        return collected
     except portable_vaults.VaultOfflineError:
         raise
+    except crud.ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except IntegrityError as exc:
+        raise HTTPException(status_code=409, detail=f"Database constraint conflict: {exc.orig}") from exc
     except (ValueError, OSError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -1102,9 +1489,14 @@ def place_items_in_folder(
     folder_id: int,
     req: schemas.FolderPlacementRequest,
     db: Session = Depends(database.get_db),
+    request: Request = None,
 ):
+    before_items = [
+        {"id": it.id, "parent_id": it.parent_id, "vault_id": it.vault_id}
+        for it in db.query(models.Item).filter(models.Item.id.in_(req.item_ids or [])).all()
+    ]
     try:
-        return project_service.place_items(
+        res = project_service.place_items(
             db,
             folder_id,
             req.item_ids,
@@ -1112,10 +1504,98 @@ def place_items_in_folder(
             folder=req.folder,
             source_context_ids=req.source_context_ids,
         )
+        target_row = db.query(models.Item).filter(models.Item.id == folder_id).first()
+        after_payload: dict = {"target_folder_id": folder_id, "item_ids": res.get("item_ids", req.item_ids)}
+        if req.mode == "reference":
+            after_payload["created_reference_ids"] = list(res.get("created_reference_ids") or [])
+            after_payload["reference_ids"] = list(res.get("reference_ids") or [])
+        history_service.record_op(
+            db,
+            op=req.mode,
+            summary=f"{req.mode.title()}d {len(req.item_ids)} item(s) into folder #{folder_id}",
+            vault_id=target_row.vault_id if target_row else None,
+            actor=history_service.actor_from_request(request),
+            before={"items": before_items} if req.mode == "move" else {},
+            after=after_payload,
+        )
+        return res
     except portable_vaults.VaultOfflineError:
         raise
+    except crud.ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except IntegrityError as exc:
+        raise HTTPException(status_code=409, detail=f"Conflict placing items: {exc.orig}") from exc
     except (ValueError, OSError, reference_service.ReferenceError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/{folder_id}/references")
+def list_folder_references(
+    folder_id: int,
+    db: Session = Depends(database.get_db),
+):
+    try:
+        return project_service.list_folder_aliases(db, folder_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/{folder_id}/unreference")
+def unreference_items_from_folder(
+    folder_id: int,
+    req: schemas.FolderUnreferenceRequest,
+    db: Session = Depends(database.get_db),
+    request: Request = None,
+):
+    target_row = db.query(models.Item).filter(models.Item.id == folder_id).first()
+    try:
+        res = project_service.unreference_items(db, folder_id, req.item_ids)
+        if res.get("removed_item_ids"):
+            history_service.record_op(
+                db,
+                op="unreference",
+                summary=f"Unreferenced {len(res['removed_item_ids'])} item(s) from folder #{folder_id}",
+                vault_id=target_row.vault_id if target_row else None,
+                actor=history_service.actor_from_request(request),
+                before={"target_folder_id": folder_id, "removed_item_ids": res["removed_item_ids"]},
+                after={"target_folder_id": folder_id, "removed_reference_ids": res["removed_reference_ids"]},
+            )
+        return res
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.delete("/{folder_id}/references/{reference_id}")
+def delete_folder_reference(
+    folder_id: int,
+    reference_id: int,
+    db: Session = Depends(database.get_db),
+    request: Request = None,
+):
+    ref = (
+        db.query(models.ItemReference)
+        .filter(
+            models.ItemReference.id == reference_id,
+            models.ItemReference.context_id == folder_id,
+        )
+        .first()
+    )
+    if not ref:
+        raise HTTPException(status_code=404, detail="Folder reference not found")
+    target_row = db.query(models.Item).filter(models.Item.id == folder_id).first()
+    removed_item_id = int(ref.to_item_id)
+    res = project_service.unreference_items(db, folder_id, [removed_item_id])
+    if res.get("removed_item_ids"):
+        history_service.record_op(
+            db,
+            op="unreference",
+            summary=f"Unreferenced item #{removed_item_id} from folder #{folder_id}",
+            vault_id=target_row.vault_id if target_row else None,
+            actor=history_service.actor_from_request(request),
+            before={"target_folder_id": folder_id, "removed_item_ids": res["removed_item_ids"]},
+            after={"target_folder_id": folder_id, "removed_reference_ids": res["removed_reference_ids"]},
+        )
+    return res
 
 @router.get("/{item_id}", response_model=schemas.Item)
 def read_item(item_id: int, db: Session = Depends(database.get_db)):
@@ -1224,6 +1704,10 @@ def _delete_entries(
         )
     except portable_vaults.VaultOfflineError:
         raise
+    except crud.ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except IntegrityError as exc:
+        raise HTTPException(status_code=409, detail=f"Database constraint conflict: {exc.orig}") from exc
     except (ValueError, OSError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -1261,11 +1745,40 @@ def delete_item_route(
     return delete_item(item_id, db, background_tasks)
 
 @router.patch("/{item_id}", response_model=schemas.Item)
-def update_item(item_id: int, req: schemas.ItemUpdate, db: Session = Depends(database.get_db)):
+def update_item(
+    item_id: int,
+    req: schemas.ItemUpdate,
+    db: Session = Depends(database.get_db),
+    request: Request = None,
+):
     db_item = crud.get_item(db, item_id=item_id)
     if not db_item:
         raise HTTPException(status_code=404, detail="Item not found")
-    return _apply_item_update(db_item, req, db)
+    patch_keys = _request_fields(req)
+    prev_fields: dict = {}
+    attrs = dict(db_item.attributes or {})
+    audio_meta = dict(attrs.get("audio_metadata") or {})
+    for k in patch_keys:
+        if k == "tags":
+            prev_fields["tags"] = [t.name for t in (db_item.tags or [])]
+        elif k in crud.TRACK_METADATA_FIELDS and k != "title":
+            prev_fields[k] = audio_meta.get(k)
+        elif hasattr(db_item, k):
+            prev_fields[k] = getattr(db_item, k)
+        elif k in ("bpm", "key"):
+            prev_fields[k] = (attrs.get("analysis") or {}).get(k)
+    updated = _apply_item_update(db_item, req, db)
+    if patch_keys:
+        history_service.record_op(
+            db,
+            op="patch",
+            summary=f"Updated {', '.join(sorted(patch_keys))} on item #{item_id}",
+            vault_id=updated.vault_id,
+            actor=history_service.actor_from_request(request),
+            before={"items": [{"id": item_id, "fields": prev_fields}]},
+            after={"updated_ids": [item_id], "fields": sorted(patch_keys)},
+        )
+    return updated
 
 
 @router.post("/{item_id}/analyze", response_model=schemas.Item)

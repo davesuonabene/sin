@@ -53,6 +53,13 @@ def workspace_save_path(name: str) -> Path:
 
 def _gaia_db_path() -> Optional[Path]:
     """Resolve the authoritative SQLite database path for GAIA."""
+    if os.environ.get("GAIA_TESTING") == "1" and os.environ.get("SIN_TEST_INTEGRATION") != "1":
+        # Test processes only ever see their isolated database (tests/gaia_test_isolation.py).
+        url = os.environ.get("GAIA_DATABASE_URL", "")
+        if url.startswith("sqlite:///"):
+            isolated = Path(url[len("sqlite:///"):].split("?", 1)[0])
+            return isolated.resolve() if isolated.is_file() else None
+        return None
     for candidate in (
         PROJECT_ROOT / "gaia.db",
         PROJECT_ROOT / "gaia" / "gaia.db",
@@ -2113,10 +2120,10 @@ def _library_path(filepath: Optional[str], file_id: Optional[int]) -> Optional[s
     if not file_id:
         return None
     import sqlite3
-    db_path = "gaia.db" if os.path.exists("gaia.db") else os.path.join("gaia", "gaia.db")
-    if not os.path.exists(db_path):
+    resolved_db = _gaia_db_path()
+    if resolved_db is None:
         return None
-    conn = sqlite3.connect(db_path)
+    conn = sqlite3.connect(str(resolved_db))
     try:
         row = conn.execute("SELECT absolute_path FROM items WHERE id = ?", (file_id,)).fetchone()
         return row[0] if row else None

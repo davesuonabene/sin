@@ -7056,3 +7056,89 @@ dialog:not([open]),
 .track-inspector-metric-value {
     font-weight: 600;
 }
+
+.menu-count-badge {
+    margin-left: auto;
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 600;
+    background: var(--accent, #38bdf8);
+    color: #0b1120;
+}
+
+.menu-count-badge.hidden {
+    display: none;
+}
+
+.gaia-dialog-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    margin-bottom: 6px;
+    background: var(--surface-subtle, var(--surface));
+}
+
+.gaia-dialog-row-info {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.gaia-dialog-row-title {
+    font-size: 12px;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.gaia-dialog-row-meta {
+    font-size: 11px;
+    color: var(--muted, #94a3b8);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.gaia-dialog-row-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+}
+
+.gaia-activity-toast {
+    position: fixed;
+    right: 16px;
+    bottom: 16px;
+    z-index: 900;
+    max-width: 380px;
+    padding: 8px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--surface, #111827);
+    color: var(--ink, #e2e8f0);
+    font-size: 12px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    pointer-events: none;
+    transition: opacity 180ms ease;
+}
+
+.gaia-activity-toast.hidden {
+    display: none;
+}
+
+.is-remote-updated {
+    animation: gaiaRemotePulse 1.2s ease-out;
+}
+
+@keyframes gaiaRemotePulse {
+    0% { background-color: rgba(56, 189, 248, 0.22); }
+    100% { background-color: transparent; }
+}

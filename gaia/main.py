@@ -7,8 +7,8 @@ from fastapi.responses import FileResponse, JSONResponse
 import os
 
 from core.env_config import load_sin_env
-from . import import_jobs, models, database, portable_vaults, profiles, vaults, project_manifest
-from .routers import catalog as catalog_router, items, media_edits, tags, projects, sin_proposals, vaults as vault_router, playlists, editor, preamp_profiles, irs
+from . import catalog, import_jobs, models, database, portable_vaults, profiles, vaults, project_manifest
+from .routers import catalog as catalog_router, history, items, media_edits, tags, trash, projects, sin_proposals, vaults as vault_router, playlists, editor, preamp_profiles, irs
 from core.ir_library import ensure_default_irs
 
 load_sin_env()
@@ -22,6 +22,8 @@ database.migrate_portable_vaults()
 database.migrate_item_residency()
 database.migrate_project_engines()
 database.migrate_track_loudness()
+database.migrate_folder_aliases()
+database.migrate_items_absolute_path_unique()
 database.migrate_performance_indexes()
 database.migrate_catalog_acceleration()
 with database.SessionLocal() as db:
@@ -80,6 +82,23 @@ app.include_router(playlists.router)
 app.include_router(editor.router)
 app.include_router(preamp_profiles.router)
 app.include_router(irs.router)
+app.include_router(trash.router)
+app.include_router(history.router)
+
+
+@app.get("/health")
+def health_check():
+    with database.SessionLocal() as db:
+        raw_conn = catalog.unwrap_raw_connection(db)
+        rev = catalog.get_library_rev(raw_conn)
+        vaults_count = db.query(models.Vault.id).count()
+    return {
+        "ok": True,
+        "service": "gaia",
+        "version": app.version,
+        "rev": rev,
+        "vaults_count": vaults_count,
+    }
 
 # Mount static files
 static_path = os.path.join(os.path.dirname(__file__), "static")

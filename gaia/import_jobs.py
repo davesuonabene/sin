@@ -2607,6 +2607,7 @@ class ImportJobManager:
             if not registration_committed:
                 for result in reversed(results):
                     try:
+                        crud.cleanup_item_dependents(db, [result.id], clear_references=True)
                         db.delete(result)
                     except Exception:
                         pass
@@ -2660,6 +2661,7 @@ def _remove_abandoned_rows(db: Session, job_id: str | None = None) -> int:
             continue
         if Path(item.absolute_path).exists():
             continue
+        crud.cleanup_item_dependents(db, [item.id], clear_references=True)
         db.delete(item)
         removed += 1
     if removed:

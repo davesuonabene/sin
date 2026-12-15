@@ -1,5 +1,6 @@
 """Unit tests for GAIA canonical graph builder and topology bridge."""
 
+import tests.gaia_test_isolation  # noqa: F401  (must stay the first import)
 import json
 from pathlib import Path
 import tempfile

@@ -1,10 +1,82 @@
 import json
+import logging
 import os
+import sys
+from pathlib import Path
 
 from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.orm import sessionmaker, declarative_base
 
-SQLALCHEMY_DATABASE_URL = os.environ.get("GAIA_DATABASE_URL", "sqlite:///./gaia.db")
+logger = logging.getLogger(__name__)
+
+DEFAULT_DATABASE_URL = "sqlite:///./gaia.db"
+# Set to "1" by tests/gaia_test_isolation.py; also inferred from the test runner.
+TESTING_ENV_FLAG = "GAIA_TESTING"
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+DEVELOPER_DATABASE_PATH = PROJECT_ROOT / "gaia.db"
+
+
+class UnsafeTestDatabaseError(RuntimeError):
+    """Raised when a test process would open the developer's real GAIA database."""
+
+
+def running_under_tests() -> bool:
+    """Return True inside unittest/pytest runs (or when tests set GAIA_TESTING=1)."""
+    if os.environ.get(TESTING_ENV_FLAG) == "1" or "pytest" in sys.modules:
+        return True
+    argv0 = (sys.argv[0] if sys.argv else "").replace("\\", "/").lower()
+    return (
+        argv0.endswith("unittest/__main__.py")
+        or argv0.endswith("/tests/run.py")
+        or "pytest" in argv0
+        or "py.test" in argv0
+    )
+
+
+def _is_relative_sqlite_url(url: str | None) -> bool:
+    """Return True when url is a file-backed sqlite:/// URL using a relative path."""
+    prefix = "sqlite:///"
+    if not url or not url.startswith(prefix):
+        return False
+    raw = url[len(prefix):].split("?", 1)[0]
+    if not raw or raw == ":memory:" or raw.startswith("file::memory:"):
+        return False
+    return not Path(raw).expanduser().is_absolute()
+
+
+def sqlite_database_path(url: str | None) -> Path | None:
+    """Resolve the file behind a sqlite:/// URL (relative paths use the cwd)."""
+    prefix = "sqlite:///"
+    if not url or not url.startswith(prefix):
+        return None
+    raw = url[len(prefix):].split("?", 1)[0]
+    if not raw or raw == ":memory:" or raw.startswith("file::memory:"):
+        return None
+    return Path(raw).expanduser().resolve()
+
+
+def assert_safe_database_url(url: str | None, *, under_tests: bool | None = None) -> None:
+    """Refuse to let a test process open the default ./gaia.db or the repo's real gaia.db."""
+    if under_tests is None:
+        under_tests = running_under_tests()
+    if not under_tests:
+        return
+    if not url or url == DEFAULT_DATABASE_URL or _is_relative_sqlite_url(url):
+        raise UnsafeTestDatabaseError(
+            "GAIA_DATABASE_URL is missing or relative in a test process, so GAIA could open ./gaia.db. "
+            "Import tests.gaia_test_isolation before importing any gaia module."
+        )
+    path = sqlite_database_path(url)
+    real = DEVELOPER_DATABASE_PATH.resolve()
+    if path is not None and os.path.normcase(str(path)) == os.path.normcase(str(real)):
+        raise UnsafeTestDatabaseError(
+            f"Refusing to open the developer database {real} from a test process. "
+            "Point GAIA_DATABASE_URL at a temporary SQLite file."
+        )
+
+
+assert_safe_database_url(os.environ.get("GAIA_DATABASE_URL"))
+SQLALCHEMY_DATABASE_URL = os.environ.get("GAIA_DATABASE_URL", DEFAULT_DATABASE_URL)
 
 _engine_kwargs = {"connect_args": {"check_same_thread": False}}
 if ":memory:" not in SQLALCHEMY_DATABASE_URL:
@@ -321,8 +393,142 @@ def migrate_track_loudness(target_engine=None) -> None:
             if col_name not in columns:
                 connection.execute(text(f"ALTER TABLE track_items ADD COLUMN {col_name} {col_type}"))
 
+FOLDER_ALIAS_MIGRATION_MARKER = "migration:folder_aliases_v1"
+ITEMS_ABSOLUTE_PATH_INDEX = "ix_items_absolute_path"
+
+
+def _ensure_folder_aliases_raw(raw_conn) -> None:
+    """Idempotently add the folder-alias lookup index and upgrade legacy hidden folder links."""
+    cur = raw_conn.cursor()
+    try:
+        tables = {
+            row[0]
+            for row in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        if not {"items", "item_references"}.issubset(tables):
+            return
+        cur.execute(
+            "CREATE INDEX IF NOT EXISTS ix_item_references_alias_lookup "
+            "ON item_references (relation_kind, context_id, to_item_id)"
+        )
+        # Never touch ix_items_absolute_path here: its UNIQUE form is owned by
+        # migrate_items_absolute_path_unique().
+        # The legacy-link upgrade scans every project subtree, so it runs once
+        # per database; the marker row records that it already happened.
+        cur.execute(
+            "CREATE TABLE IF NOT EXISTS library_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+        )
+        if cur.execute(
+            "SELECT 1 FROM library_meta WHERE key = ?", (FOLDER_ALIAS_MIGRATION_MARKER,)
+        ).fetchone():
+            return
+        cur.execute(
+            """
+            WITH RECURSIVE proj_tree(id) AS (
+                SELECT id FROM items WHERE type = 'project'
+                UNION ALL
+                SELECT ch.id FROM items ch JOIN proj_tree p ON ch.parent_id = p.id
+            )
+            UPDATE item_references
+            SET relation_kind = 'alias'
+            WHERE relation_kind = 'use'
+              AND from_item_id = context_id
+              AND context_id IN (SELECT id FROM items WHERE type = 'folder')
+              AND context_id NOT IN (SELECT id FROM proj_tree)
+            """
+        )
+        cur.execute(
+            "INSERT OR REPLACE INTO library_meta (key, value) VALUES (?, '1')",
+            (FOLDER_ALIAS_MIGRATION_MARKER,),
+        )
+    finally:
+        cur.close()
+
+
+def migrate_folder_aliases(target_engine=None) -> None:
+    """Ensure folder-alias indexes exist and upgrade legacy non-project folder links."""
+    eng = target_engine or engine
+    raw_conn = eng.raw_connection()
+    try:
+        _ensure_folder_aliases_raw(raw_conn)
+        raw_conn.commit()
+    finally:
+        raw_conn.close()
+
+
+def _absolute_path_unique_index_present(cur) -> bool:
+    for row in cur.execute("PRAGMA index_list('items')").fetchall():
+        name, is_unique = row[1], int(row[2]) == 1
+        if not is_unique:
+            continue
+        escaped = str(name).replace('"', '""')
+        columns = [info[2] for info in cur.execute(f'PRAGMA index_info("{escaped}")').fetchall()]
+        if columns == ["absolute_path"]:
+            return True
+    return False
+
+
+def _ensure_items_absolute_path_unique_raw(raw_conn) -> str:
+    """Make sure items.absolute_path has a UNIQUE index (one catalog row per file path).
+
+    Returns "present", "restored", "skipped_duplicates" or "no_items_table".
+    When duplicate paths already exist, it logs and leaves both the data and the index unchanged.
+    """
+    cur = raw_conn.cursor()
+    try:
+        tables = {
+            row[0]
+            for row in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        if "items" not in tables:
+            return "no_items_table"
+        if _absolute_path_unique_index_present(cur):
+            return "present"
+        duplicate_count = cur.execute(
+            "SELECT COUNT(*) FROM (SELECT 1 FROM items GROUP BY absolute_path HAVING COUNT(*) > 1)"
+        ).fetchone()[0]
+        if duplicate_count:
+            sample = [
+                row[0]
+                for row in cur.execute(
+                    "SELECT absolute_path FROM items GROUP BY absolute_path HAVING COUNT(*) > 1 LIMIT 5"
+                ).fetchall()
+            ]
+            logger.warning(
+                "Skipping UNIQUE index on items.absolute_path: %d duplicated path(s), e.g. %s. "
+                "Resolve the duplicates and restart GAIA to enforce it.",
+                duplicate_count,
+                sample,
+            )
+            return "skipped_duplicates"
+        cur.execute(f"DROP INDEX IF EXISTS {ITEMS_ABSOLUTE_PATH_INDEX}")
+        try:
+            cur.execute(f"CREATE UNIQUE INDEX {ITEMS_ABSOLUTE_PATH_INDEX} ON items (absolute_path)")
+        except Exception:
+            cur.execute(f"CREATE INDEX IF NOT EXISTS {ITEMS_ABSOLUTE_PATH_INDEX} ON items (absolute_path)")
+            logger.exception("Could not create UNIQUE index on items.absolute_path; kept a plain index")
+            return "skipped_duplicates"
+        return "restored"
+    finally:
+        cur.close()
+
+
+def migrate_items_absolute_path_unique(target_engine=None) -> str:
+    """Startup migration: restore the UNIQUE ix_items_absolute_path index when it is missing."""
+    eng = target_engine or engine
+    raw_conn = eng.raw_connection()
+    try:
+        status = _ensure_items_absolute_path_unique_raw(raw_conn)
+        raw_conn.commit()
+        return status
+    finally:
+        raw_conn.close()
+
+
 def ensure_catalog_acceleration_raw(raw_conn) -> None:
     """Idempotently install revision tracking, changelog triggers, and FTS5 on a raw sqlite3 connection."""
+    # The folder-alias migration runs once from gaia.main startup (migrate_folder_aliases),
+    # not on every catalog connection.
     _ensure_track_loudness_raw(raw_conn)
     cur = raw_conn.cursor()
     try:

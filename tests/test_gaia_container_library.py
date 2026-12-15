@@ -1,3 +1,4 @@
+import tests.gaia_test_isolation  # noqa: F401  (must stay the first import)
 import os
 import unittest
 from unittest.mock import patch

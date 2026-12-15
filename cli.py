@@ -530,69 +530,110 @@ def library_search(
     limit: int = typer.Option(20, "--limit", "-l", help="Maximum results to return"),
     json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON"),
 ):
-    """Query GAIA library assets in read-only mode."""
-    db_path = _get_gaia_db()
-    if not db_path:
-        typer.secho("Error: gaia.db not found.", fg=typer.colors.RED, err=True)
-        raise typer.Exit(code=1)
+    """Query GAIA library assets (prefers running GAIA :8001 API, falls back to read-only SQLite)."""
+    import urllib.parse
+    import urllib.request
 
-    conn = sqlite3.connect(str(db_path))
-    conn.row_factory = sqlite3.Row
-    cursor = conn.cursor()
+    results: List[Dict[str, Any]] | None = None
+    gaia_url = os.environ.get("GAIA_URL", "http://127.0.0.1:8001").rstrip("/")
+    try:
+        vault_id: Optional[int] = None
+        if vault:
+            with urllib.request.urlopen(f"{gaia_url}/vaults/", timeout=1.0) as v_resp:
+                vault_rows = json.loads(v_resp.read().decode("utf-8"))
+            match = next((v for v in vault_rows if str(v.get("storage_key")) == vault or str(v.get("id")) == vault), None)
+            if match:
+                vault_id = int(match["id"])
+        params = {k: v for k, v in {
+            "vault_id": vault_id,
+            "type": item_type,
+            "tag": tag,
+            "bpm_min": bpm_min,
+            "bpm_max": bpm_max,
+            "key": key,
+            "limit": limit,
+        }.items() if v is not None}
+        qs = urllib.parse.urlencode(params)
+        with urllib.request.urlopen(f"{gaia_url}/catalog/query?{qs}", timeout=2.0) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        results = [
+            {
+                "id": it["id"],
+                "name": it.get("title") or Path(it.get("path") or "").name or f"Item {it['id']}",
+                "type": it.get("type"),
+                "vault": it.get("vault"),
+                "bpm": it.get("bpm"),
+                "key": it.get("key"),
+                "path": it.get("path"),
+            }
+            for it in (payload.get("items") or [])
+        ]
+    except Exception:
+        results = None
 
-    query = """
-        SELECT i.id, i.absolute_path, i.type, v.storage_key as vault, s.bpm, s.key
-        FROM items i
-        LEFT JOIN vaults v ON i.vault_id = v.id
-        LEFT JOIN sample_items s ON i.id = s.id
-        WHERE 1=1
-    """
-    params: List[Any] = []
+    if results is None:
+        db_path = _get_gaia_db()
+        if not db_path:
+            typer.secho("Error: gaia.db not found.", fg=typer.colors.RED, err=True)
+            raise typer.Exit(code=1)
 
-    if vault:
-        query += " AND v.storage_key = ?"
-        params.append(vault)
-    if item_type:
-        query += " AND i.type = ?"
-        params.append(item_type)
-    if bpm_min is not None:
-        query += " AND s.bpm >= ?"
-        params.append(bpm_min)
-    if bpm_max is not None:
-        query += " AND s.bpm <= ?"
-        params.append(bpm_max)
-    if key:
-        query += " AND s.key = ?"
-        params.append(key)
-    if tag:
-        query += """
-            AND i.id IN (
-                SELECT it.item_id FROM item_tags it
-                JOIN tags t ON it.tag_id = t.id
-                WHERE LOWER(t.name) = LOWER(?)
-            )
+        conn = sqlite3.connect(str(db_path))
+        conn.row_factory = sqlite3.Row
+        cursor = conn.cursor()
+
+        query = """
+            SELECT i.id, i.absolute_path, i.type, v.storage_key as vault, s.bpm, s.key
+            FROM items i
+            LEFT JOIN vaults v ON i.vault_id = v.id
+            LEFT JOIN sample_items s ON i.id = s.id
+            WHERE 1=1
         """
-        params.append(tag)
+        sql_params: List[Any] = []
 
-    query += " ORDER BY i.id LIMIT ?"
-    params.append(limit)
+        if vault:
+            query += " AND v.storage_key = ?"
+            sql_params.append(vault)
+        if item_type:
+            query += " AND i.type = ?"
+            sql_params.append(item_type)
+        if bpm_min is not None:
+            query += " AND s.bpm >= ?"
+            sql_params.append(bpm_min)
+        if bpm_max is not None:
+            query += " AND s.bpm <= ?"
+            sql_params.append(bpm_max)
+        if key:
+            query += " AND s.key = ?"
+            sql_params.append(key)
+        if tag:
+            query += """
+                AND i.id IN (
+                    SELECT it.item_id FROM item_tags it
+                    JOIN tags t ON it.tag_id = t.id
+                    WHERE LOWER(t.name) = LOWER(?)
+                )
+            """
+            sql_params.append(tag)
 
-    cursor.execute(query, params)
-    rows = cursor.fetchall()
-    conn.close()
+        query += " ORDER BY i.id LIMIT ?"
+        sql_params.append(limit)
 
-    results = [
-        {
-            "id": r["id"],
-            "name": Path(r["absolute_path"]).name if r["absolute_path"] else f"Item {r['id']}",
-            "type": r["type"],
-            "vault": r["vault"],
-            "bpm": r["bpm"],
-            "key": r["key"],
-            "path": r["absolute_path"],
-        }
-        for r in rows
-    ]
+        cursor.execute(query, sql_params)
+        rows = cursor.fetchall()
+        conn.close()
+
+        results = [
+            {
+                "id": r["id"],
+                "name": Path(r["absolute_path"]).name if r["absolute_path"] else f"Item {r['id']}",
+                "type": r["type"],
+                "vault": r["vault"],
+                "bpm": r["bpm"],
+                "key": r["key"],
+                "path": r["absolute_path"],
+            }
+            for r in rows
+        ]
 
     if json_output:
         print(json.dumps(results, indent=2))

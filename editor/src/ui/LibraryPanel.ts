@@ -9,7 +9,7 @@ import {
     normalizeFacetValue,
 } from './libraryFilters';
 import { drawNeonIcon, type NeonIcon } from '../nodes/NodeVisuals';
-import { clearLibraryCache, fetchLibrary as fetchCachedLibrary } from '../api';
+import { clearLibraryCache, fetchLibrary as fetchCachedLibrary, subscribeGaiaCatalogEvents } from '../api';
 import { groupFileVersions, type GroupedFileVersion } from '../libraryVersioning';
 import { attachLibraryDragData, clearActiveLibraryDragData } from './dragPayload';
 import { showFloatingContextMenu } from './snapshotDeltaUi';
@@ -122,6 +122,8 @@ export class LibraryPanel {
     private readonly handleRefreshRequest = () => {
         void this.refresh();
     };
+    private unsubscribeGaiaEvents: (() => void) | null = null;
+    private gaiaRefreshTimer: number | null = null;
 
     constructor(parent: HTMLElement, onClose?: () => void) {
         this.onClose = onClose;
@@ -232,12 +234,27 @@ export class LibraryPanel {
         window.addEventListener('library-content-changed', () => {
             void this.refresh();
         });
+        this.unsubscribeGaiaEvents = subscribeGaiaCatalogEvents(() => {
+            if (this.gaiaRefreshTimer !== null) {
+                window.clearTimeout(this.gaiaRefreshTimer);
+            }
+            this.gaiaRefreshTimer = window.setTimeout(() => {
+                this.gaiaRefreshTimer = null;
+                void this.refresh();
+            }, 300);
+        });
         this.loadVaults();
     }
 
     dispose(): void {
         window.removeEventListener('library-preview-changed', this.handlePreviewStateChange);
         window.removeEventListener('request-library-refresh', this.handleRefreshRequest);
+        if (this.gaiaRefreshTimer !== null) {
+            window.clearTimeout(this.gaiaRefreshTimer);
+            this.gaiaRefreshTimer = null;
+        }
+        this.unsubscribeGaiaEvents?.();
+        this.unsubscribeGaiaEvents = null;
         this.stopCurrentPreview();
     }
 

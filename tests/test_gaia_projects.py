@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import tests.gaia_test_isolation  # noqa: F401  (must stay the first import)
 import asyncio
 import json
 import unittest
@@ -630,14 +631,14 @@ class TestGaiaProjects(GaiaTestCase):
                 storage_mode="external_reference",
             ),
         )
-        # Create a second vault to test referencing across vaults
+        # Referencing an already-registered external path into another vault root
+        # returns ConflictError (409) instead of duplicating the global path row.
         second_vault = vaults.create_vault(self.db, "Second Vault", None, None, "quick")
-        ref_result = vaults.place_items_in_vault(self.db, second_vault.id, [ext_source.id], mode="reference")
-        self.assertEqual(ref_result["mode"], "reference")
+        with self.assertRaises(crud.ConflictError):
+            vaults.place_items_in_vault(self.db, second_vault.id, [ext_source.id], mode="reference")
+        self.db.rollback()
         second_items = self.db.query(models.Item).filter(models.Item.vault_id == second_vault.id).all()
-        self.assertEqual(len(second_items), 1)
-        self.assertEqual(second_items[0].storage_mode, "external_reference")
-        self.assertEqual(second_items[0].absolute_path, str(ext_file.resolve()))
+        self.assertEqual(second_items, [])
 
     def test_create_folder_in_vault(self):
         folder = project_service.create_folder(self.db, "Drums", vault_id=self.vault.id)

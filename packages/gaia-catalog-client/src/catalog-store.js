@@ -255,6 +255,7 @@ export class GaiaCatalogStore {
         this._eventSource = null;
         this._sseReconnectTimer = null;
         this._listeners = new Set();
+        this._activityListeners = new Set();
         this._persistTimer = null;
     }
 
@@ -263,9 +264,20 @@ export class GaiaCatalogStore {
         return () => this._listeners.delete(listener);
     }
 
+    onActivity(listener) {
+        this._activityListeners.add(listener);
+        return () => this._activityListeners.delete(listener);
+    }
+
     _emit(detail) {
         for (const cb of this._listeners) {
             try { cb(detail); } catch (err) { console.error('[GaiaCatalogStore] listener error', err); }
+        }
+    }
+
+    _emitActivity(activity) {
+        for (const cb of this._activityListeners) {
+            try { cb(activity); } catch (err) { console.error('[GaiaCatalogStore] activity listener error', err); }
         }
     }
 
@@ -305,6 +317,14 @@ export class GaiaCatalogStore {
                     if (serverRev > this.rev) {
                         void this.sync({ forceSnapshot: false });
                     }
+                } catch {
+                    // Ignore malformed event
+                }
+            });
+            es.addEventListener('activity', (event) => {
+                try {
+                    const data = JSON.parse(event.data || '{}');
+                    this._emitActivity(data);
                 } catch {
                     // Ignore malformed event
                 }
@@ -356,6 +376,8 @@ export class GaiaCatalogStore {
                             source: 'delta',
                             rev: this.rev,
                             changedProjectIds: delta.changed_project_ids || [],
+                            upsertedIds: (delta.upserted || []).map((r) => Number(r[0])),
+                            deletedIds: (delta.deleted_ids || []).map(Number),
                             vaultsChanged: Boolean(delta.vaults),
                             playlistsChanged: Boolean(delta.playlists),
                         });

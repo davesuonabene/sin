@@ -283,3 +283,71 @@ export async function updateLibraryBpm(
         value: bpm,
     });
 }
+
+/**
+ * Subscribe to live GAIA catalog revision ticks (`GET /catalog/events`).
+ * Silently degrades and retries gently if GAIA is offline.
+ */
+export function subscribeGaiaCatalogEvents(
+    onRevChange: (rev: number) => void,
+    gaiaBaseUrl: string = 'http://127.0.0.1:8001'
+): () => void {
+    if (typeof EventSource === 'undefined') {
+        return () => {};
+    }
+    const base = gaiaBaseUrl.replace(/\/+$/, '');
+    let es: EventSource | null = null;
+    let reconnectTimer: number | null = null;
+    let closed = false;
+    let lastRev = 0;
+
+    const connect = () => {
+        if (closed || es) return;
+        try {
+            const source = new EventSource(`${base}/catalog/events`);
+            es = source;
+            source.addEventListener('rev', (event: MessageEvent) => {
+                try {
+                    const parsed = JSON.parse(String(event.data || '{}'));
+                    const serverRev = Number(parsed?.rev || 0);
+                    if (lastRev === 0) {
+                        lastRev = serverRev;
+                        return;
+                    }
+                    if (serverRev > lastRev) {
+                        lastRev = serverRev;
+                        onRevChange(serverRev);
+                    }
+                } catch {
+                    // ignore malformed SSE tick
+                }
+            });
+            source.onerror = () => {
+                if (source.readyState === EventSource.CLOSED) {
+                    es = null;
+                    if (!closed && reconnectTimer === null) {
+                        reconnectTimer = window.setTimeout(() => {
+                            reconnectTimer = null;
+                            connect();
+                        }, 4000);
+                    }
+                }
+            };
+        } catch {
+            // EventSource unavailable or blocked
+        }
+    };
+
+    connect();
+    return () => {
+        closed = true;
+        if (reconnectTimer !== null) {
+            window.clearTimeout(reconnectTimer);
+            reconnectTimer = null;
+        }
+        if (es) {
+            es.close();
+            es = null;
+        }
+    };
+}

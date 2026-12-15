@@ -1,0 +1,193 @@
+"""Path, storage_key, name, and ID resolution helpers for the GAIA CLI."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import sys
+from typing import Any
+
+from .client import EXIT_NOT_FOUND, EXIT_VALIDATION, GaiaCliError, GaiaClient
+
+
+def read_stdin_tokens() -> list[str]:
+    if sys.stdin is None or sys.stdin.isatty():
+        raise GaiaCliError("'-' requires item IDs piped via stdin", EXIT_VALIDATION)
+    text = sys.stdin.read()
+    return [tok.strip() for tok in text.split() if tok.strip()]
+
+
+def expand_ref_args(raw_refs: list[str]) -> list[str]:
+    out: list[str] = []
+    for ref in raw_refs:
+        if ref == "-":
+            out.extend(read_stdin_tokens())
+        else:
+            out.append(ref)
+    return out
+
+
+def resolve_vault(client: GaiaClient, vault_ref: str | int) -> dict[str, Any]:
+    vaults = client.vaults()
+    ref_str = str(vault_ref).strip()
+    if not ref_str:
+        raise GaiaCliError("Empty vault selector", EXIT_VALIDATION)
+
+    if ref_str.isdigit():
+        vid = int(ref_str)
+        for v in vaults:
+            if int(v["id"]) == vid:
+                return v
+        raise GaiaCliError(f"Vault ID {vid} not found", EXIT_NOT_FOUND)
+
+    low = ref_str.casefold()
+    for v in vaults:
+        if str(v.get("storage_key", "")).casefold() == low:
+            return v
+    matches = [v for v in vaults if str(v.get("name", "")).casefold() == low]
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        raise GaiaCliError(f"Ambiguous vault name '{ref_str}'; use vault ID or storage_key", EXIT_VALIDATION)
+    raise GaiaCliError(f"Vault '{ref_str}' not found", EXIT_NOT_FOUND)
+
+
+def split_vault_prefix(ref: str) -> tuple[str | None, str]:
+    """Split `vault_key:/rel/path` while never misinterpreting Windows `C:\\...` drive letters."""
+    text = str(ref).strip()
+    if len(text) >= 2 and text[1] == ":" and text[0].isalpha():
+        return None, text
+    if ":/" in text:
+        v_part, rel_part = text.split(":/", 1)
+        if v_part and "/" not in v_part and "\\" not in v_part:
+            return v_part.strip(), rel_part.strip("/")
+    if text.endswith(":") and len(text) > 2:
+        v_part = text[:-1].strip()
+        if v_part and "/" not in v_part and "\\" not in v_part:
+            return v_part, ""
+    return None, text
+
+
+def _norm_rel(path_str: str | None) -> str:
+    return str(path_str or "").replace("\\", "/").strip("/").casefold()
+
+
+def _norm_abs(path_str: str | None) -> str:
+    if not path_str:
+        return ""
+    try:
+        return os.path.normcase(os.path.abspath(path_str))
+    except Exception:
+        return str(path_str).replace("\\", "/").casefold()
+
+
+def resolve_item(
+    client: GaiaClient,
+    ref: str | int,
+    *,
+    vault_id: int | None = None,
+    folders_only: bool = False,
+) -> dict[str, Any]:
+    ref_str = str(ref).strip()
+    if not ref_str:
+        raise GaiaCliError("Empty item selector", EXIT_VALIDATION)
+
+    if ref_str.isdigit():
+        item = client.request("GET", f"/items/{int(ref_str)}")
+        if folders_only and item.get("type") not in {"folder", "collection", "multitrack", "zoom_h4", "project"}:
+            raise GaiaCliError(f"Item #{ref_str} is '{item.get('type')}', expected a folder", EXIT_VALIDATION)
+        return item
+
+    v_prefix, sub_ref = split_vault_prefix(ref_str)
+    eff_vault_id = vault_id
+    if v_prefix is not None:
+        v = resolve_vault(client, v_prefix)
+        eff_vault_id = int(v["id"])
+        if not sub_ref:
+            raise GaiaCliError(f"'{ref_str}' refers to a vault root, not an item/folder", EXIT_VALIDATION)
+
+    norm_target_rel = _norm_rel(sub_ref)
+    is_abs = os.path.isabs(sub_ref) or (len(sub_ref) >= 2 and sub_ref[1] == ":" and sub_ref[0].isalpha())
+    basename = Path(sub_ref.rstrip("/\\")).name
+
+    params: dict[str, Any] = {
+        "vault_id": eff_vault_id,
+        "q": basename,
+        "limit": 500,
+    }
+    if folders_only:
+        params["type"] = "folder,collection,multitrack,zoom_h4,project"
+
+    res = client.request("GET", "/catalog/query", params=params)
+    candidates = list(res.get("items") or [])
+    if not candidates:
+        # Retry without FTS filter (e.g., special characters in path)
+        params.pop("q", None)
+        params["limit"] = 1000
+        candidates = list((client.request("GET", "/catalog/query", params=params)).get("items") or [])
+
+    if is_abs:
+        target_abs = _norm_abs(sub_ref)
+        exact = [it for it in candidates if _norm_abs(it.get("path")) == target_abs]
+        if len(exact) == 1:
+            return exact[0]
+        if len(exact) > 1:
+            raise GaiaCliError(f"Multiple items match path '{sub_ref}'; specify --vault or ID", EXIT_VALIDATION)
+        raise GaiaCliError(f"Item not found at path '{sub_ref}'", EXIT_NOT_FOUND)
+
+    exact_rel = [it for it in candidates if _norm_rel(it.get("relative_path")) == norm_target_rel]
+    if len(exact_rel) == 1:
+        return exact_rel[0]
+    if len(exact_rel) > 1:
+        raise GaiaCliError(
+            f"Ambiguous relative path '{ref_str}' across vaults; prefix with <vault>:/ or use --vault",
+            EXIT_VALIDATION,
+        )
+
+    # Fallback: match exact title when bare name has no slashes
+    if "/" not in norm_target_rel and "\\" not in sub_ref:
+        by_title = [it for it in candidates if str(it.get("title") or "").casefold() == norm_target_rel]
+        if len(by_title) == 1:
+            return by_title[0]
+        if len(by_title) > 1:
+            ids = ", ".join(str(it["id"]) for it in by_title[:6])
+            raise GaiaCliError(
+                f"Ambiguous name '{ref_str}' ({len(by_title)} matches: {ids}); use relative path or ID",
+                EXIT_VALIDATION,
+            )
+
+    raise GaiaCliError(f"Item '{ref_str}' not found", EXIT_NOT_FOUND)
+
+
+def resolve_item_ids(
+    client: GaiaClient,
+    raw_refs: list[str],
+    *,
+    vault_id: int | None = None,
+) -> list[int]:
+    expanded = expand_ref_args(raw_refs)
+    if not expanded:
+        raise GaiaCliError("No item IDs or paths provided", EXIT_VALIDATION)
+    ids: list[int] = []
+    for ref in expanded:
+        if ref.isdigit():
+            ids.append(int(ref))
+        else:
+            ids.append(int(resolve_item(client, ref, vault_id=vault_id)["id"]))
+    return ids
+
+
+def resolve_playlist(client: GaiaClient, ref: str) -> dict[str, Any]:
+    playlists = client.request("GET", "/playlists/")
+    ref_str = str(ref).strip()
+    if ref_str.isdigit():
+        pid = int(ref_str)
+        for pl in playlists:
+            if int(pl["id"]) == pid:
+                return pl
+        raise GaiaCliError(f"Playlist #{pid} not found", EXIT_NOT_FOUND)
+    low = ref_str.casefold()
+    for pl in playlists:
+        if str(pl.get("name") or "").casefold() == low:
+            return pl
+    raise GaiaCliError(f"Playlist '{ref_str}' not found", EXIT_NOT_FOUND)

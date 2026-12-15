@@ -1,3 +1,4 @@
+import tests.gaia_test_isolation  # noqa: F401  (must stay the first import)
 from pathlib import Path
 import shutil
 

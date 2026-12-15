@@ -378,12 +378,23 @@ def _refresh_folder_counts(db: Session, vault_id: int) -> None:
             children_by_parent.setdefault(item.parent_id, []).append(item)
 
     folder_by_id = {f.id: f for f in folders}
+    alias_counts_by_folder: dict[int, int] = {}
+    for ctx_id, to_id in (
+        db.query(models.ItemReference.context_id, models.ItemReference.to_item_id)
+        .filter(
+            models.ItemReference.context_id.in_(list(folder_by_id.keys())),
+            models.ItemReference.from_item_id == models.ItemReference.context_id,
+            models.ItemReference.relation_kind == "alias",
+        )
+        .all()
+    ):
+        alias_counts_by_folder[int(ctx_id)] = alias_counts_by_folder.get(int(ctx_id), 0) + 1
 
     def count_leaves(fid: int, visited: set[int]) -> int:
         if fid in visited:
             return 0
         visited.add(fid)
-        total = 0
+        total = alias_counts_by_folder.get(fid, 0)
         for child in children_by_parent.get(fid, []):
             if child.id in folder_by_id:
                 total += count_leaves(child.id, visited)
@@ -959,6 +970,7 @@ def sync_mirror(
                 if ready_children == 0:
                     for missing_child in db.query(models.Item).filter(models.Item.parent_id == folder.id).all():
                         missing_child.parent_id = folder.parent_id
+                    crud.cleanup_item_dependents(db, [folder.id], clear_references=True)
                     db.delete(folder)
                     db.flush()
 

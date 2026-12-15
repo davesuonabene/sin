@@ -340,6 +340,19 @@ function initializeGaiaLibrary() {
     const sinProposalsContent = document.getElementById('sin-proposals-content');
     const sinProposalsClose = document.getElementById('sin-proposals-close');
     const sinProposalsDone = document.getElementById('sin-proposals-done');
+    const openTrashDialogButton = document.getElementById('open-trash-dialog');
+    const trashMenuCount = document.getElementById('trash-menu-count');
+    const trashDialog = document.getElementById('trash-dialog');
+    const trashDialogContent = document.getElementById('trash-dialog-content');
+    const trashDialogClose = document.getElementById('trash-dialog-close');
+    const trashDialogDone = document.getElementById('trash-dialog-done');
+    const trashDialogEmpty = document.getElementById('trash-dialog-empty');
+    const openHistoryDialogButton = document.getElementById('open-history-dialog');
+    const historyDialog = document.getElementById('history-dialog');
+    const historyDialogContent = document.getElementById('history-dialog-content');
+    const historyDialogClose = document.getElementById('history-dialog-close');
+    const historyDialogDone = document.getElementById('history-dialog-done');
+    const activityToastEl = document.getElementById('gaia-activity-toast');
     const importProgressContainer = document.getElementById('import-progress-container');
     const importProgressLabel = document.getElementById('import-progress-label');
     const importProgressDetail = document.getElementById('import-progress-detail');
@@ -6141,6 +6154,12 @@ function initializeGaiaLibrary() {
         state.vaults = catalogStore.vaults;
         state.playlists = catalogStore.playlists;
         state.types = catalogStore.types;
+        if (state.selectedVaultId !== null && !state.vaults.some(v => Number(v.id) === Number(state.selectedVaultId))) {
+            state.selectedVaultId = null;
+        }
+        if (state.selectedPlaylistId !== null && !state.playlists.some(p => Number(p.id) === Number(state.selectedPlaylistId))) {
+            state.selectedPlaylistId = null;
+        }
         state.items = catalogStore.getScopedRoots({
             vaultId: state.selectedVaultId,
             playlistId: state.selectedPlaylistId,
@@ -6197,8 +6216,113 @@ function initializeGaiaLibrary() {
         }
     }
 
-    catalogStore.onChange(({ changedProjectIds }) => {
+    let activityToastTimer = null;
+
+    function showActivityToast(message) {
+        if (!activityToastEl || !message) return;
+        activityToastEl.textContent = message;
+        activityToastEl.classList.remove('hidden');
+        if (activityToastTimer) clearTimeout(activityToastTimer);
+        activityToastTimer = setTimeout(() => {
+            activityToastEl.classList.add('hidden');
+            activityToastTimer = null;
+        }, 4200);
+    }
+
+    async function refreshTrashBadge() {
+        if (!trashMenuCount) return;
+        try {
+            const resp = await fetch('/trash/');
+            if (!resp.ok) return;
+            const entries = await resp.json();
+            const count = Array.isArray(entries) ? entries.length : 0;
+            trashMenuCount.textContent = String(count);
+            trashMenuCount.classList.toggle('hidden', count === 0);
+        } catch {
+            // ignore
+        }
+    }
+
+    async function loadTrashDialog() {
+        if (!trashDialogContent) return;
+        trashDialogContent.innerHTML = '<div class="sin-proposals-empty">Loading trash…</div>';
+        const resp = await fetch('/trash/');
+        if (!resp.ok) throw new Error('Could not load trash');
+        const entries = await resp.json();
+        if (trashMenuCount) {
+            trashMenuCount.textContent = String(entries.length);
+            trashMenuCount.classList.toggle('hidden', entries.length === 0);
+        }
+        if (trashDialogEmpty) trashDialogEmpty.disabled = entries.length === 0;
+        if (!entries.length) {
+            trashDialogContent.innerHTML = '<div class="sin-proposals-empty">Trash is empty.</div>';
+            return;
+        }
+        trashDialogContent.innerHTML = entries.map(entry => `
+            <div class="gaia-dialog-row">
+                <div class="gaia-dialog-row-info">
+                    <span class="gaia-dialog-row-title">${escapeHtml(entry.title)} <small>(${escapeHtml(entry.item_type)})</small></span>
+                    <span class="gaia-dialog-row-meta">${escapeHtml(entry.vault_name || '')} · ${escapeHtml(entry.relative_path || entry.original_path)} · ${escapeHtml(entry.actor)}</span>
+                </div>
+                <div class="gaia-dialog-row-actions">
+                    <button type="button" class="secondary micro-btn" data-trash-restore="${entry.id}">Restore</button>
+                    <button type="button" class="danger-action secondary micro-btn" data-trash-purge="${entry.id}">Delete</button>
+                </div>
+            </div>
+        `).join('');
+    }
+
+    async function loadHistoryDialog() {
+        if (!historyDialogContent) return;
+        historyDialogContent.innerHTML = '<div class="sin-proposals-empty">Loading history…</div>';
+        const resp = await fetch('/history/?limit=50');
+        if (!resp.ok) throw new Error('Could not load history');
+        const rows = await resp.json();
+        if (!rows.length) {
+            historyDialogContent.innerHTML = '<div class="sin-proposals-empty">No history entries recorded yet.</div>';
+            return;
+        }
+        historyDialogContent.innerHTML = rows.map(row => `
+            <div class="gaia-dialog-row">
+                <div class="gaia-dialog-row-info">
+                    <span class="gaia-dialog-row-title">${escapeHtml(row.summary)}</span>
+                    <span class="gaia-dialog-row-meta">${escapeHtml(row.actor)} · ${escapeHtml(row.op)} · rev ${escapeHtml(row.rev ?? '-')} · ${escapeHtml((row.ts || '').slice(0, 19).replace('T', ' '))}${row.undone_at ? ' · undone' : ''}</span>
+                </div>
+                <div class="gaia-dialog-row-actions">
+                    ${row.reversible ? `<button type="button" class="secondary micro-btn" data-history-undo="${row.id}">Undo</button>` : ''}
+                </div>
+            </div>
+        `).join('');
+    }
+
+    catalogStore.onChange(({ source, changedProjectIds, upsertedIds }) => {
         syncViewFromCatalog({ changedProjectIds: changedProjectIds || [] });
+        if (source === 'delta' || source === 'snapshot') {
+            scheduleVaultSyncCheck(state.selectedVaultId, 400);
+            void refreshTrashBadge();
+        }
+        if (source === 'delta' && Array.isArray(upsertedIds) && upsertedIds.length && upsertedIds.length <= 40) {
+            requestAnimationFrame(() => {
+                for (const uid of upsertedIds) {
+                    const rowEl = assetList?.querySelector(`[data-entry-id="${uid}"], [data-item-id="${uid}"]`);
+                    if (rowEl) {
+                        rowEl.classList.remove('is-remote-updated');
+                        void rowEl.offsetWidth;
+                        rowEl.classList.add('is-remote-updated');
+                    }
+                }
+            });
+        }
+    });
+
+    catalogStore.onActivity?.((evt) => {
+        if (!evt) return;
+        if (evt.actor && evt.actor !== 'ui') {
+            showActivityToast(`${evt.actor}: ${evt.summary || evt.op}`);
+        }
+        if (trashDialog?.open) void loadTrashDialog().catch(() => {});
+        if (historyDialog?.open) void loadHistoryDialog().catch(() => {});
+        void refreshTrashBadge();
     });
 
     async function loadLibrary({
@@ -6756,6 +6880,97 @@ function initializeGaiaLibrary() {
             window.alert(error.message || `Could not ${action} the proposal`);
         }
     });
+
+    openTrashDialogButton?.addEventListener('click', async () => {
+        closeAppMenus();
+        try {
+            await loadTrashDialog();
+            trashDialog?.showModal();
+        } catch (error) {
+            window.alert(error.message || 'Could not open trash');
+        }
+    });
+    trashDialogClose?.addEventListener('click', () => trashDialog?.close());
+    trashDialogDone?.addEventListener('click', () => trashDialog?.close());
+    trashDialog?.addEventListener('click', event => {
+        if (event.target === trashDialog) trashDialog.close();
+    });
+    trashDialogEmpty?.addEventListener('click', async () => {
+        if (!window.confirm('Permanently delete all items in Trash? This cannot be undone.')) return;
+        trashDialogEmpty.disabled = true;
+        try {
+            const resp = await fetch('/trash/empty', { method: 'POST' });
+            if (!resp.ok) throw new Error('Failed to empty trash');
+            await loadTrashDialog();
+        } catch (error) {
+            window.alert(error.message || 'Could not empty trash');
+            trashDialogEmpty.disabled = false;
+        }
+    });
+    trashDialogContent?.addEventListener('click', async event => {
+        const restoreBtn = event.target.closest('[data-trash-restore]');
+        if (restoreBtn) {
+            const tid = Number(restoreBtn.dataset.trashRestore);
+            restoreBtn.disabled = true;
+            try {
+                const resp = await fetch(`/trash/${tid}/restore`, { method: 'POST' });
+                const data = await resp.json().catch(() => ({}));
+                if (!resp.ok) throw new Error(data.detail || 'Could not restore item');
+                await loadTrashDialog();
+                await loadLibrary();
+            } catch (error) {
+                restoreBtn.disabled = false;
+                window.alert(error.message || 'Could not restore item');
+            }
+            return;
+        }
+        const purgeBtn = event.target.closest('[data-trash-purge]');
+        if (purgeBtn) {
+            const tid = Number(purgeBtn.dataset.trashPurge);
+            if (!window.confirm('Permanently delete this item from Trash?')) return;
+            purgeBtn.disabled = true;
+            try {
+                const resp = await fetch(`/trash/${tid}`, { method: 'DELETE' });
+                if (!resp.ok) throw new Error('Could not permanently delete item');
+                await loadTrashDialog();
+            } catch (error) {
+                purgeBtn.disabled = false;
+                window.alert(error.message || 'Could not delete item');
+            }
+        }
+    });
+
+    openHistoryDialogButton?.addEventListener('click', async () => {
+        closeAppMenus();
+        try {
+            await loadHistoryDialog();
+            historyDialog?.showModal();
+        } catch (error) {
+            window.alert(error.message || 'Could not open history');
+        }
+    });
+    historyDialogClose?.addEventListener('click', () => historyDialog?.close());
+    historyDialogDone?.addEventListener('click', () => historyDialog?.close());
+    historyDialog?.addEventListener('click', event => {
+        if (event.target === historyDialog) historyDialog.close();
+    });
+    historyDialogContent?.addEventListener('click', async event => {
+        const undoBtn = event.target.closest('[data-history-undo]');
+        if (!undoBtn) return;
+        const opId = Number(undoBtn.dataset.historyUndo);
+        undoBtn.disabled = true;
+        try {
+            const resp = await fetch(`/history/${opId}/undo`, { method: 'POST' });
+            const data = await resp.json().catch(() => ({}));
+            if (!resp.ok) throw new Error(data.detail || 'Could not undo operation');
+            await loadHistoryDialog();
+            await loadLibrary();
+        } catch (error) {
+            undoBtn.disabled = false;
+            window.alert(error.message || 'Could not undo operation');
+        }
+    });
+    void refreshTrashBadge();
 
     createProjectButton?.addEventListener('click', () => openProjectDialog());
     fileNewProjectButton?.addEventListener('click', () => {

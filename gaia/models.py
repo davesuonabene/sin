@@ -19,7 +19,7 @@ class Item(Base):
     __tablename__ = "items"
 
     id = Column(Integer, primary_key=True, index=True)
-    absolute_path = Column(String, index=True, nullable=False)
+    absolute_path = Column(String, unique=True, index=True, nullable=False)
     vault_id = Column(Integer, ForeignKey("vaults.id", ondelete="RESTRICT"), index=True, nullable=False)
     file_hash = Column(String, index=True, nullable=True) # SHA-256 for integrity
     size_bytes = Column(Integer, nullable=True)
@@ -351,4 +351,46 @@ class PlaylistItem(Base):
 
     playlist = relationship("Playlist", back_populates="entries")
     item = relationship("Item")
+
+
+class TrashEntry(Base):
+    """Restorable soft-deleted item/subtree snapshot held inside `<vault_store>/.gaia/trash/`."""
+
+    __tablename__ = "trash_entries"
+
+    id = Column(Integer, primary_key=True, index=True)
+    trash_uid = Column(String, unique=True, nullable=False, index=True)
+    vault_id = Column(Integer, ForeignKey("vaults.id", ondelete="CASCADE"), nullable=False, index=True)
+    original_item_id = Column(Integer, nullable=True, index=True)
+    original_parent_id = Column(Integer, nullable=True)
+    original_path = Column(String, nullable=False)
+    relative_path = Column(String, nullable=True)
+    item_type = Column(String, nullable=False, default="item")
+    title = Column(String, nullable=False)
+    storage_mode = Column(String, nullable=False, default="managed")
+    trashed_path = Column(String, nullable=True)
+    size_bytes = Column(Integer, nullable=True)
+    snapshot_json = Column(Text, nullable=False, default="{}")
+    actor = Column(String, nullable=False, default="ui")
+    history_op_id = Column(Integer, nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+
+
+class VaultHistory(Base):
+    """Append-only audit trail of library mutations supporting undo and vault reconstruction."""
+
+    __tablename__ = "vault_history"
+
+    id = Column(Integer, primary_key=True, index=True)
+    ts = Column(DateTime, default=datetime.datetime.utcnow, nullable=False, index=True)
+    vault_id = Column(Integer, ForeignKey("vaults.id", ondelete="SET NULL"), nullable=True, index=True)
+    rev = Column(Integer, nullable=True)
+    actor = Column(String, nullable=False, default="ui", index=True)
+    op = Column(String, nullable=False, index=True)
+    batch_id = Column(String, nullable=True, index=True)
+    summary = Column(String, nullable=False)
+    before_json = Column(Text, nullable=False, default="{}")
+    after_json = Column(Text, nullable=False, default="{}")
+    undone_at = Column(DateTime, nullable=True)
+
 

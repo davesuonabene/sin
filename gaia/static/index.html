@@ -9,7 +9,7 @@
     <link rel="stylesheet" href="/packages/ui/src/controls.css">
     <link rel="stylesheet" href="/packages/ui/src/menu.css">
     <link rel="stylesheet" href="/packages/ui/src/transport.css">
-    <link rel="stylesheet" href="/static/styles.css?v=72">
+    <link rel="stylesheet" href="/static/styles.css?v=73">
     <link rel="stylesheet" href="/static/menu-system.css?v=2">
 </head>
 
@@ -36,6 +36,11 @@
                                         role="menuitem">Import assets</button>
                                     <button id="file-refresh" class="app-menu-item sin-menu-item" type="button"
                                         role="menuitem">Refresh library</button>
+                                    <div class="app-menu-divider sin-menu-divider"></div>
+                                    <button id="open-history-dialog" class="app-menu-item sin-menu-item" type="button"
+                                        role="menuitem">History &amp; Undo…</button>
+                                    <button id="open-trash-dialog" class="app-menu-item sin-menu-item" type="button"
+                                        role="menuitem">Trash <span id="trash-menu-count" class="menu-count-badge hidden">0</span></button>
                                     <div class="app-menu-divider sin-menu-divider"></div>
                                     <button class="app-menu-item sin-menu-item" type="button" role="menuitem" disabled
                                         title="Saving is not available yet">Save library…</button>
@@ -1074,13 +1079,48 @@
         </div>
     </dialog>
 
-    <script type="module" src="/packages/gaia-catalog-client/src/catalog-store.js?v=2"></script>
+    <dialog id="trash-dialog" class="gaia-dialog trash-dialog" aria-labelledby="trash-dialog-title">
+        <div class="dialog-heading">
+            <div>
+                <p class="eyebrow">Virtual Trash Bin</p>
+                <h2 id="trash-dialog-title">Trash</h2>
+                <p class="dialog-subtitle">Soft-deleted items stay inside each vault's .gaia/trash/ until restored or permanently emptied.</p>
+            </div>
+            <button id="trash-dialog-close" class="secondary icon-button dialog-close-button" type="button"
+                aria-label="Close trash">×</button>
+        </div>
+        <div id="trash-dialog-content" class="sin-proposals-content" aria-live="polite"></div>
+        <div class="dialog-actions">
+            <button id="trash-dialog-empty" class="danger-action secondary" type="button">Empty trash</button>
+            <button id="trash-dialog-done" class="primary" type="button">Done</button>
+        </div>
+    </dialog>
+
+    <dialog id="history-dialog" class="gaia-dialog history-dialog" aria-labelledby="history-dialog-title">
+        <div class="dialog-heading">
+            <div>
+                <p class="eyebrow">Vault Activity</p>
+                <h2 id="history-dialog-title">History &amp; Undo</h2>
+                <p class="dialog-subtitle">Append-only record of UI and CLI/agent changes across your vaults.</p>
+            </div>
+            <button id="history-dialog-close" class="secondary icon-button dialog-close-button" type="button"
+                aria-label="Close history">×</button>
+        </div>
+        <div id="history-dialog-content" class="sin-proposals-content" aria-live="polite"></div>
+        <div class="dialog-actions">
+            <button id="history-dialog-done" class="primary" type="button">Done</button>
+        </div>
+    </dialog>
+
+    <div id="gaia-activity-toast" class="gaia-activity-toast hidden" role="status" aria-live="polite"></div>
+
+    <script type="module" src="/packages/gaia-catalog-client/src/catalog-store.js?v=3"></script>
     <script type="module" src="/static/audio-preview.js?v=4"></script>
     <script type="module" src="/static/editor/bootstrap.js?v=10"></script>
     <script src="/static/virtual-list.js?v=2"></script>
     <script src="/static/vault-reconciler.js?v=4"></script>
     <script src="/static/import-wizard.js?v=6"></script>
-    <script src="/static/app.js?v=99"></script>
+    <script src="/static/app.js?v=100"></script>
 </body>
 
 </html>

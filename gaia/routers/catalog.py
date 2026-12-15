@@ -4,13 +4,23 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
+from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from .. import catalog, database
+from .. import catalog, crud, database, history_service, portable_vaults
 
 router = APIRouter(prefix="/catalog", tags=["catalog"])
+
+
+class CatalogBatchRequest(BaseModel):
+    operations: list[dict[str, Any]] = Field(default_factory=list)
+    dry_run: bool = False
+    actor: str | None = None
 
 
 @router.get("/snapshot")
@@ -92,9 +102,115 @@ def search_catalog(
     }
 
 
+@router.get("/query")
+def query_catalog_endpoint(
+    vault_id: int | None = None,
+    parent_id: int | None = None,
+    root_only: bool = False,
+    subtree_of: int | None = None,
+    q: str = "",
+    type: str | None = None,
+    tag: str | None = None,
+    any_tag: str | None = None,
+    exclude_tag: str | None = None,
+    untagged: bool = False,
+    bpm_min: float | None = None,
+    bpm_max: float | None = None,
+    key: str | None = None,
+    is_loop: bool | None = None,
+    storage_mode: str | None = None,
+    availability: str | None = None,
+    ext: str | None = None,
+    min_size: int | None = None,
+    max_size: int | None = None,
+    duplicates: bool = False,
+    sort: str = "path",
+    order: str = "asc",
+    limit: int = 50,
+    offset: int = 0,
+    fields: str = "compact",
+    db: Session = Depends(database.get_db),
+):
+    """Zero-ORM filtered catalog query returning compact items + pagination metadata."""
+    return catalog.query_catalog(
+        db,
+        vault_id=vault_id,
+        parent_id=parent_id,
+        root_only=root_only,
+        subtree_of=subtree_of,
+        q=q,
+        item_types=type,
+        tags=tag,
+        any_tags=any_tag,
+        exclude_tags=exclude_tag,
+        untagged=untagged,
+        bpm_min=bpm_min,
+        bpm_max=bpm_max,
+        key=key,
+        is_loop=is_loop,
+        storage_mode=storage_mode,
+        availability=availability,
+        ext=ext,
+        min_size=min_size,
+        max_size=max_size,
+        duplicates=duplicates,
+        sort=sort,
+        order=order,
+        limit=limit,
+        offset=offset,
+        fields=fields,
+    )
+
+
+@router.get("/tree")
+def read_catalog_tree(
+    vault_id: int | None = None,
+    root_item_id: int | None = None,
+    depth: int = 3,
+    db: Session = Depends(database.get_db),
+):
+    """Return compact folder hierarchy with item counts and type breakdowns."""
+    try:
+        return catalog.build_catalog_tree(db, vault_id=vault_id, root_item_id=root_item_id, depth=depth)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/batch")
+def run_catalog_batch(
+    req: CatalogBatchRequest,
+    request: Request,
+    db: Session = Depends(database.get_db),
+):
+    """Validate and execute a multi-step folder/metadata routine atomically."""
+    actor = history_service.actor_from_request(request, fallback=req.actor or "cli")
+    try:
+        return catalog.execute_batch(db, req.operations, dry_run=req.dry_run, actor=actor)
+    except portable_vaults.VaultOfflineError:
+        raise
+    except crud.ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except IntegrityError as exc:
+        raise HTTPException(status_code=409, detail=f"Database constraint conflict during batch: {exc.orig}") from exc
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (ValueError, OSError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/notify")
+def notify_catalog_change(db: Session = Depends(database.get_db)):
+    """Force-refresh in-memory snapshot cache and push SSE rev if external DB writes occurred."""
+    raw_conn = catalog.unwrap_raw_connection(db)
+    db_key = catalog.catalog_runtime.ensure_schema(raw_conn)
+    rev = catalog.get_library_rev(raw_conn)
+    catalog.catalog_runtime.invalidate_db(db_key, rev)
+    return {"rev": rev}
+
+
 @router.get("/events")
 async def stream_catalog_events(request: Request):
-    """Server-Sent Events stream pushing library revision ticks with zero client polling."""
+    """Server-Sent Events stream pushing library revision ticks and activity events."""
     loop = asyncio.get_running_loop()
     queue = catalog.catalog_runtime.subscribe(loop)
 
@@ -102,18 +218,34 @@ async def stream_catalog_events(request: Request):
         try:
             with database.SessionLocal() as db:
                 raw_conn = catalog.unwrap_raw_connection(db)
-                catalog.catalog_runtime.ensure_schema(raw_conn)
-                current_rev = catalog.get_library_rev(raw_conn)
-            yield f"event: rev\ndata: {json.dumps({'rev': current_rev})}\n\n"
+                db_key = catalog.catalog_runtime.ensure_schema(raw_conn)
+                last_rev = catalog.get_library_rev(raw_conn)
+            yield f"event: rev\ndata: {json.dumps({'rev': last_rev})}\n\n"
+            last_keepalive = time.monotonic()
 
             while True:
                 if await request.is_disconnected():
                     break
                 try:
-                    rev = await asyncio.wait_for(queue.get(), timeout=25.0)
-                    yield f"event: rev\ndata: {json.dumps({'rev': rev})}\n\n"
+                    event_type, payload = await asyncio.wait_for(queue.get(), timeout=2.5)
+                    if event_type == "rev":
+                        last_rev = int(payload.get("rev") or last_rev)
+                    yield f"event: {event_type}\ndata: {json.dumps(payload, default=str)}\n\n"
                 except asyncio.TimeoutError:
-                    yield ": keepalive\n\n"
+                    try:
+                        with database.SessionLocal() as db:
+                            raw_conn = catalog.unwrap_raw_connection(db)
+                            db_rev = catalog.get_library_rev(raw_conn)
+                        if db_rev != last_rev:
+                            last_rev = db_rev
+                            catalog.catalog_runtime.invalidate_db(db_key, db_rev)
+                            yield f"event: rev\ndata: {json.dumps({'rev': db_rev})}\n\n"
+                    except Exception:
+                        pass
+                    now = time.monotonic()
+                    if now - last_keepalive >= 25.0:
+                        last_keepalive = now
+                        yield ": keepalive\n\n"
         except asyncio.CancelledError:
             pass
         finally:

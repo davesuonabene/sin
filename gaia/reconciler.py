@@ -787,12 +787,8 @@ def reconcile_vault(
             if not item:
                 continue
 
-            # Clear references and associations
-            db.execute(models.item_tags.delete().where(models.item_tags.c.item_id == item.id))
-            db.query(models.ItemReference).filter(
-                (models.ItemReference.from_item_id == item.id) |
-                (models.ItemReference.to_item_id == item.id)
-            ).delete(synchronize_session=False)
+            # Clear dependent rows (tags, references, import logs, mirrors, playlists) before deleting
+            crud.cleanup_item_dependents(db, [item.id], clear_references=True)
 
             db.delete(item)
             purged_count += 1

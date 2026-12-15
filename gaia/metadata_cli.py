@@ -271,9 +271,23 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _notify_gaia_server() -> None:
+    """Best-effort notification to the running GAIA server so SSE clients refresh."""
+    import urllib.request
+
+    base_url = (os.environ.get("GAIA_URL") or "http://127.0.0.1:8001").rstrip("/")
+    req = urllib.request.Request(f"{base_url}/catalog/notify", data=b"{}", method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=0.5):
+            pass
+    except Exception:
+        pass
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
+        committed = False
         with connect(args.database) as connection:
             if args.command == "list":
                 result: Any = list_tracks(connection, args.query, args.limit)
@@ -283,12 +297,16 @@ def main(argv: list[str] | None = None) -> int:
                 result = update_track(connection, args.selector, dict(args.assignments), dry_run=args.dry_run)
                 if not args.dry_run:
                     connection.commit()
+                    committed = True
             else:
                 with args.file.open("r", encoding="utf-8") as source:
                     document = json.load(source)
                 result = apply_batch(connection, document, dry_run=args.dry_run)
                 if not args.dry_run:
                     connection.commit()
+                    committed = True
+        if committed:
+            _notify_gaia_server()
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
     except (MetadataEditError, OSError, sqlite3.Error, json.JSONDecodeError) as exc:

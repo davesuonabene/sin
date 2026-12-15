@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import tests.gaia_test_isolation  # noqa: F401  (must stay the first import)
 import asyncio
 import struct
 import datetime as dt

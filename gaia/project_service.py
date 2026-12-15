@@ -143,6 +143,16 @@ def _count_folder_contents(db: Session, folder_id: int, context_project_id: int 
             ref_count = sum(1 for r in refs if (r.attributes or {}).get("folder") == folder_label)
         elif folder_id == context_project_id:
             ref_count = len(refs)
+    else:
+        ref_count = (
+            db.query(models.ItemReference.id)
+            .filter(
+                models.ItemReference.context_id == folder_id,
+                models.ItemReference.from_item_id == folder_id,
+                models.ItemReference.relation_kind == "alias",
+            )
+            .count()
+        )
     return db.query(models.Item).filter(models.Item.parent_id == folder_id).count() + ref_count
 
 
@@ -450,6 +460,100 @@ def rename_project(db: Session, project_id: int, name: str):
     return crud.get_item(db, project.id)
 
 
+def rename_folder(
+    db: Session,
+    folder_id: int,
+    name: str,
+    *,
+    title_only: bool = False,
+):
+    """Rename a managed FolderItem on disk (updating descendant paths), or title-only."""
+    folder = db.query(models.FolderItem).filter(models.FolderItem.id == folder_id).first()
+    if not folder:
+        raise ValueError("Folder not found")
+    if isinstance(folder, models.ProjectItem):
+        return rename_project(db, folder_id, name)
+
+    vault = vaults.get_vault(db, folder.vault_id)
+    if not vault:
+        raise ValueError("Vault not found")
+    from . import portable_vaults
+    portable_vaults.ensure_vault_online(db, vault)
+
+    title = _safe_name(name, field_name="Folder name")
+    source = Path(folder.absolute_path).resolve()
+    vault_root = vaults.vault_store(vault).resolve()
+    is_managed_local = (
+        getattr(folder, "storage_mode", "managed") == "managed"
+        and _is_within(vault_root, source)
+        and source != vault_root
+    )
+
+    if not is_managed_local:
+        if not title_only:
+            raise ValueError(
+                "External reference folders cannot be renamed on disk; pass title_only=true to rename display title only"
+            )
+        folder.title = title
+        db.commit()
+        db.refresh(folder)
+        portable_vaults.sync_after_mutation(db, vault.id)
+        return crud.get_item(db, folder.id)
+
+    if title_only:
+        folder.title = title
+        db.commit()
+        db.refresh(folder)
+        portable_vaults.sync_after_mutation(db, vault.id)
+        return crud.get_item(db, folder.id)
+
+    if not source.is_dir():
+        raise ValueError("Managed folder is missing from disk")
+    destination = (source.parent / title).resolve()
+    if str(source) == str(destination):
+        folder.title = title
+        db.commit()
+        db.refresh(folder)
+        portable_vaults.sync_after_mutation(db, vault.id)
+        return crud.get_item(db, folder.id)
+    if os.path.normcase(str(source)) != os.path.normcase(str(destination)) and destination.exists():
+        raise ValueError(f"A folder named '{title}' already exists in this directory")
+
+    temporary = None
+    try:
+        if os.path.normcase(str(source)) == os.path.normcase(str(destination)):
+            temporary = source.parent / f".gaia-rename-{folder.id}-{uuid.uuid4().hex}"
+            source.replace(temporary)
+            temporary.replace(destination)
+            temporary = None
+        else:
+            source.replace(destination)
+        folder.title = title
+        if folder.source_path and os.path.normcase(str(Path(folder.source_path).resolve())) == os.path.normcase(str(source)):
+            folder.source_path = str(destination)
+        db.flush()
+        vaults.rewrite_managed_paths(
+            db.connection(),
+            [{"source": str(source), "target": str(destination)}],
+            preserve_source_paths=True,
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        if temporary and temporary.exists() and not source.exists():
+            temporary.replace(source)
+        elif destination.exists() and not source.exists():
+            destination.replace(source)
+        raise
+
+    context_project = _find_owning_project(db, folder)
+    if context_project:
+        sync_project_manifest(db, context_project.id)
+    else:
+        portable_vaults.sync_after_mutation(db, vault.id)
+    return crud.get_item(db, folder.id)
+
+
 def sync_project_manifest(db: Session, project_id: int):
     """Refresh the one JSON project manifest from canonical graph rows."""
     from . import portable_vaults, project_manifest
@@ -589,6 +693,10 @@ def place_items(
     )
 
     if mode == "reference":
+        created_reference_ids: list[int] = []
+        reference_ids: list[int] = []
+        skipped_item_ids: list[int] = []
+
         def link_operation():
             for item in ordered_items:
                 if effective_project_id:
@@ -604,6 +712,7 @@ def place_items(
                             else:
                                 ref_attrs.pop("folder", None)
                             ref.attributes = ref_attrs
+                            reference_ids.append(ref.id)
                     else:
                         revision_label = None
                         stage_name = None
@@ -613,7 +722,10 @@ def place_items(
                             stage_name = item.attributes.get("stage")
                         existing_ref = (
                             db.query(models.ItemReference)
-                            .filter(models.ItemReference.to_item_id == item.id)
+                            .filter(
+                                models.ItemReference.to_item_id == item.id,
+                                models.ItemReference.relation_kind != "alias",
+                            )
                             .first()
                         )
                         if existing_ref:
@@ -623,7 +735,7 @@ def place_items(
                                 stage_name = existing_ref.stage_name
                             tags = reference_service.relation_tags(existing_ref)
 
-                        reference_service.create_reference(
+                        created_ref = reference_service.create_reference(
                             db,
                             schemas.ProjectReferenceCreate(
                                 from_item_id=effective_project_id,
@@ -637,7 +749,44 @@ def place_items(
                             context_id=effective_project_id,
                             commit=False,
                         )
+                        created_reference_ids.append(created_ref.id)
+                        reference_ids.append(created_ref.id)
+                elif target.type == "folder":
+                    # Standard virtual folder: create a visible, non-blocking folder alias
+                    # without touching files on disk or moving the original item.
+                    if item.parent_id == target.id:
+                        skipped_item_ids.append(item.id)
+                        continue
+                    existing_alias = (
+                        db.query(models.ItemReference)
+                        .filter(
+                            models.ItemReference.context_id == target.id,
+                            models.ItemReference.from_item_id == target.id,
+                            models.ItemReference.to_item_id == item.id,
+                        )
+                        .first()
+                    )
+                    if existing_alias:
+                        if existing_alias.relation_kind != "alias":
+                            existing_alias.relation_kind = "alias"
+                        reference_ids.append(existing_alias.id)
+                        skipped_item_ids.append(item.id)
+                    else:
+                        created_ref = reference_service.create_reference(
+                            db,
+                            schemas.ProjectReferenceCreate(
+                                from_item_id=target.id,
+                                to_item_id=item.id,
+                                relation_kind="alias",
+                                attributes={},
+                            ),
+                            context_id=target.id,
+                            commit=False,
+                        )
+                        created_reference_ids.append(created_ref.id)
+                        reference_ids.append(created_ref.id)
                 else:
+                    # Non-project CollectionItem / typed container retains legacy 'use' reference
                     if not _project_link_exists(db, target.id, item.id):
                         revision_label = None
                         stage_name = None
@@ -647,7 +796,10 @@ def place_items(
                             stage_name = item.attributes.get("stage")
                         existing_ref = (
                             db.query(models.ItemReference)
-                            .filter(models.ItemReference.to_item_id == item.id)
+                            .filter(
+                                models.ItemReference.to_item_id == item.id,
+                                models.ItemReference.relation_kind != "alias",
+                            )
                             .first()
                         )
                         if existing_ref:
@@ -656,8 +808,7 @@ def place_items(
                             if not stage_name:
                                 stage_name = existing_ref.stage_name
                             tags = reference_service.relation_tags(existing_ref)
-
-                        reference_service.create_reference(
+                        created_ref = reference_service.create_reference(
                             db,
                             schemas.ProjectReferenceCreate(
                                 from_item_id=target.id,
@@ -671,6 +822,8 @@ def place_items(
                             context_id=target.id,
                             commit=False,
                         )
+                        created_reference_ids.append(created_ref.id)
+                        reference_ids.append(created_ref.id)
                     else:
                         refs = db.query(models.ItemReference).filter(
                             models.ItemReference.context_id == target.id,
@@ -683,6 +836,7 @@ def place_items(
                             else:
                                 ref_attrs.pop("folder", None)
                             ref.attributes = ref_attrs
+                            reference_ids.append(ref.id)
             target.content_count = _count_folder_contents(db, target.id, effective_project_id, folder_label)
             return target.id
 
@@ -694,6 +848,9 @@ def place_items(
             "target_id": target.id,
             "mode": mode,
             "item_ids": unique_ids,
+            "reference_ids": reference_ids,
+            "created_reference_ids": created_reference_ids,
+            "skipped_item_ids": skipped_item_ids,
         }
 
 
@@ -1068,6 +1225,91 @@ def create_folder(
     return folder
 
 
+def unreference_items(
+    db: Session,
+    folder_id: int,
+    item_ids: list[int],
+) -> dict:
+    """Remove folder alias (or project link) memberships from a folder without touching originals."""
+    folder = db.query(models.FolderItem).filter(models.FolderItem.id == folder_id).first()
+    if not folder:
+        raise ValueError("Target folder not found")
+    unique_ids = list(dict.fromkeys(int(i) for i in (item_ids or [])))
+    if not unique_ids:
+        raise ValueError("Choose at least one item to unreference")
+
+    context_project = _find_owning_project(db, folder)
+    effective_context_id = context_project.id if context_project else folder.id
+    folder_label = _folder_label(folder, context_project)
+
+    refs = (
+        db.query(models.ItemReference)
+        .filter(
+            models.ItemReference.context_id == effective_context_id,
+            models.ItemReference.from_item_id == effective_context_id,
+            models.ItemReference.to_item_id.in_(unique_ids),
+        )
+        .all()
+    )
+    removed_ref_ids: list[int] = []
+    removed_item_ids: list[int] = []
+    for ref in refs:
+        if context_project is not None and folder_label:
+            if (ref.attributes or {}).get("folder") != folder_label:
+                continue
+        removed_ref_ids.append(ref.id)
+        if ref.to_item_id not in removed_item_ids:
+            removed_item_ids.append(int(ref.to_item_id))
+        db.delete(ref)
+
+    db.flush()
+    folder.content_count = _count_folder_contents(
+        db,
+        folder.id,
+        context_project.id if context_project else None,
+        folder_label,
+    )
+    db.commit()
+    if context_project:
+        sync_project_manifest(db, context_project.id)
+    return {
+        "target_id": folder.id,
+        "removed_reference_ids": removed_ref_ids,
+        "removed_item_ids": removed_item_ids,
+        "removed_count": len(removed_ref_ids),
+    }
+
+
+def list_folder_aliases(db: Session, folder_id: int) -> list[dict]:
+    """List visible folder-alias references stored on a folder."""
+    folder = db.query(models.FolderItem).filter(models.FolderItem.id == folder_id).first()
+    if not folder:
+        raise ValueError("Folder not found")
+    refs = (
+        db.query(models.ItemReference)
+        .filter(
+            models.ItemReference.context_id == folder.id,
+            models.ItemReference.from_item_id == folder.id,
+            models.ItemReference.relation_kind == "alias",
+        )
+        .order_by(models.ItemReference.id.asc())
+        .all()
+    )
+    out: list[dict] = []
+    for ref in refs:
+        target_item = crud.get_item(db, ref.to_item_id)
+        if not target_item:
+            continue
+        out.append({
+            "reference_id": ref.id,
+            "folder_id": folder.id,
+            "item_id": target_item.id,
+            "item": crud.item_summary(target_item),
+            "created_at": ref.created_at.isoformat() if ref.created_at else None,
+        })
+    return out
+
+
 def dissolve_folder(db: Session, folder_id: int) -> dict:
     """Dissolve a FolderItem into its parent folder (or vault root), moving direct children up one level."""
     from . import mirrors
@@ -1154,11 +1396,80 @@ def dissolve_folder(db: Session, folder_id: int) -> dict:
         if operations:
             vaults.rewrite_managed_paths(db.connection(), operations, preserve_source_paths=True)
 
+        # Reject dissolving if the folder itself is externally referenced by a project.
+        owner_context_ids = crud.owning_project_context_ids(db, folder)
+        ext_project_refs = (
+            db.query(models.ItemReference)
+            .filter(
+                (models.ItemReference.from_item_id == folder.id)
+                | (models.ItemReference.to_item_id == folder.id)
+            )
+            .filter(models.ItemReference.relation_kind != "alias")
+            .filter(~models.ItemReference.context_id.in_({folder.id} | owner_context_ids))
+            .count()
+        )
+        if ext_project_refs:
+            raise ValueError("Folder is referenced by a project; remove those references before dissolving it")
+
+        # Promote alias memberships inside this folder up to parent_folder (if standard folder),
+        # or drop them if dissolving into vault root / project.
+        folder_aliases = (
+            db.query(models.ItemReference)
+            .filter(
+                models.ItemReference.context_id == folder.id,
+                models.ItemReference.from_item_id == folder.id,
+                models.ItemReference.relation_kind == "alias",
+            )
+            .all()
+        )
+        if folder_aliases:
+            can_promote_to_parent = (
+                parent_folder is not None
+                and not isinstance(parent_folder, models.ProjectItem)
+                and _find_owning_project(db, parent_folder) is None
+            )
+            existing_parent_targets: set[int] = set()
+            if can_promote_to_parent and parent_id is not None:
+                existing_parent_targets = {
+                    int(r[0])
+                    for r in db.query(models.Item.id).filter(models.Item.parent_id == parent_id).all()
+                } | {
+                    int(r[0])
+                    for r in db.query(models.ItemReference.to_item_id)
+                    .filter(
+                        models.ItemReference.context_id == parent_id,
+                        models.ItemReference.from_item_id == parent_id,
+                        models.ItemReference.relation_kind == "alias",
+                    )
+                    .all()
+                }
+            for alias_ref in folder_aliases:
+                if (
+                    can_promote_to_parent
+                    and parent_id is not None
+                    and alias_ref.to_item_id != parent_id
+                    and alias_ref.to_item_id not in existing_parent_targets
+                ):
+                    alias_ref.context_id = parent_id
+                    alias_ref.from_item_id = parent_id
+                    existing_parent_targets.add(int(alias_ref.to_item_id))
+                else:
+                    db.delete(alias_ref)
+            db.flush()
+
         # Point any mirror using this folder as root_item_id to parent_id
         for m in db.query(models.VaultMirror).filter(models.VaultMirror.root_item_id == folder.id).all():
             m.root_item_id = parent_id
 
         crud._remove_child_from_parent_manifest(db, folder)
+        # Clear dependent rows (vault_import_logs, item_tags, playlist_items, remaining refs)
+        # so legacy SQLite schemas without ON DELETE SET NULL/CASCADE never fail with IntegrityError.
+        crud.cleanup_item_dependents(
+            db,
+            [folder.id],
+            clear_mirrors=False,
+            clear_references=True,
+        )
         db.delete(folder)
         db.flush()
         mirrors._refresh_folder_counts(db, vault.id)
@@ -1538,6 +1849,13 @@ def create_from_items(
                         source_path.replace(staged_path)
                         staged_dirs.append((source_path, staged_path))
                         staged_by_id[source.id] = (source_path, staged_path)
+                        # Remove from parent manifest before vacating source_path so
+                        # legacy manifest entries match orig_path, then vacate
+                        # planned_dest in DB before _prepare_project inserts ProjectItem.
+                        crud._remove_child_from_parent_manifest(db, source)
+                        source.absolute_path = str(staged_path.resolve())
+            if staged_by_id:
+                db.flush()
 
             project, path = _prepare_project(
                 db,

@@ -1,5 +1,6 @@
 """Integration test for GAIA media rendering with unified DSP engine."""
 
+import tests.gaia_test_isolation  # noqa: F401  (must stay the first import)
 from pathlib import Path
 import tempfile
 import unittest
