@@ -319,25 +319,34 @@ def scan_vault_discrepancies(
     preloaded_rows: list[tuple[Any, ...]] | None = None,
     preloaded_mirrors: list[models.VaultMirror] | None = None,
     preloaded_disk_files: dict[str, dict[str, Any]] | None = None,
+    preloaded_portable_handled: bool = False,
+    preloaded_portable_synced: bool = False,
 ) -> dict[str, Any]:
     """Compare the physical vault store directory against database items.
 
     Returns detected untracked files, missing items, and suggested relinkings.
     """
-    vault = preloaded_vault or vaults.get_vault(db, vault_id)
+    vault = preloaded_vault or db.query(models.Vault).filter(models.Vault.id == vault_id).first()
     if not vault:
         raise ValueError("Vault not found")
 
     from . import portable_vaults
 
-    if getattr(vault, "is_portable", False):
-        if not portable_vaults.is_vault_online(vault):
-            portable_vaults.try_auto_relocate_vault(db, vault)
-        if not portable_vaults.is_vault_online(vault):
+    portable_synced = bool(preloaded_portable_synced)
+    if not preloaded_portable_handled:
+        p_res = portable_vaults.reconcile_portable_vault(db, vault)
+        if p_res.get("synced"):
+            portable_synced = True
+            preloaded_rows = None
+            preloaded_mirrors = None
+            preloaded_disk_files = None
+        if p_res.get("is_portable") and not p_res.get("online"):
             return {
                 "vault_id": vault_id,
                 "vault_name": vault.name,
                 "in_sync": True,
+                "is_portable": True,
+                "is_permanent": bool(getattr(vault, "is_permanent", True)),
                 "offline": True,
                 "volume_label": getattr(vault, "volume_label", None),
                 "portable_synced": False,
@@ -347,13 +356,22 @@ def scan_vault_discrepancies(
                 "mirrors": [],
                 "total_discrepancies": 0,
             }
-        # Auto-pull newer portable manifest when reconnecting or when SSD was updated elsewhere
-        store_p = vaults.vault_store(vault).resolve()
-        p_doc = portable_vaults.read_vault_manifest(store_p)
-        if p_doc and int(p_doc.get("rev") or 0) > int(getattr(vault, "portable_rev", 0) or 0):
-            portable_vaults.sync_from_portable_manifest(db, vault, reset_local=True)
-            preloaded_rows = None
-            preloaded_mirrors = None
+    elif getattr(vault, "is_portable", False) and not portable_vaults.is_vault_online(vault):
+        return {
+            "vault_id": vault_id,
+            "vault_name": vault.name,
+            "in_sync": True,
+            "is_portable": True,
+            "is_permanent": bool(getattr(vault, "is_permanent", True)),
+            "offline": True,
+            "volume_label": getattr(vault, "volume_label", None),
+            "portable_synced": False,
+            "untracked": [],
+            "missing": [],
+            "moved": [],
+            "mirrors": [],
+            "total_discrepancies": 0,
+        }
 
     store = vaults.vault_store(vault).resolve()
     if not store.exists() or not store.is_dir():
@@ -361,6 +379,10 @@ def scan_vault_discrepancies(
             "vault_id": vault_id,
             "vault_name": vault.name,
             "in_sync": False,
+            "is_portable": bool(getattr(vault, "is_portable", False)),
+            "is_permanent": bool(getattr(vault, "is_permanent", True)),
+            "volume_label": getattr(vault, "volume_label", None),
+            "portable_synced": portable_synced,
             "untracked": [],
             "missing": [],
             "moved": [],
@@ -442,8 +464,9 @@ def scan_vault_discrepancies(
             if (storage_mode or "managed") == "external_reference":
                 if any(item_norm_key.startswith(m_prefix) for m_prefix in mirror_prefixes):
                     continue
-            # Check if it physically exists elsewhere (e.g. standalone external reference)
-            if not os.path.exists(norm_abs):
+            # Check if it physically exists elsewhere (e.g. standalone external reference).
+            # Items already marked availability="missing" in DB/manifest are not re-reported as new discrepancies.
+            if availability != "missing" and not os.path.exists(norm_abs):
                 rel_path = (
                     norm_abs[prefix_len:].replace("\\", "/")
                     if item_norm_key.startswith(store_norm_prefix) and len(norm_abs) > prefix_len
@@ -499,6 +522,10 @@ def scan_vault_discrepancies(
         "vault_id": vault_id,
         "vault_name": vault.name,
         "in_sync": total_discrepancies == 0,
+        "is_portable": bool(getattr(vault, "is_portable", False)),
+        "is_permanent": bool(getattr(vault, "is_permanent", True)),
+        "volume_label": getattr(vault, "volume_label", None),
+        "portable_synced": portable_synced,
         "untracked": untracked_list,
         "missing": missing_list,
         "moved": moved_list,
@@ -512,7 +539,15 @@ def scan_all_vaults_discrepancies(
     vault_ids: list[int] | None = None,
 ) -> dict[str, Any]:
     """Scan all vaults (or a subset) in parallel using a single bulk DB query + concurrent directory walks."""
-    all_vaults = vaults.get_vaults(db)
+    from . import portable_vaults
+
+    disc = portable_vaults.discover_ssd_portable_vaults(db, refresh_volumes=True)
+    discovered_synced_ids = set(disc.get("synced_vault_ids") or ())
+    vaults.ensure_default_vault(db)
+    all_vaults = [
+        vaults._populate(v)
+        for v in db.query(models.Vault).order_by(models.Vault.name).all()
+    ]
     if vault_ids is not None:
         wanted = {int(vid) for vid in vault_ids}
         all_vaults = [v for v in all_vaults if v.id in wanted]
@@ -522,6 +557,7 @@ def scan_all_vaults_discrepancies(
             "vault_id": 0,
             "vault_name": "All Vaults",
             "in_sync": True,
+            "portable_synced": bool(discovered_synced_ids or disc.get("pruned")),
             "untracked": [],
             "missing": [],
             "moved": [],
@@ -530,7 +566,19 @@ def scan_all_vaults_discrepancies(
         }
 
     if len(all_vaults) == 1:
-        return scan_vault_discrepancies(db, all_vaults[0].id, preloaded_vault=all_vaults[0])
+        res = scan_vault_discrepancies(
+            db,
+            all_vaults[0].id,
+            preloaded_vault=all_vaults[0],
+            preloaded_portable_handled=True,
+            preloaded_portable_synced=all_vaults[0].id in discovered_synced_ids,
+        )
+        if disc.get("pruned"):
+            res["portable_synced"] = True
+        return res
+
+    synced_by_vault: dict[int, bool] = {v.id: (v.id in discovered_synced_ids) for v in all_vaults}
+    online_by_vault: dict[int, bool] = {v.id: bool(getattr(v, "online", True)) for v in all_vaults}
 
     v_ids = [v.id for v in all_vaults]
     rows_by_vault: dict[int, list[tuple[Any, ...]]] = {v.id: [] for v in all_vaults}
@@ -563,6 +611,8 @@ def scan_all_vaults_discrepancies(
     # Walk physical vault directories concurrently (os.scandir releases the GIL)
     walk_targets: list[tuple[int, str, str]] = []
     for v in all_vaults:
+        if getattr(v, "is_portable", False) and not online_by_vault.get(v.id, True):
+            continue
         store = vaults.vault_store(v).resolve()
         if store.exists() and store.is_dir():
             walk_targets.append((v.id, os.path.normpath(str(store)), v.name))
@@ -591,6 +641,8 @@ def scan_all_vaults_discrepancies(
             preloaded_rows=rows_by_vault.get(v.id, []),
             preloaded_mirrors=mirrors_by_vault.get(v.id, []),
             preloaded_disk_files=disk_by_vault.get(v.id),
+            preloaded_portable_handled=True,
+            preloaded_portable_synced=synced_by_vault.get(v.id, False),
         )
         combined_untracked.extend(status.get("untracked", []))
         combined_missing.extend(status.get("missing", []))
@@ -602,6 +654,7 @@ def scan_all_vaults_discrepancies(
         "vault_id": 0,
         "vault_name": "All Vaults",
         "in_sync": total_discrepancies == 0,
+        "portable_synced": any(synced_by_vault.values()) or bool(disc.get("pruned")),
         "untracked": combined_untracked,
         "missing": combined_missing,
         "moved": combined_moved,
@@ -616,12 +669,13 @@ def reconcile_vault(
     request: schemas.VaultReconcileRequest,
 ) -> schemas.VaultReconcileResponse:
     """Apply requested reconciliation operations to the vault and database."""
-    vault = vaults.get_vault(db, vault_id)
+    vault = db.query(models.Vault).filter(models.Vault.id == vault_id).first()
     if not vault:
         raise ValueError("Vault not found")
 
     from . import portable_vaults
 
+    portable_vaults.reconcile_portable_vault(db, vault)
     portable_vaults.ensure_vault_online(db, vault)
     store = vaults.vault_store(vault).resolve()
     affected_project_ids: set[int] = set()
@@ -847,8 +901,13 @@ def reconcile_all_vaults(
     relinked_count = 0
     mirrored_count = 0
 
+    from core import portable_paths
+    from . import portable_vaults
+
+    portable_paths.invalidate_volume_cache()
     for v in all_vaults:
-        if getattr(v, "is_portable", False) and not getattr(v, "online", True):
+        p_res = portable_vaults.reconcile_portable_vault(db, v, refresh_volumes=False)
+        if p_res.get("is_portable") and not p_res.get("online"):
             continue
         res = reconcile_vault(db, v.id, request)
         added_count += res.added_count

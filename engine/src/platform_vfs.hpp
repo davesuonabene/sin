@@ -1,6 +1,8 @@
 #pragma once
 
 #include "../third_party/miniaudio.h"
+#include <algorithm>
+#include <cerrno>
 #include <cstring>
 #include <new>
 #include <string>
@@ -31,6 +33,19 @@ namespace sin_dsp {
  */
 struct ShareSafeVfs {
     ma_vfs_callbacks cb;
+    bool nocache_reads = false;
+
+#if !defined(_WIN32)
+    struct PosixBufferedFile {
+        static constexpr size_t kBufSize = 512 * 1024; // 512 KB aligned read buffer
+        int fd = -1;
+        off_t file_size = 0;
+        off_t cursor = 0;
+        off_t buf_start = 0;
+        size_t buf_len = 0;
+        uint8_t buf[kBufSize];
+    };
+#endif
 
 #if defined(_WIN32)
     static std::wstring normalize_win_long_path(const wchar_t* raw_path) {
@@ -96,10 +111,11 @@ struct ShareSafeVfs {
     }
 #endif
 
-    static ma_result on_open(ma_vfs* /*pVFS*/, const char* pFilePath, ma_uint32 /*openMode*/, ma_vfs_file* pFile) {
+    static ma_result on_open(ma_vfs* pVFS, const char* pFilePath, ma_uint32 /*openMode*/, ma_vfs_file* pFile) {
         if (!pFilePath || !pFile) return MA_INVALID_ARGS;
         *pFile = nullptr;
 #if defined(_WIN32)
+        (void)pVFS;
         int wlen = MultiByteToWideChar(CP_UTF8, 0, pFilePath, -1, nullptr, 0);
         if (wlen <= 0) return MA_INVALID_ARGS;
         wchar_t stack_buf[512];
@@ -117,7 +133,29 @@ struct ShareSafeVfs {
 #else
         int fd = ::open(pFilePath, O_RDONLY);
         if (fd < 0) return MA_DOES_NOT_EXIST;
-        *pFile = reinterpret_cast<ma_vfs_file>(static_cast<intptr_t>(fd + 1));
+        struct stat st{};
+        if (::fstat(fd, &st) != 0) {
+            ::close(fd);
+            return MA_IO_ERROR;
+        }
+#if defined(__APPLE__)
+        const auto* self = reinterpret_cast<const ShareSafeVfs*>(pVFS);
+        if (self && self->nocache_reads) {
+            ::fcntl(fd, F_NOCACHE, 1);
+        } else {
+            ::fcntl(fd, F_RDAHEAD, 1);
+        }
+#else
+        (void)pVFS;
+#endif
+        auto* hf = new (std::nothrow) PosixBufferedFile();
+        if (!hf) {
+            ::close(fd);
+            return MA_OUT_OF_MEMORY;
+        }
+        hf->fd = fd;
+        hf->file_size = st.st_size;
+        *pFile = reinterpret_cast<ma_vfs_file>(hf);
         return MA_SUCCESS;
 #endif
     }
@@ -138,8 +176,9 @@ struct ShareSafeVfs {
 #if defined(_WIN32)
         CloseHandle(static_cast<HANDLE>(file));
 #else
-        int fd = static_cast<int>(reinterpret_cast<intptr_t>(file) - 1);
-        if (fd >= 0) ::close(fd);
+        auto* hf = reinterpret_cast<PosixBufferedFile*>(file);
+        if (hf->fd >= 0) ::close(hf->fd);
+        delete hf;
 #endif
         return MA_SUCCESS;
     }
@@ -152,7 +191,7 @@ struct ShareSafeVfs {
         uint8_t* dst = static_cast<uint8_t*>(pDst);
         bool retried = false;
         while (total_read < sizeInBytes) {
-            DWORD chunk = static_cast<DWORD>((sizeInBytes - total_read) > 0x40000000u ? 0x40000000u : (sizeInBytes - total_read));
+            DWORD chunk = static_cast<DWORD>((size_t)(sizeInBytes - total_read) > 0x40000000u ? 0x40000000u : (sizeInBytes - total_read));
             DWORD got = 0;
             if (!ReadFile(static_cast<HANDLE>(file), dst + total_read, chunk, &got, nullptr)) {
                 DWORD err = GetLastError();
@@ -170,11 +209,69 @@ struct ShareSafeVfs {
         if (pBytesRead) *pBytesRead = total_read;
         return total_read == 0 && sizeInBytes > 0 ? MA_AT_END : MA_SUCCESS;
 #else
-        int fd = static_cast<int>(reinterpret_cast<intptr_t>(file) - 1);
-        ssize_t got = ::read(fd, pDst, sizeInBytes);
-        if (got < 0) return MA_IO_ERROR;
-        if (pBytesRead) *pBytesRead = static_cast<size_t>(got);
-        return got == 0 && sizeInBytes > 0 ? MA_AT_END : MA_SUCCESS;
+        auto* hf = reinterpret_cast<PosixBufferedFile*>(file);
+        if (sizeInBytes == 0) return MA_SUCCESS;
+        if (hf->cursor >= hf->file_size) return MA_AT_END;
+
+        uint8_t* dst = static_cast<uint8_t*>(pDst);
+        size_t total = 0;
+        size_t rem = std::min<size_t>(sizeInBytes, static_cast<size_t>(hf->file_size - hf->cursor));
+
+        while (rem > 0) {
+            const off_t b_end = hf->buf_start + static_cast<off_t>(hf->buf_len);
+            if (hf->cursor >= hf->buf_start && hf->cursor < b_end) {
+                const size_t off_in_buf = static_cast<size_t>(hf->cursor - hf->buf_start);
+                const size_t take = std::min(rem, hf->buf_len - off_in_buf);
+                std::memcpy(dst, hf->buf + off_in_buf, take);
+                dst += take;
+                hf->cursor += static_cast<off_t>(take);
+                total += take;
+                rem -= take;
+                continue;
+            }
+            if (rem >= PosixBufferedFile::kBufSize) {
+                ssize_t got = 0;
+                do {
+                    got = ::pread(hf->fd, dst, rem, hf->cursor);
+                } while (got < 0 && errno == EINTR);
+                if (got < 0) {
+                    if (pBytesRead) *pBytesRead = total;
+                    return total > 0 ? MA_SUCCESS : MA_IO_ERROR;
+                }
+                if (got == 0) break;
+                dst += static_cast<size_t>(got);
+                hf->cursor += static_cast<off_t>(got);
+                total += static_cast<size_t>(got);
+                rem -= static_cast<size_t>(got);
+                continue;
+            }
+            const off_t aligned = hf->cursor & ~static_cast<off_t>(4095);
+            const size_t target_fill = std::min<size_t>(
+                PosixBufferedFile::kBufSize,
+                static_cast<size_t>(hf->file_size - aligned)
+            );
+            size_t filled = 0;
+            while (filled < target_fill) {
+                ssize_t got = 0;
+                do {
+                    got = ::pread(hf->fd, hf->buf + filled, target_fill - filled, aligned + static_cast<off_t>(filled));
+                } while (got < 0 && errno == EINTR);
+                if (got < 0) {
+                    if (filled > 0) break;
+                    if (pBytesRead) *pBytesRead = total;
+                    return total > 0 ? MA_SUCCESS : MA_IO_ERROR;
+                }
+                if (got == 0) break;
+                filled += static_cast<size_t>(got);
+            }
+            hf->buf_start = aligned;
+            hf->buf_len = filled;
+            if (filled == 0 || hf->cursor >= hf->buf_start + static_cast<off_t>(hf->buf_len)) {
+                break;
+            }
+        }
+        if (pBytesRead) *pBytesRead = total;
+        return total == 0 ? MA_AT_END : MA_SUCCESS;
 #endif
     }
 
@@ -196,11 +293,13 @@ struct ShareSafeVfs {
         }
         return MA_SUCCESS;
 #else
-        int fd = static_cast<int>(reinterpret_cast<intptr_t>(file) - 1);
-        int whence = SEEK_SET;
-        if (origin == ma_seek_origin_current) whence = SEEK_CUR;
-        else if (origin == ma_seek_origin_end) whence = SEEK_END;
-        if (::lseek(fd, static_cast<off_t>(offset), whence) < 0) return MA_IO_ERROR;
+        auto* hf = reinterpret_cast<PosixBufferedFile*>(file);
+        off_t target = hf->cursor;
+        if (origin == ma_seek_origin_start) target = static_cast<off_t>(offset);
+        else if (origin == ma_seek_origin_current) target = hf->cursor + static_cast<off_t>(offset);
+        else if (origin == ma_seek_origin_end) target = hf->file_size + static_cast<off_t>(offset);
+        if (target < 0) return MA_IO_ERROR;
+        hf->cursor = target;
         return MA_SUCCESS;
 #endif
     }
@@ -217,10 +316,8 @@ struct ShareSafeVfs {
         *pCursor = static_cast<ma_int64>(pos.QuadPart);
         return MA_SUCCESS;
 #else
-        int fd = static_cast<int>(reinterpret_cast<intptr_t>(file) - 1);
-        off_t pos = ::lseek(fd, 0, SEEK_CUR);
-        if (pos < 0) return MA_IO_ERROR;
-        *pCursor = static_cast<ma_int64>(pos);
+        const auto* hf = reinterpret_cast<const PosixBufferedFile*>(file);
+        *pCursor = static_cast<ma_int64>(hf->cursor);
         return MA_SUCCESS;
 #endif
     }
@@ -234,15 +331,13 @@ struct ShareSafeVfs {
         pInfo->sizeInBytes = static_cast<ma_uint64>(sz.QuadPart);
         return MA_SUCCESS;
 #else
-        int fd = static_cast<int>(reinterpret_cast<intptr_t>(file) - 1);
-        struct stat st{};
-        if (::fstat(fd, &st) != 0) return MA_IO_ERROR;
-        pInfo->sizeInBytes = static_cast<ma_uint64>(st.st_size);
+        const auto* hf = reinterpret_cast<const PosixBufferedFile*>(file);
+        pInfo->sizeInBytes = static_cast<ma_uint64>(hf->file_size);
         return MA_SUCCESS;
 #endif
     }
 
-    ShareSafeVfs() {
+    explicit ShareSafeVfs(bool nocache = false) : nocache_reads(nocache) {
         cb.onOpen  = on_open;
         cb.onOpenW = on_open_w;
         cb.onClose = on_close;

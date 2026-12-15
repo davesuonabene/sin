@@ -655,7 +655,10 @@ def get_vault(db: Session, vault_id: int) -> models.Vault | None:
 
 
 def get_vaults(db: Session) -> list[models.Vault]:
+    from . import portable_vaults
+
     ensure_default_vault(db)
+    portable_vaults.discover_ssd_portable_vaults(db)
     records = db.query(models.Vault).order_by(models.Vault.name).all()
     return [_populate(vault) for vault in records]
 
@@ -728,6 +731,7 @@ def update_vault(
     preview: str = "quick",
     *,
     is_portable: bool | None = None,
+    is_permanent: bool | None = None,
 ) -> models.Vault:
     """Update editable vault metadata without changing its immutable storage key."""
     from core import portable_paths
@@ -758,6 +762,8 @@ def update_vault(
             lbl, _m, rel_p = portable_paths.get_volume_for_path(store)
             vault.volume_label = lbl or vault.volume_label
             vault.volume_rel_path = rel_p or vault.volume_rel_path or vault.storage_key
+    if is_permanent is not None:
+        vault.is_permanent = bool(is_permanent)
     db.commit()
     db.refresh(vault)
     if getattr(vault, "is_portable", False):
@@ -771,6 +777,8 @@ def attach_vault(
     path: str,
     name: str | None = None,
     preview: str = "quick",
+    *,
+    is_permanent: bool = True,
 ) -> models.Vault:
     """Attach an existing vault directory on disk as a portable vault without copying files."""
     from core import portable_paths
@@ -804,6 +812,7 @@ def attach_vault(
         custom_layout="root",
         preview=_preview_mode(preview),
         is_portable=True,
+        is_permanent=bool(is_permanent),
         vault_uid=(manifest.get("vault_uid") if manifest else None) or str(uuid.uuid4()),
         volume_label=vol_label or (manifest.get("volume_label") if manifest else None),
         volume_rel_path=rel_posix or (manifest.get("volume_rel_path") if manifest else None) or storage_key,
@@ -870,9 +879,12 @@ def relocate_vault(db: Session, vault_id: int, path: str) -> models.Vault:
     db.commit()
     db.refresh(vault)
 
-    if getattr(vault, "is_portable", False) and manifest:
+    if manifest:
+        vault.is_portable = True
         disk_rev = int(manifest.get("rev") or 0)
-        if disk_rev > int(vault.portable_rev or 0):
+        if disk_rev > int(vault.portable_rev or 0) or (
+            manifest.get("vault_uid") and vault.vault_uid and manifest.get("vault_uid") != vault.vault_uid
+        ):
             portable_vaults.sync_from_portable_manifest(db, vault, reset_local=True)
             db.refresh(vault)
 

@@ -9,6 +9,9 @@ router = APIRouter(prefix="/vaults", tags=["vaults"])
 
 @router.get("/", response_model=List[schemas.Vault])
 def read_vaults(preview: str | None = None, db: Session = Depends(database.get_db)):
+    from core import portable_paths
+
+    portable_paths.invalidate_volume_cache()
     records = vaults.get_vaults(db)
     if preview is None:
         return records
@@ -39,6 +42,7 @@ def attach_vault(request: schemas.VaultAttach, db: Session = Depends(database.ge
             request.path,
             name=request.name,
             preview=request.preview,
+            is_permanent=request.is_permanent,
         )
     except (ValueError, OSError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -53,6 +57,7 @@ def update_vault(vault_id: int, request: schemas.VaultUpdate, db: Session = Depe
             request.description,
             request.preview,
             is_portable=request.is_portable,
+            is_permanent=request.is_permanent,
         )
     except portable_vaults.VaultOfflineError:
         raise
@@ -89,26 +94,35 @@ def detach_vault(vault_id: int, db: Session = Depends(database.get_db)):
 
 @router.post("/{vault_id}/portable-sync", response_model=schemas.Vault)
 def portable_sync_vault(vault_id: int, db: Session = Depends(database.get_db)):
-    from core import portable_paths
-    portable_paths.invalidate_volume_cache()
     vault = db.query(models.Vault).filter(models.Vault.id == vault_id).first()
     if not vault:
         raise HTTPException(status_code=404, detail="Vault not found")
-    if getattr(vault, "is_portable", False):
-        if not portable_vaults.is_vault_online(vault):
-            portable_vaults.try_auto_relocate_vault(db, vault)
-        if not portable_vaults.is_vault_online(vault):
+    p_res = portable_vaults.reconcile_portable_vault(db, vault)
+    if p_res.get("is_portable"):
+        if not p_res.get("online"):
             raise portable_vaults.VaultOfflineError(
                 f"Portable vault '{vault.name}' is offline — connect '{vault.volume_label or vault.path}' or relocate its path."
             )
-        store = vaults.vault_store(vault).resolve()
-        doc = portable_vaults.read_vault_manifest(store)
-        if doc and int(doc.get("rev") or 0) > int(vault.portable_rev or 0):
-            portable_vaults.sync_from_portable_manifest(db, vault, reset_local=True)
-        else:
+        if not p_res.get("synced"):
             portable_vaults.export_portable_vault_manifest(db, vault.id, bump_rev=False)
         db.refresh(vault)
     return vaults._populate(vault)
+
+
+@router.post("/{vault_id}/portable-cache")
+def set_portable_cache(
+    vault_id: int,
+    request: schemas.VaultPortableCacheRequest,
+    db: Session = Depends(database.get_db),
+):
+    try:
+        return portable_vaults.set_portable_vault_permanent(
+            db,
+            vault_id,
+            permanent=bool(request.permanent),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/{vault_id}/place-items")

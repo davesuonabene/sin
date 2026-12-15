@@ -66,6 +66,9 @@ export interface SnapshotControllerCallbacks {
     onApplyEffectiveComplete?: (opts: { resetTimelineZoom: boolean; snapshotChanged: boolean }) => void;
     onSaveStandalone?: () => Promise<void> | void;
     onNotifyStatus?: (message: string, isError?: boolean) => void;
+    getHistoryPayloadForSave?: () => Record<string, any> | null;
+    onSaveSuccess?: (serverHistory: any | null) => void;
+    onSnapshotMutated?: (info: { label: string; snapshotId?: string | null }) => void;
     gaiaApiBase?: string;
 }
 
@@ -547,6 +550,57 @@ export class SnapshotController {
             snapshots: deepClone(this.snapshots),
             active_snapshot_id: this.activeSnapshotId,
         };
+    }
+
+    public exportHistoryState(): {
+        baseGraph: Record<string, any>;
+        snapshots: SinSnapshot[];
+        activeSnapshotId: string | null;
+    } {
+        return {
+            baseGraph: deepClone(this.baseGraph),
+            snapshots: deepClone(this.snapshots),
+            activeSnapshotId: this.activeSnapshotId,
+        };
+    }
+
+    public restoreHistoryState(
+        slice: {
+            baseGraph: Record<string, any>;
+            snapshots: SinSnapshot[];
+            activeSnapshotId: string | null;
+        },
+        liteGraph: any,
+        opts: { applyToGraph?: boolean; restoreLayout?: boolean; snapshotChanged?: boolean } = {}
+    ): void {
+        if (!slice) return;
+        this.baseGraph = deepClone(slice.baseGraph || { format: 'sin-graph', version: 1, settings: { bpm: 120, total_bars: 'auto' }, output: 'master', nodes: [], connections: [] });
+        this.snapshots = Array.isArray(slice.snapshots) ? deepClone(slice.snapshots) : [];
+        const nextSnapId = slice.activeSnapshotId ?? null;
+        const prevSnapId = this.activeSnapshotId;
+        this.activeSnapshotId = nextSnapId && this.snapshots.some(s => s && s.id === nextSnapId) ? nextSnapId : null;
+        this.editVersion += 1;
+
+        if (this.savedBaseline) {
+            const matchesBaseline = (
+                JSON.stringify(this.baseGraph) === JSON.stringify(this.savedBaseline.baseGraph)
+                && JSON.stringify(this.snapshots) === JSON.stringify(this.savedBaseline.snapshots)
+                && this.activeSnapshotId === this.savedBaseline.activeSnapshotId
+            );
+            this.dirty = !matchesBaseline;
+        } else {
+            this.dirty = true;
+        }
+        this.lastError = null;
+
+        if (opts.applyToGraph !== false && liteGraph) {
+            this.applyEffectiveToLiteGraph(liteGraph, {
+                resetTimelineZoom: prevSnapId !== this.activeSnapshotId,
+                snapshotChanged: opts.snapshotChanged ?? (prevSnapId !== this.activeSnapshotId),
+                restoreLayout: opts.restoreLayout ?? true,
+            });
+        }
+        this.emit();
     }
 
     private captureBaseline(): void {
@@ -1115,6 +1169,10 @@ export class SnapshotController {
                 snapshotChanged: false,
             });
         }
+        this.callbacks.onSnapshotMutated?.({
+            label: `Revert ${activeSnap.label || activeSnap.id} override (${path.split('.').pop() || path})`,
+            snapshotId: activeSnap.id,
+        });
         this.emit();
         return true;
     }
@@ -1140,6 +1198,10 @@ export class SnapshotController {
         if (graph) {
             this.applyEffectiveToLiteGraph(graph, { resetTimelineZoom: false, snapshotChanged: false });
         }
+        this.callbacks.onSnapshotMutated?.({
+            label: `Push override to Base (${path.split('.').pop() || path})`,
+            snapshotId: this.activeSnapshotId,
+        });
         this.emit();
         return true;
     }
@@ -1170,6 +1232,10 @@ export class SnapshotController {
                 this.applyEffectiveToLiteGraph(graph, { resetTimelineZoom: true, snapshotChanged: true });
             }
         }
+        this.callbacks.onSnapshotMutated?.({
+            label: `Create snapshot "${snap.label || snap.id}"`,
+            snapshotId: snap.id,
+        });
         this.emit();
         return snap;
     }
@@ -1187,6 +1253,10 @@ export class SnapshotController {
         if (!snap || snap.label === trimmed) return false;
         snap.label = trimmed;
         this.markDirty();
+        this.callbacks.onSnapshotMutated?.({
+            label: `Rename snapshot → "${trimmed}"`,
+            snapshotId: snap.id,
+        });
         this.emit();
         return true;
     }
@@ -1194,7 +1264,7 @@ export class SnapshotController {
     public deleteSnapshot(snapshotId: string): boolean {
         const idx = this.snapshots.findIndex(s => s.id === snapshotId);
         if (idx < 0) return false;
-        this.snapshots.splice(idx, 1);
+        const [removedSnap] = this.snapshots.splice(idx, 1);
         const wasActive = this.activeSnapshotId === snapshotId;
         if (wasActive) {
             this.activeSnapshotId = null;
@@ -1206,6 +1276,10 @@ export class SnapshotController {
                 this.applyEffectiveToLiteGraph(graph, { resetTimelineZoom: true, snapshotChanged: true });
             }
         }
+        this.callbacks.onSnapshotMutated?.({
+            label: `Delete snapshot "${removedSnap?.label || snapshotId}"`,
+            snapshotId: this.activeSnapshotId,
+        });
         this.emit();
         return true;
     }
@@ -1234,6 +1308,10 @@ export class SnapshotController {
         if (graph) {
             this.applyEffectiveToLiteGraph(graph, { resetTimelineZoom: true, snapshotChanged: true, restoreLayout: true });
         }
+        this.callbacks.onSnapshotMutated?.({
+            label: 'Revert to last save',
+            snapshotId: this.activeSnapshotId,
+        });
         this.callbacks.onNotifyStatus?.('Reverted unsaved changes');
         this.emit();
         return true;
@@ -1267,6 +1345,7 @@ export class SnapshotController {
 
                 if (this.isGaiaProject() && this.projectId !== null) {
                     const apiBase = this.callbacks.gaiaApiBase || 'http://127.0.0.1:8001';
+                    const historyPayload = this.callbacks.getHistoryPayloadForSave?.();
                     const res = await fetch(`${apiBase}/projects/${this.projectId}/editor-session`, {
                         method: 'PUT',
                         headers: { 'Content-Type': 'application/json' },
@@ -1278,12 +1357,14 @@ export class SnapshotController {
                                 snapshots: payloadSnapshots,
                                 active_snapshot_id: payloadActiveId,
                             },
+                            ...(historyPayload ? { history: historyPayload } : {}),
                         }),
                     });
+                    const resBody = await res.json().catch(() => ({}));
                     if (!res.ok) {
-                        const errBody = await res.json().catch(() => ({}));
-                        throw new Error(errBody.detail || `Failed saving GAIA project #${this.projectId} (${res.status})`);
+                        throw new Error(resBody.detail || `Failed saving GAIA project #${this.projectId} (${res.status})`);
                     }
+                    this.callbacks.onSaveSuccess?.(resBody?.history ?? null);
                 } else {
                     await this.callbacks.onSaveStandalone?.();
                 }

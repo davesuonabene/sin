@@ -183,12 +183,21 @@ def save_project_editor_session(
     db: Session = Depends(database.get_db),
     request: Request = None,
 ):
+    editor_origin = ""
     if request is not None:
         editor_origin = (request.headers.get("x-gaia-editor-origin") or "").strip().lower()
         if editor_origin == "gaia-drawer" and project_locks.is_locked(project_id):
             raise HTTPException(status_code=423, detail="Project is currently open in SIN Editor")
     try:
-        return session_service.save_project_session(db, project_id, req.engine, req.data)
+        source = "gaia_drawer" if editor_origin == "gaia-drawer" else "sin"
+        return session_service.save_project_session(
+            db,
+            project_id,
+            req.engine,
+            req.data,
+            history_meta=req.history,
+            source=source,
+        )
     except ValueError as exc:
         _bad_request(exc)
 

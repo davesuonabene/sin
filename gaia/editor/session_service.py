@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -107,6 +108,7 @@ def open_session(
             "editor_engine": engine_id,
             "editor_engine_label": engine_spec.label,
             "checkpoints": checkpoints.list_checkpoints(db, project.id),
+            "history": project_manifest.read_project_history(project),
             **engine_payload,
         }
 
@@ -128,6 +130,7 @@ def open_session(
         "editor_engine": engine_id,
         "editor_engine_label": engine_spec.label,
         "checkpoints": [],
+        "history": project_manifest.empty_project_history(),
         **engine_payload,
     }
 
@@ -137,6 +140,9 @@ def save_project_session(
     project_id: int,
     engine_id: str,
     data: dict[str, Any],
+    *,
+    history_meta: dict[str, Any] | None = None,
+    source: str = "sin",
 ) -> dict[str, Any]:
     """Strictly persist a project's session; non-projects and mismatched engines are rejected."""
     from .. import portable_vaults
@@ -166,7 +172,23 @@ def save_project_session(
         "schema_version": 1,
         "data": merged,
     }
-    project_manifest.write_project_session(db, item.id, new_envelope)
+    now_dt = datetime.now(timezone.utc)
+    now_iso = now_dt.isoformat()
+    existing_history = project_manifest.read_project_history(item)
+    merged_history = project_manifest.merge_project_history_on_save(
+        existing_history,
+        history_meta,
+        saved_at=now_iso,
+        source=source,
+    )
+    item.updated_at = now_dt.replace(tzinfo=None)
+    db.add(item)
+    project_manifest.sync_project_manifest(
+        db,
+        item.id,
+        editor_session=new_envelope,
+        history=merged_history,
+    )
     portable_vaults.sync_after_mutation(db, item.vault_id)
     return {
         "status": "saved",
@@ -174,4 +196,5 @@ def save_project_session(
         "project_kind": getattr(item, "project_kind", "audio"),
         "editor_engine": project_engine,
         "session": new_envelope,
+        "history": merged_history,
     }

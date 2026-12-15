@@ -104,18 +104,21 @@ class TestGaiaCatalogAcceleration(GaiaTestCase):
         self.assertEqual(delta_empty["upserted"], [])
         self.assertEqual(delta_empty["deleted_ids"], [])
 
-        # 3. Mutate metadata (subtype bpm + tags) -> triggers bump rev & record delta
+        # 3. Mutate metadata (subtype bpm + rating + tags) -> triggers bump rev & record delta
         items_router.update_item(
             kick.id,
-            schemas.ItemUpdate(bpm=128, tags=["Kick", "Analog"]),
+            schemas.ItemUpdate(bpm=128, rating=0.7, tags=["Kick", "Analog"]),
             db=self.db,
         )
         delta1 = catalog_router.read_catalog_delta(since_rev=rev0, db=self.db)
         self.assertFalse(delta1["full_reload"])
         self.assertGreater(delta1["rev"], rev0)
+        self.assertIn("rating", delta1["columns"])
+        rating_idx = delta1["columns"].index("rating")
         upserted_map = {r[0]: r for r in delta1["upserted"]}
         self.assertIn(kick.id, upserted_map)
         self.assertEqual(upserted_map[kick.id][11], 128)
+        self.assertEqual(upserted_map[kick.id][rating_idx], 0.7)
         new_tags = {delta1["tags"][str(tid)] for tid in upserted_map[kick.id][20]}
         self.assertEqual(new_tags, {"Kick", "Analog"})
 
@@ -329,6 +332,40 @@ class TestGaiaCatalogAcceleration(GaiaTestCase):
             # Second preview of same file hits the 16-slot C++ RAM LRU
             res2 = host.preview_item(item.id, play=False)
             self.assertTrue(res2.get("ok"))
+        finally:
+            host.shutdown()
+
+    def test_realtime_host_preview_switches_versions_with_seek(self):
+        if not is_native_engine_available():
+            self.skipTest("Native libsin_dsp DLL unavailable in this environment")
+        v1_path = self.write_audio(vaults.vault_store(self.vault) / "exports", "Mix_01.wav", seconds=2.0)
+        v2_path = self.write_audio(vaults.vault_store(self.vault) / "exports", "Mix_01.2.wav", seconds=2.5)
+        item_v1 = crud.create_item(
+            self.db,
+            schemas.TrackItemCreate(absolute_path=str(v1_path.resolve()), vault_id=self.vault.id, type="track"),
+        )
+        item_v2 = crud.create_item(
+            self.db,
+            schemas.TrackItemCreate(absolute_path=str(v2_path.resolve()), vault_id=self.vault.id, type="track"),
+        )
+        paths = {item_v1.id: str(v1_path.resolve()), item_v2.id: str(v2_path.resolve())}
+        host = RealtimeAudioHost(
+            name="test-version-switch",
+            item_path_resolver=lambda iid: paths.get(int(iid)),
+        )
+        try:
+            res1 = host.preview_item(item_v1.id, play=False, seek_sec=0.0)
+            self.assertTrue(res1.get("ok"))
+            self.assertEqual(res1.get("item_id"), item_v1.id)
+            self.assertEqual(res1.get("filepath"), str(v1_path.resolve()))
+            self.assertAlmostEqual(float(res1.get("duration_sec", 0.0)), 2.0, delta=0.1)
+
+            res2 = host.preview_item(item_v2.id, play=False, seek_sec=1.25)
+            self.assertTrue(res2.get("ok"))
+            self.assertEqual(res2.get("item_id"), item_v2.id)
+            self.assertEqual(res2.get("filepath"), str(v2_path.resolve()))
+            self.assertAlmostEqual(float(res2.get("duration_sec", 0.0)), 2.5, delta=0.1)
+            self.assertAlmostEqual(float(res2.get("playhead_sec", 0.0)), 1.25, delta=0.1)
         finally:
             host.shutdown()
 

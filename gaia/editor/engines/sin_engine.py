@@ -87,19 +87,10 @@ def _project_multitrack_items(db: Session, project: models.ProjectItem) -> list[
     return mts
 
 
-def _extract_layers_and_assets(
+def _build_portable_context(
     db: Session,
     project: models.ProjectItem,
-    graph: dict[str, Any],
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    nodes = graph.get("nodes") or []
-    connections = graph.get("connections") or []
-    node_by_id = {n.get("id"): n for n in nodes if isinstance(n, dict) and n.get("id")}
-    downstream: dict[str, str] = {}
-    for conn in connections:
-        if isinstance(conn, dict) and conn.get("from") and conn.get("to"):
-            downstream[str(conn["from"])] = str(conn["to"])
-
+) -> tuple[Path, Path | None, str | None, dict[str, models.Item]]:
     project_root = Path(project.absolute_path).resolve()
     project_vault = vaults.get_vault(db, project.vault_id) if project.vault_id else None
     project_vault_store = vaults.vault_store(project_vault).resolve() if project_vault else None
@@ -114,6 +105,210 @@ def _extract_layers_and_assets(
             except Exception:
                 pass
 
+    return project_root, project_vault_store, project_vol_label, vault_item_by_norm
+
+
+def _resolve_portable_path_and_item(
+    db: Session,
+    raw_path: Any,
+    raw_item_id: Any,
+    *,
+    project: models.ProjectItem,
+    project_root: Path,
+    project_vault_store: Path | None,
+    project_vol_label: str | None,
+    vault_item_by_norm: dict[str, models.Item],
+) -> tuple[Path | None, models.Item | None]:
+    raw_fp = str(raw_path).strip() if isinstance(raw_path, str) and raw_path.strip() else None
+    resolved_path: Path | None = None
+    if raw_fp:
+        cand = portable_paths.resolve_portable_path(
+            raw_fp,
+            project_root=project_root,
+            vault_store=project_vault_store,
+            volume_label_hint=project_vol_label,
+        )
+        if cand is not None and cand.is_file():
+            resolved_path = cand.resolve()
+
+    item: models.Item | None = None
+    if resolved_path is not None:
+        norm_res = os.path.normcase(os.path.normpath(str(resolved_path)))
+        item = vault_item_by_norm.get(norm_res)
+        if item is None:
+            item = crud.get_item_by_path(db, str(resolved_path))
+
+    numeric_id: int | None = None
+    if raw_item_id is not None:
+        try:
+            s_id = str(raw_item_id).strip()
+            if s_id.isdigit():
+                numeric_id = int(s_id)
+        except (TypeError, ValueError):
+            numeric_id = None
+
+    if item is None and numeric_id is not None:
+        cand_item = crud.get_item(db, numeric_id)
+        # Guard against cross-DB integer ID collisions: only accept asset_ref if
+        # it belongs to this project's vault AND (when filepath is known) matches filename.
+        if cand_item is not None and not isinstance(cand_item, models.FolderItem):
+            same_vault = cand_item.vault_id == project.vault_id
+            name_ok = (not raw_fp) or (Path(cand_item.absolute_path).name == Path(raw_fp).name)
+            if same_vault and name_ok:
+                item = cand_item
+
+    if isinstance(item, models.FolderItem):
+        return resolved_path, None
+
+    if resolved_path is None and item is not None and Path(item.absolute_path).is_file():
+        resolved_path = Path(item.absolute_path).resolve()
+
+    return resolved_path, item
+
+
+def _rebind_portable_nodes_in_list(
+    db: Session,
+    project: models.ProjectItem,
+    nodes: list[Any],
+    *,
+    project_root: Path,
+    project_vault_store: Path | None,
+    project_vol_label: str | None,
+    vault_item_by_norm: dict[str, models.Item],
+) -> None:
+    """Rebind portable paths and cross-DB IDs in memory on asset_filter and sample nodes."""
+    for node in nodes:
+        if not isinstance(node, dict):
+            continue
+        props = node.get("properties")
+        if not isinstance(props, dict):
+            continue
+        ntype = str(node.get("type") or "")
+        nkind = str(props.get("node_type") or "")
+
+        is_pool = ntype in {"asset_filter", "Audio/AssetFilter"} or nkind == "asset_filter" or (
+            "selected_items" in props or "output_value" in props
+        )
+        if is_pool:
+            out_val = props.get("output_value")
+            if isinstance(out_val, str) and out_val.strip():
+                res_out, item_out = _resolve_portable_path_and_item(
+                    db,
+                    out_val,
+                    props.get("output_item_id"),
+                    project=project,
+                    project_root=project_root,
+                    project_vault_store=project_vault_store,
+                    project_vol_label=project_vol_label,
+                    vault_item_by_norm=vault_item_by_norm,
+                )
+                if res_out is not None:
+                    props["output_value"] = str(res_out)
+                if item_out is not None:
+                    props["output_item_id"] = int(item_out.id)
+
+            sel_items = props.get("selected_items")
+            if isinstance(sel_items, list):
+                for sel in sel_items:
+                    if not isinstance(sel, dict):
+                        continue
+                    if sel.get("source") == "inline" or sel.get("is_inline"):
+                        continue
+                    raw_sel_path = sel.get("absolute_path") or sel.get("filepath") or sel.get("path")
+                    res_sel, item_sel = _resolve_portable_path_and_item(
+                        db,
+                        raw_sel_path,
+                        sel.get("id"),
+                        project=project,
+                        project_root=project_root,
+                        project_vault_store=project_vault_store,
+                        project_vol_label=project_vol_label,
+                        vault_item_by_norm=vault_item_by_norm,
+                    )
+                    if res_sel is not None:
+                        sel_str = str(res_sel)
+                        sel["absolute_path"] = sel_str
+                        sel["filepath"] = sel_str
+                    if item_sel is not None:
+                        sel["id"] = int(item_sel.id)
+                        sel["vault_id"] = int(item_sel.vault_id)
+                        sel["collection_id"] = int(item_sel.parent_id) if item_sel.parent_id is not None else None
+
+        is_sample = ntype in {"sample", "Audio/Sample"} or nkind == "sample"
+        if is_sample:
+            if ntype == "Audio/Sample":
+                raw_fp = props.get("filepath")
+                hint_id = props.get("asset_ref") if props.get("asset_ref") is not None else props.get("library_item_id")
+                res_fp, item_fp = _resolve_portable_path_and_item(
+                    db,
+                    raw_fp,
+                    hint_id,
+                    project=project,
+                    project_root=project_root,
+                    project_vault_store=project_vault_store,
+                    project_vol_label=project_vol_label,
+                    vault_item_by_norm=vault_item_by_norm,
+                )
+                if res_fp is not None:
+                    props["filepath"] = str(res_fp)
+                if item_fp is not None:
+                    props["asset_ref"] = int(item_fp.id)
+                    props["library_item_id"] = int(item_fp.id)
+
+            slots = props.get("slots")
+            if isinstance(slots, list):
+                for slot in slots:
+                    if not isinstance(slot, dict):
+                        continue
+                    slot_fp = slot.get("filepath")
+                    if not isinstance(slot_fp, str) or not slot_fp.strip():
+                        continue
+                    slot_hint = slot.get("library_item_id") if slot.get("library_item_id") is not None else slot.get("asset_ref")
+                    res_slot, item_slot = _resolve_portable_path_and_item(
+                        db,
+                        slot_fp,
+                        slot_hint,
+                        project=project,
+                        project_root=project_root,
+                        project_vault_store=project_vault_store,
+                        project_vol_label=project_vol_label,
+                        vault_item_by_norm=vault_item_by_norm,
+                    )
+                    if res_slot is not None:
+                        slot["filepath"] = str(res_slot)
+                    if item_slot is not None:
+                        slot["library_item_id"] = int(item_slot.id)
+                        slot["asset_ref"] = int(item_slot.id)
+
+
+def _extract_layers_and_assets(
+    db: Session,
+    project: models.ProjectItem,
+    graph: dict[str, Any],
+    *,
+    portable_ctx: tuple[Path, Path | None, str | None, dict[str, models.Item]] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    nodes = graph.get("nodes") or []
+    connections = graph.get("connections") or []
+    node_by_id = {n.get("id"): n for n in nodes if isinstance(n, dict) and n.get("id")}
+    downstream: dict[str, str] = {}
+    for conn in connections:
+        if isinstance(conn, dict) and conn.get("from") and conn.get("to"):
+            downstream[str(conn["from"])] = str(conn["to"])
+
+    project_root, project_vault_store, project_vol_label, vault_item_by_norm = (
+        portable_ctx if portable_ctx is not None else _build_portable_context(db, project)
+    )
+    _rebind_portable_nodes_in_list(
+        db,
+        project,
+        nodes,
+        project_root=project_root,
+        project_vault_store=project_vault_store,
+        project_vol_label=project_vol_label,
+        vault_item_by_norm=vault_item_by_norm,
+    )
+
     layers: list[dict[str, Any]] = []
     graph_item_ids: set[int] = set()
 
@@ -127,40 +322,22 @@ def _extract_layers_and_assets(
             asset_ref = int(src_id[4:])
 
         raw_fp = props.get("filepath")
-        resolved_path: Path | None = None
-        if raw_fp:
-            cand = portable_paths.resolve_portable_path(
-                str(raw_fp),
-                project_root=project_root,
-                vault_store=project_vault_store,
-                volume_label_hint=project_vol_label,
-            )
-            if cand is not None and cand.is_file():
-                resolved_path = cand.resolve()
-
-        item: models.Item | None = None
-        if resolved_path is not None:
-            norm_res = os.path.normcase(os.path.normpath(str(resolved_path)))
-            item = vault_item_by_norm.get(norm_res)
-            if item is None:
-                item = crud.get_item_by_path(db, str(resolved_path))
-
-        if item is None and asset_ref is not None:
-            cand_item = crud.get_item(db, int(asset_ref))
-            # Guard against cross-DB integer ID collisions: only accept asset_ref if
-            # it belongs to this project's vault AND (when filepath is known) matches filename.
-            if cand_item is not None and not isinstance(cand_item, models.FolderItem):
-                same_vault = cand_item.vault_id == project.vault_id
-                name_ok = (not raw_fp) or (Path(cand_item.absolute_path).name == Path(str(raw_fp)).name)
-                if same_vault and name_ok:
-                    item = cand_item
-
-        if isinstance(item, models.FolderItem):
-            # Ignore invalid folder references if any legacy manifest still carried one
-            continue
-
-        if resolved_path is None and item and Path(item.absolute_path).is_file():
-            resolved_path = Path(item.absolute_path).resolve()
+        resolved_path, item = _resolve_portable_path_and_item(
+            db,
+            raw_fp,
+            asset_ref,
+            project=project,
+            project_root=project_root,
+            project_vault_store=project_vault_store,
+            project_vol_label=project_vol_label,
+            vault_item_by_norm=vault_item_by_norm,
+        )
+        if item is None and resolved_path is None:
+            # Skip invalid folder references if any legacy manifest still carried one
+            if raw_fp and asset_ref is not None:
+                cand_check = crud.get_item(db, int(asset_ref)) if str(asset_ref).isdigit() else None
+                if isinstance(cand_check, models.FolderItem):
+                    continue
 
         frames = None
         sample_rate = None
@@ -655,7 +832,22 @@ class SinEditorEngine(EditorEngine):
 
         positions = compute_auto_layout_positions(graph)
         control_map = graph_builder.get_control_map(graph)
-        layers, project_assets = _extract_layers_and_assets(db, project, graph)
+        portable_ctx = _build_portable_context(db, project)
+        layers, project_assets = _extract_layers_and_assets(db, project, graph, portable_ctx=portable_ctx)
+        ws_obj = data.get("workspace")
+        if isinstance(ws_obj, dict) and isinstance(ws_obj.get("graph"), dict):
+            ws_nodes = ws_obj["graph"].get("nodes")
+            if isinstance(ws_nodes, list):
+                p_root, p_vstore, p_vlabel, v_by_norm = portable_ctx
+                _rebind_portable_nodes_in_list(
+                    db,
+                    project,
+                    ws_nodes,
+                    project_root=p_root,
+                    project_vault_store=p_vstore,
+                    project_vol_label=p_vlabel,
+                    vault_item_by_norm=v_by_norm,
+                )
         focus_item_id, focus_node_id = _resolve_target_node_id(target_id)
         if focus_node_id and not any(n.get("id") == focus_node_id for n in graph.get("nodes", [])):
             focus_node_id = None
@@ -751,30 +943,68 @@ class SinEditorEngine(EditorEngine):
         if "extracted_from" in incoming_data and incoming_data["extracted_from"] is not None:
             merged["extracted_from"] = copy.deepcopy(incoming_data["extracted_from"])
 
-        # For portable vaults, normalize sample node filepaths to project-relative or portable URIs
+        # For portable vaults, normalize sample and asset_filter filepaths to project-relative or portable URIs
         proj_vault = vaults.get_vault(db, project.vault_id) if project.vault_id else None
         if proj_vault and getattr(proj_vault, "is_portable", False):
             proj_root = Path(project.absolute_path).resolve()
             v_store = vaults.vault_store(proj_vault).resolve()
-            for node in (merged.get("graph") or {}).get("nodes") or []:
-                if not isinstance(node, dict) or node.get("type") != "sample":
-                    continue
-                props = node.get("properties")
-                if not isinstance(props, dict):
-                    continue
-                fp = props.get("filepath")
-                if fp and isinstance(fp, str) and not fp.startswith(("vault://", "volume://")):
-                    resolved_fp = portable_paths.resolve_portable_path(
-                        fp,
-                        project_root=proj_root,
-                        vault_store=v_store,
-                        volume_label_hint=getattr(proj_vault, "volume_label", None),
-                    )
-                    props["filepath"] = portable_paths.to_portable_uri(
-                        resolved_fp if resolved_fp is not None else fp,
-                        vault_store=v_store,
-                        project_root=proj_root,
-                    )
+            vol_label_hint = getattr(proj_vault, "volume_label", None)
+
+            def _to_portable_str(raw_val: str) -> str:
+                if raw_val.startswith(("vault://", "volume://")):
+                    return raw_val
+                resolved_fp = portable_paths.resolve_portable_path(
+                    raw_val,
+                    project_root=proj_root,
+                    vault_store=v_store,
+                    volume_label_hint=vol_label_hint,
+                )
+                return portable_paths.to_portable_uri(
+                    resolved_fp if resolved_fp is not None else raw_val,
+                    vault_store=v_store,
+                    project_root=proj_root,
+                )
+
+            def _normalize_portable_nodes(node_list: Any) -> None:
+                if not isinstance(node_list, list):
+                    return
+                for node in node_list:
+                    if not isinstance(node, dict):
+                        continue
+                    props = node.get("properties")
+                    if not isinstance(props, dict):
+                        continue
+                    ntype = str(node.get("type") or "")
+                    nkind = str(props.get("node_type") or "")
+                    if ntype in {"sample", "Audio/Sample"} or nkind == "sample":
+                        fp = props.get("filepath")
+                        if fp and isinstance(fp, str):
+                            props["filepath"] = _to_portable_str(fp)
+                        if isinstance(props.get("slots"), list):
+                            for slot in props["slots"]:
+                                if isinstance(slot, dict) and isinstance(slot.get("filepath"), str) and slot["filepath"]:
+                                    slot["filepath"] = _to_portable_str(slot["filepath"])
+                    if ntype in {"asset_filter", "Audio/AssetFilter"} or nkind == "asset_filter" or (
+                        "selected_items" in props or "output_value" in props
+                    ):
+                        ov = props.get("output_value")
+                        if ov and isinstance(ov, str):
+                            props["output_value"] = _to_portable_str(ov)
+                        if isinstance(props.get("selected_items"), list):
+                            for sel in props["selected_items"]:
+                                if not isinstance(sel, dict):
+                                    continue
+                                if sel.get("source") == "inline" or sel.get("is_inline"):
+                                    continue
+                                for key in ("filepath", "absolute_path"):
+                                    val = sel.get(key)
+                                    if val and isinstance(val, str):
+                                        sel[key] = _to_portable_str(val)
+
+            _normalize_portable_nodes((merged.get("graph") or {}).get("nodes"))
+            ws_merged = merged.get("workspace")
+            if isinstance(ws_merged, dict) and isinstance(ws_merged.get("graph"), dict):
+                _normalize_portable_nodes(ws_merged["graph"].get("nodes"))
 
         return merged
 

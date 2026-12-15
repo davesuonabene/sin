@@ -334,8 +334,8 @@ class TestFolderAliasMigrationRunsOnce(_TempSchemaTestCase):
         with self.engine.begin() as conn:
             conn.execute(
                 text(
-                    "INSERT INTO vaults (name, preset, rules_json, storage_key, custom_layout, preview, is_portable, portable_rev) "
-                    "VALUES ('Default', 'general', '{}', 'default', 'root', 'quick', 0, 0)"
+                    "INSERT INTO vaults (name, preset, rules_json, storage_key, custom_layout, preview, is_portable, is_permanent, portable_rev) "
+                    "VALUES ('Default', 'general', '{}', 'default', 'root', 'quick', 0, 1, 0)"
                 )
             )
             vid = conn.execute(text("SELECT id FROM vaults WHERE storage_key = 'default'")).scalar()

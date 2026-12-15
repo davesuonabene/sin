@@ -21,6 +21,7 @@ function initializeGaiaLibrary() {
         bpm: { label: 'BPM', width: 72 },
         key: { label: 'Key', width: 72 },
         loop: { label: 'Loop', width: 72 },
+        rating: { label: 'Rating', width: 96 },
         tags: { label: 'Tags', width: 180 },
         size: { label: 'Size', width: 90 },
         mime_type: { label: 'MIME type', width: 135 },
@@ -29,8 +30,21 @@ function initializeGaiaLibrary() {
         id: { label: 'ID', width: 84 },
     });
     const DEFAULT_MAIN_COLUMN_ORDER = Object.freeze(Object.keys(MAIN_COLUMN_DEFINITIONS));
-    const DEFAULT_MAIN_VISIBLE_COLUMNS = Object.freeze(['name', 'type', 'size']);
+    const VALID_MAIN_COLUMNS = new Set(DEFAULT_MAIN_COLUMN_ORDER);
+    const COLUMN_DRAG_MIME = 'application/x-gaia-column';
+    const {
+        ROOT_SORT_SCOPE,
+        collectionSortScope,
+        reorderColumns,
+        wouldVisibleOrderChange,
+        createScopedSortStore,
+        compareEntriesWithSort,
+        sortEntriesWithSpec,
+    } = window.GaiaTableColumns;
+    let suppressHeaderClickUntil = 0;
+    const DEFAULT_MAIN_VISIBLE_COLUMNS = Object.freeze(['name', 'type', 'rating', 'size']);
     const MAIN_COLUMN_PREFERENCES_KEY = 'gaia.mainTableColumns.v1';
+    const MAIN_COLUMN_PREFERENCES_VERSION = 2;
 
     function loadMainColumnPreferences() {
         const fallback = {
@@ -49,12 +63,30 @@ function initializeGaiaLibrary() {
                 : fallback.visible;
 
             if (!visible.includes('name')) visible.unshift('name');
+            const storedVersion = Number(stored?.version || 1);
+            if (stored && storedVersion < MAIN_COLUMN_PREFERENCES_VERSION && !visible.includes('rating')) {
+                const sizeIndex = visible.indexOf('size');
+                if (sizeIndex >= 0) visible.splice(sizeIndex, 0, 'rating');
+                else visible.push('rating');
+            }
             const widths = { ...fallback.widths };
             Object.entries(stored?.widths || {}).forEach(([field, width]) => {
                 const numericWidth = Number(width);
                 const minWidth = 40;
                 if (validFields.has(field) && Number.isFinite(numericWidth)) widths[field] = Math.min(600, Math.max(minWidth, numericWidth));
             });
+            if (stored && storedVersion < MAIN_COLUMN_PREFERENCES_VERSION) {
+                try {
+                    localStorage.setItem(MAIN_COLUMN_PREFERENCES_KEY, JSON.stringify({
+                        version: MAIN_COLUMN_PREFERENCES_VERSION,
+                        order,
+                        visible,
+                        widths,
+                    }));
+                } catch (_err) {
+                    // Ignore storage write errors in restricted contexts.
+                }
+            }
             return { order, visible, widths };
         } catch (_error) {
             return fallback;
@@ -64,6 +96,7 @@ function initializeGaiaLibrary() {
     function saveMainColumnPreferences() {
         try {
             localStorage.setItem(MAIN_COLUMN_PREFERENCES_KEY, JSON.stringify({
+                version: MAIN_COLUMN_PREFERENCES_VERSION,
                 order: state.mainColumnOrder,
                 visible: [...state.mainVisibleColumns],
                 widths: state.mainColumnWidths,
@@ -200,8 +233,8 @@ function initializeGaiaLibrary() {
         mainVisibleColumns: new Set(mainColumnPreferences.visible),
         mainColumnWidths: mainColumnPreferences.widths,
         columnResize: null,
-        sortField: 'name',
-        sortDirection: 'asc',
+        columnDrag: null,
+        sortStore: createScopedSortStore(VALID_MAIN_COLUMNS),
     };
 
     const catalogStore = new window.GaiaCatalogStore({ cacheKey: 'gaia-manager' });
@@ -622,6 +655,7 @@ function initializeGaiaLibrary() {
         bpm: 'BPM',
         key: 'Key',
         loop: 'Loop',
+        rating: 'Rating',
         tags: 'Tags',
         size: 'Size',
         mime_type: 'MIME type',
@@ -640,14 +674,14 @@ function initializeGaiaLibrary() {
     function mainColumnMinimumWidth() {
         const fields = visibleMainColumns();
         return fields.reduce((total, field) => total + Number(state.mainColumnWidths[field] || MAIN_COLUMN_DEFINITIONS[field].width), 0)
-            + Math.max(0, fields.length - 1) * 7 + 14;
+            + Math.max(0, fields.length - 1) * 7 + 36;
     }
 
     function mainRowLayout() {
         const fields = visibleMainColumns();
-        const columns = fields.map((field, index) => {
+        const columns = fields.map(field => {
             const width = Math.round(Number(state.mainColumnWidths[field] || MAIN_COLUMN_DEFINITIONS[field].width));
-            return index === fields.length - 1 ? `minmax(${width}px, 1fr)` : `${width}px`;
+            return `${width}px`;
         }).join(' ');
         return { id: 'main', columns, fields };
     }
@@ -725,8 +759,9 @@ function initializeGaiaLibrary() {
         return mainRowLayout();
     }
 
-    function renderRowHeader(header, layout, className) {
+    function renderRowHeader(header, layout, className, { sortScope = ROOT_SORT_SCOPE } = {}) {
         header.className = `row-header ${className}`;
+        header.dataset.sortScope = sortScope;
         header.style.setProperty('--row-columns', layout.columns);
         if (layout.id === 'main' || className === 'main-row-header') {
             header.style.setProperty('--main-table-width', `${mainColumnMinimumWidth()}px`);
@@ -734,14 +769,20 @@ function initializeGaiaLibrary() {
         header.replaceChildren();
 
         const isMainLayout = (layout.id === 'main');
+        const activeSort = isMainLayout ? state.sortStore.get(sortScope) : null;
         layout.fields.forEach(field => {
             const cell = document.createElement('div');
             if (isMainLayout) {
-                const isSorted = state.sortField === field;
+                const isSorted = Boolean(activeSort && activeSort.field === field);
                 cell.className = `row-header-cell${isSorted ? ' is-sorted' : ''}`;
                 cell.dataset.column = field;
-                cell.draggable = (className === 'main-row-header');
-                cell.title = 'Click to sort · drag to move · right-click for columns';
+                cell.draggable = true;
+                if (isSorted) {
+                    cell.setAttribute('aria-sort', activeSort.direction === 'desc' ? 'descending' : 'ascending');
+                } else {
+                    cell.removeAttribute('aria-sort');
+                }
+                cell.title = 'Click to sort (asc → desc → off) · drag to reorder · right-click for columns';
                 const label = document.createElement('span');
                 label.className = 'column-header-label';
                 label.textContent = MAIN_COLUMN_DEFINITIONS[field]?.label || ROW_HEADER_LABELS[field] || field;
@@ -750,12 +791,13 @@ function initializeGaiaLibrary() {
                     const indicator = document.createElement('span');
                     indicator.className = 'column-sort-indicator';
                     indicator.setAttribute('aria-hidden', 'true');
-                    indicator.textContent = state.sortDirection === 'desc' ? '▼' : '▲';
+                    indicator.textContent = activeSort.direction === 'desc' ? '▼' : '▲';
                     cell.appendChild(indicator);
                 }
                 const resizer = document.createElement('button');
                 resizer.type = 'button';
                 resizer.className = 'column-resizer';
+                resizer.draggable = false;
                 resizer.dataset.column = field;
                 resizer.setAttribute('aria-label', `Resize ${label.textContent} column`);
                 resizer.title = 'Drag to resize';
@@ -769,6 +811,7 @@ function initializeGaiaLibrary() {
         const settingToggle = document.createElement('button');
         settingToggle.type = 'button';
         settingToggle.className = 'header-settings-toggle';
+        settingToggle.draggable = false;
         settingToggle.setAttribute('aria-label', 'Parameter selector');
         settingToggle.title = 'Customize columns';
         settingToggle.textContent = '⚙';
@@ -785,7 +828,7 @@ function initializeGaiaLibrary() {
 
     function renderMainHeader() {
         if (!listHeader) return;
-        renderRowHeader(listHeader, mainRowLayout(), 'main-row-header');
+        renderRowHeader(listHeader, mainRowLayout(), 'main-row-header', { sortScope: ROOT_SORT_SCOPE });
     }
 
     function applyMainColumnLayout() {
@@ -799,7 +842,7 @@ function initializeGaiaLibrary() {
             row.style.setProperty('--row-columns', layout.columns);
             row.style.setProperty('--main-table-width', tableWidth);
         });
-        assetList?.querySelectorAll(':scope > .asset-entry, .collection-contents > .asset-entry').forEach(entry => {
+        assetList?.querySelectorAll(':scope > .asset-entry, .collection-contents > .asset-entry, .virtual-runway, .asset-list-end-spacer, .virtual-viewport-slice > .asset-entry').forEach(entry => {
             entry.style.setProperty('--main-table-width', tableWidth);
         });
     }
@@ -833,30 +876,177 @@ function initializeGaiaLibrary() {
         columnMenu.classList.remove('hidden');
     }
 
+    function clearHeaderDropTargets() {
+        document.querySelectorAll('.row-header .row-header-cell.drop-before, .row-header .row-header-cell.drop-after').forEach(cell => {
+            cell.classList.remove('drop-before', 'drop-after');
+        });
+    }
+
+    function clearHeaderDragState() {
+        state.columnDrag = null;
+        document.querySelectorAll('.row-header .row-header-cell.drop-before, .row-header .row-header-cell.drop-after, .row-header .row-header-cell.is-dragging').forEach(cell => {
+            cell.classList.remove('drop-before', 'drop-after', 'is-dragging');
+        });
+    }
+
+    function resolveColumnDropTarget(header, event, sourceField) {
+        if (!header || !sourceField) return null;
+        let cell = event.target.closest('.row-header-cell');
+        if (cell && !header.contains(cell)) cell = null;
+        if (!cell) {
+            const cells = Array.from(header.querySelectorAll('.row-header-cell'));
+            if (!cells.length) return null;
+            let bestCell = null;
+            let bestDistance = Infinity;
+            for (const candidate of cells) {
+                const rect = candidate.getBoundingClientRect();
+                const dist = event.clientX < rect.left
+                    ? rect.left - event.clientX
+                    : (event.clientX > rect.right ? event.clientX - rect.right : 0);
+                if (dist < bestDistance) {
+                    bestDistance = dist;
+                    bestCell = candidate;
+                }
+            }
+            cell = bestCell;
+        }
+        const targetField = cell?.dataset.column;
+        if (!cell || !targetField || targetField === sourceField) return null;
+        const rect = cell.getBoundingClientRect();
+        const placeAfter = event.clientX >= rect.left + rect.width / 2;
+        if (!wouldVisibleOrderChange(
+            state.mainColumnOrder,
+            state.mainVisibleColumns,
+            sourceField,
+            targetField,
+            placeAfter,
+            VALID_MAIN_COLUMNS,
+        )) {
+            return null;
+        }
+        return { cell, targetField, placeAfter };
+    }
+
     function reorderMainColumn(sourceField, targetField, placeAfter) {
-        if (!sourceField || !targetField || sourceField === targetField) return;
-        const order = [...state.mainColumnOrder];
-        const sourceIndex = order.indexOf(sourceField);
-        if (sourceIndex < 0) return;
-        order.splice(sourceIndex, 1);
-        const adjustedTargetIndex = order.indexOf(targetField);
-        order.splice(adjustedTargetIndex + (placeAfter ? 1 : 0), 0, sourceField);
-        state.mainColumnOrder = order;
+        const result = reorderColumns(state.mainColumnOrder, sourceField, targetField, placeAfter, VALID_MAIN_COLUMNS);
+        if (!result.changed) return;
+        state.mainColumnOrder = result.order;
         saveMainColumnPreferences();
         renderMainHeader();
         renderAssets();
         scheduleSaveLastPosition();
     }
 
-    function clearHeaderDropIndicators() {
-        listHeader?.querySelectorAll('.drop-before, .drop-after, .is-dragging').forEach(cell => {
-            cell.classList.remove('drop-before', 'drop-after', 'is-dragging');
+    function cycleSortForScope(scopeKey, field) {
+        if (!field || !MAIN_COLUMN_DEFINITIONS[field]) return;
+        state.sortStore.cycle(scopeKey, field);
+        if (scopeKey === ROOT_SORT_SCOPE) {
+            renderMainHeader();
+        }
+        renderAssets();
+        scheduleSaveLastPosition();
+    }
+
+    function bindColumnHeaderEvents(header) {
+        if (!header || header.dataset.columnHeaderBound === 'true') return;
+        header.dataset.columnHeaderBound = 'true';
+
+        header.addEventListener('click', event => {
+            if (Date.now() < suppressHeaderClickUntil) return;
+            if (event.target.closest('.column-resizer') || event.target.closest('.header-settings-toggle')) return;
+            const cell = event.target.closest('.row-header-cell');
+            const field = cell?.dataset.column;
+            if (!field || !MAIN_COLUMN_DEFINITIONS[field]) return;
+            event.stopPropagation();
+            closeColumnMenu();
+            cycleSortForScope(header.dataset.sortScope || ROOT_SORT_SCOPE, field);
+        });
+
+        header.addEventListener('contextmenu', event => {
+            event.preventDefault();
+            event.stopPropagation();
+            openColumnMenu(event.clientX, event.clientY);
+        });
+
+        header.addEventListener('pointerdown', event => {
+            const resizer = event.target.closest('.column-resizer');
+            if (!resizer) return;
+            const field = resizer.dataset.column;
+            if (!field || !MAIN_COLUMN_DEFINITIONS[field]) return;
+            const cell = resizer.closest('.row-header-cell');
+            if (cell) cell.draggable = false;
+            state.columnResize = {
+                field,
+                cell,
+                startX: event.clientX,
+                startWidth: Number(state.mainColumnWidths[field] || MAIN_COLUMN_DEFINITIONS[field].width),
+                moved: false,
+            };
+            document.body.classList.add('resizing-column');
+            event.preventDefault();
+            event.stopPropagation();
+        });
+
+        header.addEventListener('dragstart', event => {
+            if (state.columnResize || event.target.closest('.column-resizer, .header-settings-toggle')) {
+                event.preventDefault();
+                return;
+            }
+            const cell = event.target.closest('.row-header-cell');
+            const field = cell?.dataset.column;
+            if (!cell || !field || !MAIN_COLUMN_DEFINITIONS[field] || !event.dataTransfer) return;
+            event.stopPropagation();
+            state.columnDrag = { field, header };
+            event.dataTransfer.effectAllowed = 'move';
+            event.dataTransfer.setData(COLUMN_DRAG_MIME, field);
+            event.dataTransfer.setData('text/plain', field);
+            cell.classList.add('is-dragging');
+        });
+
+        header.addEventListener('dragover', event => {
+            const sourceField = state.columnDrag?.field;
+            if (!sourceField) return;
+            event.preventDefault();
+            event.stopPropagation();
+            event.dataTransfer.dropEffect = 'move';
+            clearHeaderDropTargets();
+            const resolved = resolveColumnDropTarget(header, event, sourceField);
+            if (resolved) {
+                resolved.cell.classList.add(resolved.placeAfter ? 'drop-after' : 'drop-before');
+            }
+        });
+
+        header.addEventListener('dragleave', event => {
+            if (!state.columnDrag) return;
+            if (!event.relatedTarget || !header.contains(event.relatedTarget)) {
+                clearHeaderDropTargets();
+            }
+        });
+
+        header.addEventListener('drop', event => {
+            const sourceField = state.columnDrag?.field || event.dataTransfer?.getData(COLUMN_DRAG_MIME);
+            if (!sourceField) return;
+            event.preventDefault();
+            event.stopPropagation();
+            const resolved = resolveColumnDropTarget(header, event, sourceField);
+            clearHeaderDragState();
+            suppressHeaderClickUntil = Date.now() + 80;
+            if (resolved) {
+                reorderMainColumn(sourceField, resolved.targetField, resolved.placeAfter);
+            }
+        });
+
+        header.addEventListener('dragend', () => {
+            if (!state.columnDrag) return;
+            suppressHeaderClickUntil = Date.now() + 80;
+            clearHeaderDragState();
         });
     }
 
     function handleColumnResizeMove(event) {
         const resize = state.columnResize;
         if (!resize) return;
+        if (Math.abs(event.clientX - resize.startX) > 2) resize.moved = true;
         const minWidth = 50;
         const width = Math.min(600, Math.max(minWidth, resize.startWidth + event.clientX - resize.startX));
         state.mainColumnWidths[resize.field] = Math.round(width);
@@ -864,9 +1054,12 @@ function initializeGaiaLibrary() {
     }
 
     function finishColumnResize() {
-        if (!state.columnResize) return;
+        const resize = state.columnResize;
+        if (!resize) return;
         state.columnResize = null;
+        if (resize.cell) resize.cell.draggable = true;
         document.body.classList.remove('resizing-column');
+        suppressHeaderClickUntil = Date.now() + 80;
         saveMainColumnPreferences();
         renderMainHeader();
         renderAssets();
@@ -875,7 +1068,10 @@ function initializeGaiaLibrary() {
 
     function createCollectionHeader(collection) {
         const header = document.createElement('div');
-        renderRowHeader(header, collectionRowLayout(collection), 'collection-row-header');
+        renderRowHeader(header, collectionRowLayout(collection), 'collection-row-header', {
+            sortScope: collectionSortScope(collection.id),
+        });
+        bindColumnHeaderEvents(header);
         header.addEventListener('dragover', event => {
             if (!Array.from(event.dataTransfer?.types || []).includes('application/x-gaia-item-ids')) return;
             event.preventDefault();
@@ -1372,10 +1568,12 @@ function initializeGaiaLibrary() {
         'true_peak_dbtp',
         'bpm',
         'duration',
+        'rating',
         'size',
         'release_year',
         'track_number',
         'disc_number',
+        'modified',
         'id',
     ]);
 
@@ -1404,6 +1602,12 @@ function initializeGaiaLibrary() {
                 const num = Number(raw);
                 return Number.isFinite(num) ? num : null;
             }
+            case 'rating': {
+                const raw = entryRating(entry);
+                if (raw === null || raw === undefined || raw === '') return null;
+                const num = Number(raw);
+                return Number.isFinite(num) ? num : null;
+            }
             case 'size': {
                 const raw = entrySize(entry);
                 if (raw === null || raw === undefined || raw === '') return null;
@@ -1418,6 +1622,12 @@ function initializeGaiaLibrary() {
                 const num = Number(raw);
                 return Number.isFinite(num) ? num : null;
             }
+            case 'modified': {
+                const raw = firstEntryValue(entry, 'updated_at', 'modified_at', 'created_at');
+                if (raw === null || raw === undefined || raw === '') return null;
+                const parsed = typeof raw === 'number' ? raw : Date.parse(String(raw));
+                return Number.isFinite(parsed) ? parsed : null;
+            }
             case 'id': {
                 const raw = record.id || record.child_id;
                 const num = Number(raw);
@@ -1428,36 +1638,26 @@ function initializeGaiaLibrary() {
         }
     }
 
-    function compareEntries(a, b) {
-        const field = state.sortField || 'name';
-        const dir = state.sortDirection === 'desc' ? -1 : 1;
-        if (NUMERIC_SORT_FIELDS.has(field)) {
-            const va = entrySortValue(a, field);
-            const vb = entrySortValue(b, field);
-            if (va === null && vb === null) {
-                return String(a.title || '').localeCompare(String(b.title || ''));
-            }
-            if (va === null) return 1;
-            if (vb === null) return -1;
-            if (va !== vb) return (va - vb) * dir;
-            return String(a.title || '').localeCompare(String(b.title || ''));
-        }
-        const sa = String(entrySortValue(a, field) || '');
-        const sb = String(entrySortValue(b, field) || '');
-        if (!sa && !sb) {
-            return String(a.title || '').localeCompare(String(b.title || ''));
-        }
-        if (!sa) return 1;
-        if (!sb) return -1;
-        const cmp = sa.localeCompare(sb) * dir;
-        return cmp !== 0 ? cmp : String(a.title || '').localeCompare(String(b.title || ''));
+    const entrySortOptions = {
+        getSortValue: entrySortValue,
+        isNumericField: field => NUMERIC_SORT_FIELDS.has(field),
+        getTitle: entry => entry?.title || '',
+    };
+
+    function sortEntries(entries, sortSpec) {
+        return sortEntriesWithSpec(entries, sortSpec, entrySortOptions);
+    }
+
+    function compareWithSort(a, b, sortSpec) {
+        return compareEntriesWithSort(a, b, sortSpec, entrySortOptions);
     }
 
     function visibleEntries() {
         const assets = rootAssetEntries();
+        const rootSort = state.sortStore.get(ROOT_SORT_SCOPE);
         if (!filteringIsActive()) {
             state.filterMatches = null;
-            return assets.sort(compareEntries);
+            return sortEntries(assets, rootSort);
         }
 
         const fm = catalogStore.computeFilterMatches({
@@ -1468,14 +1668,15 @@ function initializeGaiaLibrary() {
         });
         state.filterMatches = fm;
 
-        return assets.filter(entry => {
+        const filtered = assets.filter(entry => {
             const id = Number(entry.item?.id);
             if (fm.matchingBranchIds.has(id)) return true;
             if (typeIsProject(entry.type) && state.projectReferencedItems.has(id)) {
                 return projectReferenceEntries(entry.item).some(entryMatches);
             }
             return entryMatches(entry);
-        }).sort(compareEntries);
+        });
+        return sortEntries(filtered, rootSort);
     }
 
     function selectionEntries() {
@@ -1500,11 +1701,33 @@ function initializeGaiaLibrary() {
         return null;
     }
 
+    function buildPreviewTargetsForEntry(entry) {
+        const utils = window.GaiaPreviewVersionUtils;
+        if (!utils) {
+            return { targets: [], activeTargetId: null, displayLabel: entry?.title || null };
+        }
+        const isPlayableFile = candidate => Boolean(
+            candidate && canPreview(candidate) && !candidate.isContainer && !typeIsContainer(candidate.type) && candidate.type !== 'collection'
+        );
+        const selectedPlayable = [...state.selectedEntryIds]
+            .map(id => entryById(id))
+            .filter(isPlayableFile);
+        const visiblePlayable = selectionEntries().filter(isPlayableFile);
+        return utils.buildPreviewTargetsForEntry(entry, {
+            selectedPlayableEntries: selectedPlayable,
+            visiblePlayableEntries: visiblePlayable,
+        });
+    }
+
     function emitSelectionChange(entry = getSelectedEntry()) {
+        const previewInfo = buildPreviewTargetsForEntry(entry || null);
         window.dispatchEvent(new CustomEvent('gaia:selection', {
             detail: {
                 entry: entry || null,
                 playable: Boolean(entry && (canPreview(entry) || entry.isContainer || typeIsContainer(entry.type) || entry.type === 'collection')),
+                previewTargets: previewInfo.targets,
+                activePreviewTargetId: previewInfo.activeTargetId,
+                previewDisplayLabel: previewInfo.displayLabel,
             },
         }));
     }
@@ -1551,6 +1774,103 @@ function initializeGaiaLibrary() {
 
     function entryKey(entry) {
         return entry.kind === 'content' ? entry.content.key : (entry.item.key ?? entry.item.attributes?.analysis?.key);
+    }
+
+    function entrySupportsRating(entry) {
+        if (!entry) return false;
+        const effType = effectiveEntryType(entry);
+        if (effType === 'folder') return false;
+        const record = entryRecord(entry) || {};
+        if (effType === 'collection' || record.attributes?.is_folder) {
+            return isSamplePackCollection(record);
+        }
+        return true;
+    }
+
+    function entryRating(entry) {
+        if (!entrySupportsRating(entry)) return null;
+        const raw = entry.kind === 'content' ? entry.content?.rating : entry.item?.rating;
+        if (raw === null || raw === undefined || raw === '') return null;
+        const num = Number(raw);
+        if (!Number.isFinite(num)) return null;
+        return Math.max(0, Math.min(1, Math.round(num * 10) / 10));
+    }
+
+    function formatRatingTitle(rating, editable = true) {
+        if (rating === null || rating === undefined) {
+            return editable ? 'Unrated · click stars to rate (0–5 in 0.5 steps)' : 'Unrated';
+        }
+        const stars = Math.round(rating * 10) / 2;
+        const starLabel = Number.isInteger(stars) ? `${stars}` : stars.toFixed(1);
+        return editable
+            ? `${starLabel} / 5 stars · click to change (click active value to clear)`
+            : `${starLabel} / 5 stars`;
+    }
+
+    const RATING_STAR_SVG_PATH = 'M8 1.35l2.04 4.14 4.57.66-3.31 3.22.78 4.55L8 11.77l-4.08 2.15.78-4.55-3.31-3.22 4.57-.66z';
+
+    function ratingStarStateClass(starsValue, starIndex) {
+        if (starsValue >= starIndex) return 'is-full';
+        if (starsValue >= starIndex - 0.5) return 'is-half';
+        return 'is-empty';
+    }
+
+    function applyRatingControlVisual(control, ratingValue, isPreview = false) {
+        if (!control) return;
+        const hasRating = ratingValue !== null && ratingValue !== undefined;
+        const starsValue = hasRating ? Math.round(ratingValue * 10) / 2 : 0;
+        control.classList.toggle('is-preview', Boolean(isPreview));
+        control.classList.toggle('is-unrated', !hasRating);
+        const stars = control.querySelectorAll('.rating-star');
+        stars.forEach((starEl, index) => {
+            const starIndex = index + 1;
+            const stateClass = ratingStarStateClass(starsValue, starIndex);
+            starEl.classList.remove('is-full', 'is-half', 'is-empty');
+            starEl.classList.add(stateClass);
+        });
+        if (!isPreview) {
+            control.dataset.rating = hasRating ? String(ratingValue) : '';
+            control.setAttribute('aria-valuenow', String(starsValue));
+            control.setAttribute('aria-valuetext', hasRating ? `${starsValue} of 5 stars` : 'Unrated');
+        }
+        control.title = formatRatingTitle(ratingValue, control.classList.contains('is-editable'));
+    }
+
+    function computeRatingFromPointerEvent(control, event) {
+        const starEl = event.target.closest('.rating-star');
+        if (starEl && control.contains(starEl)) {
+            const starNum = Number(starEl.dataset.star);
+            if (Number.isFinite(starNum) && starNum >= 1 && starNum <= 5) {
+                const rect = starEl.getBoundingClientRect();
+                const isLeftHalf = rect.width > 0 && (event.clientX - rect.left) < (rect.width / 2);
+                const stars = isLeftHalf ? (starNum - 0.5) : starNum;
+                return Math.round((stars / 5) * 10) / 10;
+            }
+        }
+        const rect = control.getBoundingClientRect();
+        const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / Math.max(1, rect.width)));
+        const step = Math.min(10, Math.max(1, Math.ceil(ratio * 10)));
+        return step / 10;
+    }
+
+    function renderRatingCell(entry) {
+        if (!entrySupportsRating(entry)) {
+            return '<span class="rating-empty" aria-hidden="true"></span>';
+        }
+        const rating = entryRating(entry);
+        const editable = canEdit(entry, 'rating');
+        const hasRating = rating !== null;
+        const starsValue = hasRating ? Math.round(rating * 10) / 2 : 0;
+        const starsHtml = [1, 2, 3, 4, 5].map(starIndex => {
+            const stateClass = ratingStarStateClass(starsValue, starIndex);
+            return `<span class="rating-star ${stateClass}" data-star="${starIndex}" aria-hidden="true">`
+                + `<svg class="rating-star-bg" viewBox="0 0 16 16"><path d="${RATING_STAR_SVG_PATH}"/></svg>`
+                + `<svg class="rating-star-fill" viewBox="0 0 16 16"><path d="${RATING_STAR_SVG_PATH}"/></svg>`
+                + `</span>`;
+        }).join('');
+        const title = escapeHtml(formatRatingTitle(rating, editable));
+        const ariaText = hasRating ? `${starsValue} of 5 stars` : 'Unrated';
+        return `<div class="rating-control${editable ? ' is-editable' : ''}${hasRating ? '' : ' is-unrated'}" data-field="rating" data-rating="${hasRating ? rating : ''}"${editable ? ' role="slider" tabindex="0" aria-label="Rating" aria-valuemin="0" aria-valuemax="5"' : ''} aria-valuenow="${starsValue}" aria-valuetext="${escapeHtml(ariaText)}" title="${title}">${starsHtml}</div>`;
     }
 
     function entrySize(entry) {
@@ -1673,6 +1993,12 @@ function initializeGaiaLibrary() {
                 const value = firstEntryValue(entry, 'is_loop', 'loop');
                 return value === true || value === 1 || value === 'true' ? 'Yes' : value === false || value === 0 || value === 'false' ? 'No' : value;
             }
+            case 'rating': {
+                const rating = entryRating(entry);
+                if (rating === null) return '';
+                const stars = Math.round(rating * 10) / 2;
+                return Number.isInteger(stars) ? `${stars}` : stars.toFixed(1);
+            }
             case 'tags': return entryTags(entry).join(', ');
             case 'size': {
                 const size = entrySize(entry);
@@ -1743,14 +2069,21 @@ function initializeGaiaLibrary() {
 
     function streamUrl(entry) {
         if (!entry) return '';
-        if (entry.streamPath) return entry.streamPath;
-        const id = numericItemId(entry) || entry.itemId || entry.content?.child_id;
-        if (id) return `/items/${id}/stream`;
-        if (entry.kind === 'content' && entry.collection?.id != null && entry.content?.index != null) {
-            return `/items/${entry.collection.id}/contents/${entry.content.index}/stream`;
+        let baseUrl = '';
+        if (entry.streamPath) {
+            baseUrl = entry.streamPath;
+        } else {
+            const id = numericItemId(entry) || entry.itemId || entry.content?.child_id;
+            if (id) baseUrl = `/items/${id}/stream`;
+            else if (entry.kind === 'content' && entry.collection?.id != null && entry.content?.index != null) {
+                baseUrl = `/items/${entry.collection.id}/contents/${entry.content.index}/stream`;
+            } else if (entry.item?.id) {
+                baseUrl = `/items/${entry.item.id}/stream`;
+            }
         }
-        if (entry.item?.id) return `/items/${entry.item.id}/stream`;
-        return '';
+        if (!baseUrl) return '';
+        const utils = window.GaiaPreviewVersionUtils;
+        return utils ? utils.appendVersionStamp(baseUrl, utils.entryVersionStamp(entry)) : baseUrl;
     }
 
     function canPreview(entry) {
@@ -1799,7 +2132,7 @@ function initializeGaiaLibrary() {
         window.dispatchEvent(new CustomEvent('gaia:stop'));
     }
 
-    function play(entry, { toggleIfSame = true } = {}) {
+    function play(entry, { toggleIfSame = true, seekSec = 0, autoPlay = true } = {}) {
         if (window.gaiaTransport?.requestPlay?.(entry)) return;
         const key = entry.id;
         if (window.gaiaAudioPreview) {
@@ -1809,9 +2142,90 @@ function initializeGaiaLibrary() {
                 streamUrl: streamUrl(entry),
                 itemId,
                 toggleIfSame,
+                seekSec,
+                autoPlay,
             });
         }
     }
+
+    function switchFileVersionForEntry(entry, versionId, { preservePlayhead = true, autoPlayIfIdle = false } = {}) {
+        if (!entry?.fileVersionGroup) return null;
+        state.versionSelections.set(entry.fileVersionGroup, String(versionId));
+        renderFilterUI();
+        renderAssets();
+        const updated = entryById(entry.id) || entry;
+        const active = window.gaiaAudioPreview?.getActiveState?.() || null;
+        const wasActiveGroup = Boolean(active && active.key === updated.id);
+        if (state.selectedEntryIds.has(updated.id) || state.selectionAnchorId === updated.id) {
+            emitSelectionChange(updated);
+        }
+        if (wasActiveGroup && canPreview(updated)) {
+            play(updated, {
+                toggleIfSame: false,
+                seekSec: preservePlayhead ? active.currentTime : 0,
+                autoPlay: Boolean(active.playing || autoPlayIfIdle),
+            });
+        } else if (autoPlayIfIdle && canPreview(updated)) {
+            play(updated, {
+                toggleIfSame: false,
+                seekSec: 0,
+                autoPlay: true,
+            });
+        }
+        return updated;
+    }
+
+    window.gaiaLibraryPreviewTargets = {
+        getTargetsForEntry: buildPreviewTargetsForEntry,
+        selectTarget(targetId, { fromTransport = true } = {}) {
+            if (!targetId) return;
+            const strId = String(targetId);
+            if (strId.startsWith('ver:')) {
+                const sep = strId.lastIndexOf('::');
+                if (sep <= 4) return;
+                const groupKey = strId.slice(4, sep);
+                const versionId = strId.slice(sep + 2);
+                const selected = getSelectedEntry();
+                const activeEntry = window.gaiaAudioPreview?.getActiveState?.()?.entry || null;
+                const targetEntry = (selected?.fileVersionGroup === groupKey ? selected : null)
+                    || (activeEntry?.fileVersionGroup === groupKey ? activeEntry : null)
+                    || allEntries().find(candidate => candidate.fileVersionGroup === groupKey)
+                    || null;
+                if (!targetEntry) return;
+                if (!state.selectedEntryIds.has(targetEntry.id)) {
+                    selectEntry(targetEntry, { ctrlKey: false, metaKey: false, shiftKey: false });
+                    refreshSelectionPresentation();
+                }
+                switchFileVersionForEntry(targetEntry, versionId, {
+                    preservePlayhead: true,
+                    autoPlayIfIdle: Boolean(fromTransport),
+                });
+                return;
+            }
+            if (strId.startsWith('entry:')) {
+                const entryId = strId.slice(6);
+                const targetEntry = entryById(entryId);
+                if (!targetEntry) return;
+                const active = window.gaiaAudioPreview?.getActiveState?.() || null;
+                const isMultiSelected = state.selectedEntryIds.size > 1 && state.selectedEntryIds.has(targetEntry.id);
+                if (isMultiSelected) {
+                    state.selectionAnchorId = targetEntry.id;
+                    emitSelectionChange(targetEntry);
+                    refreshSelectionPresentation();
+                } else {
+                    selectEntry(targetEntry, { ctrlKey: false, metaKey: false, shiftKey: false });
+                    refreshSelectionPresentation();
+                }
+                if (canPreview(targetEntry)) {
+                    play(targetEntry, {
+                        toggleIfSame: false,
+                        seekSec: (active && isMultiSelected) ? active.currentTime : 0,
+                        autoPlay: true,
+                    });
+                }
+            }
+        },
+    };
 
     function canEdit(entry, field) {
         if (!entry) return false;
@@ -1820,6 +2234,11 @@ function initializeGaiaLibrary() {
         const type = entry.type || entry.item?.type || '';
         if (field === 'type') {
             return Boolean(switchableTypeOptions(entry));
+        }
+        if (field === 'rating') {
+            if (!entrySupportsRating(entry)) return false;
+            const itemId = numericItemId(entry) || entry.itemId || entry.item?.id || entry.content?.child_id;
+            return Boolean(itemId || (entry.collection?.id && entry.content?.index !== undefined));
         }
         if (field === 'bpm' || field === 'key') {
             return ['audio', 'sample', 'midi', 'multitrack', 'zoom_h4'].includes(type);
@@ -1835,6 +2254,7 @@ function initializeGaiaLibrary() {
         if (field === 'type') return effectiveEntryType(entry);
         if (field === 'bpm') return entryBpm(entry);
         if (field === 'key') return entryKey(entry);
+        if (field === 'rating') return entryRating(entry);
         if (field === 'tags') {
             if (entry.reference) {
                 return (entry.reference?.tags || entry.reference?.attributes?.tags || entryTags(entry) || []).join(', ');
@@ -1910,6 +2330,14 @@ function initializeGaiaLibrary() {
         let value = rawValue;
         if (field === 'tags') value = String(rawValue).split(',').map(tag => tag.trim()).filter(Boolean);
         if (field === 'bpm') value = rawValue === '' ? null : Number(rawValue);
+        if (field === 'rating') {
+            if (rawValue === null || rawValue === undefined || rawValue === '') {
+                value = null;
+            } else {
+                const numeric = Number(rawValue);
+                value = Number.isFinite(numeric) ? Math.max(0, Math.min(1, Math.round(numeric * 10) / 10)) : null;
+            }
+        }
         if (['release_year', 'track_number', 'disc_number'].includes(field)) {
             value = rawValue === '' ? null : Number(rawValue);
         }
@@ -2429,6 +2857,7 @@ function initializeGaiaLibrary() {
             bpm: editableCell(entry, 'bpm', 'metadata-text', entryBpm(entry)),
             key: editableCell(entry, 'key', 'metadata-text', entryKey(entry)),
             loop: `<span class="metadata-text">${escapeHtml(entryColumnValue(entry, 'loop'))}</span>`,
+            rating: renderRatingCell(entry),
             tags: editableCell(entry, 'tags', 'tags-text', entryTags(entry).join(', ')),
             size: `<span class="size-text">${escapeHtml(entryColumnValue(entry, 'size'))}</span>`,
             mime_type: `<span class="metadata-text">${escapeHtml(entryColumnValue(entry, 'mime_type'))}</span>`,
@@ -2463,7 +2892,58 @@ function initializeGaiaLibrary() {
             window.gaiaAudioPreview?.warmUp?.();
         }, { once: true, passive: true });
 
+        let activeHoverRatingControl = null;
+        const clearHoverRatingPreview = (exceptControl = null) => {
+            if (activeHoverRatingControl && activeHoverRatingControl !== exceptControl) {
+                if (activeHoverRatingControl.isConnected) {
+                    const raw = activeHoverRatingControl.dataset.rating;
+                    const stored = raw === '' || raw === undefined ? null : Number(raw);
+                    applyRatingControlVisual(activeHoverRatingControl, Number.isFinite(stored) ? stored : null, false);
+                }
+                activeHoverRatingControl = null;
+            }
+        };
+
+        assetList.addEventListener('pointermove', event => {
+            const control = event.target.closest('.rating-control.is-editable');
+            if (!control) {
+                clearHoverRatingPreview();
+                return;
+            }
+            clearHoverRatingPreview(control);
+            activeHoverRatingControl = control;
+            const hoverRating = computeRatingFromPointerEvent(control, event);
+            applyRatingControlVisual(control, hoverRating, true);
+        });
+
+        assetList.addEventListener('pointerleave', () => {
+            clearHoverRatingPreview();
+        });
+
         assetList.addEventListener('click', async event => {
+            const ratingControl = event.target.closest('.rating-control.is-editable');
+            if (ratingControl) {
+                event.stopPropagation();
+                event.preventDefault();
+                const row = ratingControl.closest('.asset-row');
+                const entry = row ? entryById(row.dataset.entryId) : null;
+                if (!entry) return;
+                const currentRating = entryRating(entry);
+                const clickedRating = computeRatingFromPointerEvent(ratingControl, event);
+                const nextRating = (currentRating !== null && Math.abs(currentRating - clickedRating) < 0.001)
+                    ? null
+                    : clickedRating;
+                activeHoverRatingControl = null;
+                applyRatingControlVisual(ratingControl, nextRating, false);
+                try {
+                    await saveMetadata(entry, 'rating', nextRating);
+                } catch (error) {
+                    applyRatingControlVisual(ratingControl, currentRating, false);
+                    window.alert(error.message || 'Could not update rating');
+                }
+                return;
+            }
+
             const expandBtn = event.target.closest('.item-expand-toggle-btn');
             if (expandBtn) {
                 event.stopPropagation();
@@ -2529,6 +3009,10 @@ function initializeGaiaLibrary() {
         });
 
         assetList.addEventListener('mousedown', event => {
+            if (event.target.closest('.rating-control.is-editable')) {
+                event.preventDefault();
+                return;
+            }
             const row = event.target.closest('.asset-row');
             if (!row) return;
             if (event.target.closest('input, select, textarea, button')) return;
@@ -2543,6 +3027,11 @@ function initializeGaiaLibrary() {
         });
 
         assetList.addEventListener('dblclick', event => {
+            if (event.target.closest('.rating-control')) {
+                event.preventDefault();
+                event.stopPropagation();
+                return;
+            }
             const titleText = event.target.closest('.asset-title-text');
             if (titleText) {
                 event.preventDefault();
@@ -2623,15 +3112,51 @@ function initializeGaiaLibrary() {
             }
         });
 
+        assetList.addEventListener('keydown', async event => {
+            const ratingControl = event.target.closest('.rating-control.is-editable');
+            if (!ratingControl) return;
+            const row = ratingControl.closest('.asset-row');
+            const entry = row ? entryById(row.dataset.entryId) : null;
+            if (!entry) return;
+            const currentRating = entryRating(entry);
+            let nextRating;
+            if (event.key === 'ArrowRight') {
+                nextRating = Math.min(1, Math.round(((currentRating ?? 0) * 10 + 1)) / 10);
+            } else if (event.key === 'ArrowLeft') {
+                nextRating = Math.max(0, Math.round(((currentRating ?? 0) * 10 - 1)) / 10);
+            } else if (event.key === 'Home') {
+                nextRating = 0;
+            } else if (event.key === 'End') {
+                nextRating = 1;
+            } else if (event.key === 'Delete' || event.key === 'Backspace') {
+                nextRating = null;
+            } else if (/^[0-5]$/.test(event.key)) {
+                nextRating = Number(event.key) / 5;
+            } else {
+                return;
+            }
+            event.preventDefault();
+            event.stopPropagation();
+            if (nextRating === currentRating) return;
+            applyRatingControlVisual(ratingControl, nextRating, false);
+            try {
+                await saveMetadata(entry, 'rating', nextRating);
+            } catch (error) {
+                applyRatingControlVisual(ratingControl, currentRating, false);
+                window.alert(error.message || 'Could not update rating');
+            }
+        });
+
         assetList.addEventListener('change', event => {
             const fileVer = event.target.closest('.file-version-selector');
             if (fileVer) {
                 const row = fileVer.closest('.asset-row');
                 const entry = row ? entryById(row.dataset.entryId) : null;
                 if (entry?.fileVersionGroup) {
-                    state.versionSelections.set(entry.fileVersionGroup, String(fileVer.value));
-                    renderFilterUI();
-                    renderAssets();
+                    switchFileVersionForEntry(entry, String(fileVer.value), {
+                        preservePlayhead: true,
+                        autoPlayIfIdle: false,
+                    });
                 }
                 return;
             }
@@ -2667,6 +3192,18 @@ function initializeGaiaLibrary() {
                             }).catch(() => { });
                         }
                         renderAssets();
+                        const updated = entryById(entry.id) || entry;
+                        const active = window.gaiaAudioPreview?.getActiveState?.() || null;
+                        if (state.selectedEntryIds.has(updated.id) || state.selectionAnchorId === updated.id) {
+                            emitSelectionChange(updated);
+                        }
+                        if (active && active.key === updated.id && canPreview(updated)) {
+                            play(updated, {
+                                toggleIfSame: false,
+                                seekSec: active.currentTime,
+                                autoPlay: Boolean(active.playing),
+                            });
+                        }
                     }
                 }
             }
@@ -3017,15 +3554,11 @@ function initializeGaiaLibrary() {
         return null;
     }
 
-    function appendLogicalSubtreeFlatRows(rows, node, collection, layout, depth, parentMatchesFilter, filterActive, autoExpandSearch) {
+    function appendLogicalSubtreeFlatRows(rows, node, collection, layout, depth, parentMatchesFilter, filterActive, autoExpandSearch, sortSpec = null) {
         const collectionId = Number(collection.id);
         const nestedRowHeight = layout.id === 'sample-pack' ? 20 : 28;
-        const sortedSubfolders = Array.from(node.subfolders.values()).sort((a, b) =>
-            a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' })
-        );
 
-        for (let i = 0; i < sortedSubfolders.length; i++) {
-            const subfolder = sortedSubfolders[i];
+        const subfolderDescriptors = Array.from(node.subfolders.values()).map(subfolder => {
             const subfolderKey = `${collectionId}:${subfolder.fullPath}`;
             const folderEntryId = `subfolder:${collectionId}:${subfolder.fullPath}`;
             const folderItemId = entryFolderItemId(subfolder.folderItem);
@@ -3055,6 +3588,19 @@ function initializeGaiaLibrary() {
                 contentCount: countTreeFiles(subfolder),
             });
             state.subfolderEntries.set(folderEntryId, folderEntry);
+            return { subfolder, subfolderKey, folderEntry, isExpanded };
+        });
+
+        if (sortSpec) {
+            subfolderDescriptors.sort((a, b) => compareWithSort(a.folderEntry, b.folderEntry, sortSpec));
+        } else {
+            subfolderDescriptors.sort((a, b) =>
+                a.subfolder.name.localeCompare(b.subfolder.name, undefined, { numeric: true, sensitivity: 'base' })
+            );
+        }
+
+        for (let i = 0; i < subfolderDescriptors.length; i++) {
+            const { subfolder, subfolderKey, folderEntry, isExpanded } = subfolderDescriptors[i];
 
             rows.push({
                 kind: 'subfolder',
@@ -3071,15 +3617,16 @@ function initializeGaiaLibrary() {
                 if (subfolder.files.length === 0 && subfolder.subfolders.size === 0) {
                     rows.push({ kind: 'empty-sub', depth: depth + 1, text: 'This folder is empty', height: 24 });
                 } else {
-                    appendLogicalSubtreeFlatRows(rows, subfolder, collection, layout, depth + 1, parentMatchesFilter, filterActive, autoExpandSearch);
+                    appendLogicalSubtreeFlatRows(rows, subfolder, collection, layout, depth + 1, parentMatchesFilter, filterActive, autoExpandSearch, sortSpec);
                 }
             }
         }
 
-        for (let i = 0; i < node.files.length; i++) {
+        const orderedFiles = sortEntries(node.files, sortSpec);
+        for (let i = 0; i < orderedFiles.length; i++) {
             rows.push({
                 kind: 'nested',
-                entry: node.files[i],
+                entry: orderedFiles[i],
                 collection,
                 layout,
                 depth,
@@ -3088,7 +3635,7 @@ function initializeGaiaLibrary() {
         }
     }
 
-    function appendDirectFolderFlatRows(rows, parentItem, rootCollection, layout, depth, pathPrefix, parentMatchesFilter) {
+    function appendDirectFolderFlatRows(rows, parentItem, rootCollection, layout, depth, pathPrefix, parentMatchesFilter, sortSpec = null) {
         const rootId = Number(rootCollection.id);
         const filterActive = filteringIsActive();
         const fm = state.filterMatches;
@@ -3096,7 +3643,7 @@ function initializeGaiaLibrary() {
         const nestedRowHeight = layout.id === 'sample-pack' ? 20 : 28;
         const { folders, files } = directChildEntries(parentItem, rootCollection);
 
-        let appendedAny = false;
+        const subfolderDescriptors = [];
         for (let i = 0; i < folders.length; i++) {
             const sub = folders[i];
             if (filterActive && !parentMatchesFilter && fm && !fm.matchingBranchIds.has(sub.id)) {
@@ -3127,6 +3674,16 @@ function initializeGaiaLibrary() {
                 contentCount: sub.content_count ?? catalogStore.getDirectChildren(sub.id).length,
             });
             state.subfolderEntries.set(folderEntryId, folderEntry);
+            subfolderDescriptors.push({ sub, fullPath, subfolderKey, isExpanded, folderEntry });
+        }
+
+        if (sortSpec) {
+            subfolderDescriptors.sort((a, b) => compareWithSort(a.folderEntry, b.folderEntry, sortSpec));
+        }
+
+        let appendedAny = false;
+        for (let i = 0; i < subfolderDescriptors.length; i++) {
+            const { sub, fullPath, subfolderKey, isExpanded, folderEntry } = subfolderDescriptors[i];
 
             rows.push({
                 kind: 'subfolder',
@@ -3151,7 +3708,7 @@ function initializeGaiaLibrary() {
                         : allProjectContents;
                     if (displayed.length) {
                         const tree = buildCollectionTree(displayed);
-                        appendLogicalSubtreeFlatRows(rows, tree, sub, layout, depth + 1, subMatchesSelf, filterActive, autoExpandSearch);
+                        appendLogicalSubtreeFlatRows(rows, tree, sub, layout, depth + 1, subMatchesSelf, filterActive, autoExpandSearch, sortSpec);
                     }
                     if (rows.length === beforeCount) {
                         if (loadingReferences) {
@@ -3168,7 +3725,7 @@ function initializeGaiaLibrary() {
                         rows.push({ kind: 'loading', depth: depth + 1, height: 24 });
                     }
                 } else {
-                    appendDirectFolderFlatRows(rows, sub, rootCollection, layout, depth + 1, fullPath, subMatchesSelf);
+                    appendDirectFolderFlatRows(rows, sub, rootCollection, layout, depth + 1, fullPath, subMatchesSelf, sortSpec);
                     if (rows.length === beforeCount) {
                         rows.push({
                             kind: 'empty-sub',
@@ -3181,6 +3738,7 @@ function initializeGaiaLibrary() {
             }
         }
 
+        const visibleFiles = [];
         for (let i = 0; i < files.length; i++) {
             const fileEntry = files[i];
             if (filterActive && !parentMatchesFilter) {
@@ -3188,9 +3746,13 @@ function initializeGaiaLibrary() {
                 const hit = fm ? fm.matchingItemIds.has(fid) : entryMatches(fileEntry);
                 if (!hit) continue;
             }
+            visibleFiles.push(fileEntry);
+        }
+        const orderedFiles = sortEntries(visibleFiles, sortSpec);
+        for (let i = 0; i < orderedFiles.length; i++) {
             rows.push({
                 kind: 'nested',
-                entry: fileEntry,
+                entry: orderedFiles[i],
                 collection: rootCollection,
                 layout,
                 depth,
@@ -3247,6 +3809,7 @@ function initializeGaiaLibrary() {
 
                 if (isCollectionExpanded) {
                     const collectionLayout = collectionRowLayout(entry.item);
+                    const collectionSort = state.sortStore.get(collectionSortScope(itemId));
                     const loadingReferences = state.projectReferencesLoading.has(itemId);
                     const rootMatchesSelf = !filterActive || (fm ? fm.matchingItemIds.has(itemId) : entryMatches(entry));
                     const headerSlot = rows.length;
@@ -3260,11 +3823,11 @@ function initializeGaiaLibrary() {
                             : allProjectContents;
                         if (displayed.length) {
                             const tree = buildCollectionTree(displayed);
-                            appendLogicalSubtreeFlatRows(rows, tree, entry.item, collectionLayout, 0, rootMatchesSelf, filterActive, Boolean(state.query));
+                            appendLogicalSubtreeFlatRows(rows, tree, entry.item, collectionLayout, 0, rootMatchesSelf, filterActive, Boolean(state.query), collectionSort);
                             hasVisibleChildren = true;
                         }
                     } else {
-                        hasVisibleChildren = appendDirectFolderFlatRows(rows, entry.item, entry.item, collectionLayout, 0, '', rootMatchesSelf);
+                        hasVisibleChildren = appendDirectFolderFlatRows(rows, entry.item, entry.item, collectionLayout, 0, '', rootMatchesSelf, collectionSort);
                     }
 
                     if (!hasVisibleChildren) {
@@ -5477,11 +6040,26 @@ function initializeGaiaLibrary() {
         scheduleSaveLastPosition();
     }
 
+    function partitionVaultsForList(vaultList) {
+        const workspaceVaults = [];
+        const ssdMap = new Map();
+        (vaultList || []).forEach(vault => {
+            if (vault && vault.is_portable && vault.is_permanent === false) {
+                const ssdName = (vault.volume_label || 'External Drive').trim();
+                if (!ssdMap.has(ssdName)) ssdMap.set(ssdName, []);
+                ssdMap.get(ssdName).push(vault);
+            } else if (vault) {
+                workspaceVaults.push(vault);
+            }
+        });
+        return { workspaceVaults, ssdGroups: Array.from(ssdMap.entries()) };
+    }
+
     function renderSidebar() {
         const showAll = state.selectedVaultId === null && state.selectedPlaylistId === null;
         if (sidebarVaultList) {
             sidebarVaultList.replaceChildren();
-            const addSidebarVault = (value, label, selected, vaultObj = null) => {
+            const addSidebarVault = (value, label, selected, vaultObj = null, { isTransientSsd = false } = {}) => {
                 const isOffline = Boolean(vaultObj && vaultObj.online === false);
                 const item = document.createElement('button');
                 item.type = 'button';
@@ -5491,6 +6069,9 @@ function initializeGaiaLibrary() {
                 if (isOffline) {
                     const vol = vaultObj?.volume_label ? ` (${vaultObj.volume_label})` : '';
                     item.title = `Offline${vol} — read-only cached view`;
+                } else if (isTransientSsd) {
+                    const vol = vaultObj?.volume_label || 'External Drive';
+                    item.title = `Connected on "${vol}" (temporary SSD view — save as permanent cache in Reconciler to keep offline)`;
                 }
                 const text = document.createElement('span');
                 text.className = 'sidebar-nav-item-label';
@@ -5501,79 +6082,100 @@ function initializeGaiaLibrary() {
                     badge.className = 'vault-offline-badge';
                     badge.textContent = 'Offline';
                     item.appendChild(badge);
+                } else if (isTransientSsd) {
+                    const badge = document.createElement('span');
+                    badge.className = 'vault-ssd-badge';
+                    badge.textContent = 'SSD';
+                    item.appendChild(badge);
                 }
                 item.addEventListener('click', () => selectVaultOption(value));
                 sidebarVaultList.appendChild(item);
             };
 
-            addSidebarVault(null, 'Show all', showAll);
-            state.vaults.forEach(vault => {
-                const isSelectedVault = state.selectedPlaylistId === null && vault.id === state.selectedVaultId;
-                addSidebarVault(vault.id, vault.name, isSelectedVault, vault);
-
+            const renderVaultTree = (vault, isSelectedVault) => {
                 const mirrors = Array.isArray(vault.mirrors) ? vault.mirrors : [];
                 const topFolders = isSelectedVault
                     ? state.items.filter(item => Number(item.vault_id) === Number(vault.id) && (typeIsContainer(item.type) || item.type === 'folder' || item.type === 'collection'))
                     : [];
-                if (mirrors.length > 0 || topFolders.length > 0) {
-                    const tree = document.createElement('div');
-                    tree.className = 'sidebar-vault-tree';
-                    const mirrorRootIds = new Set(mirrors.map(m => Number(m.root_item_id)).filter(Boolean));
-                    mirrors.forEach(mirror => {
+                if (mirrors.length === 0 && topFolders.length === 0) return;
+
+                const tree = document.createElement('div');
+                tree.className = 'sidebar-vault-tree';
+                const mirrorRootIds = new Set(mirrors.map(m => Number(m.root_item_id)).filter(Boolean));
+                mirrors.forEach(mirror => {
+                    const btn = document.createElement('button');
+                    btn.type = 'button';
+                    btn.className = `sidebar-folder-item${mirror.mirror_mode === 'reference_1to1' ? ' is-referenced' : ''}`;
+                    btn.title = `${mirror.source_path} (${mirror.mirror_mode === 'distill_copy' ? 'Distill & Copy' : '1-1 Reference'})`;
+                    const labelSpan = document.createElement('span');
+                    labelSpan.className = 'sidebar-folder-label';
+                    labelSpan.textContent = mirror.target_folder_path || filename(mirror.source_path);
+                    const badgeSpan = document.createElement('span');
+                    badgeSpan.className = 'sidebar-mirror-badge';
+                    badgeSpan.textContent = '⇄';
+                    btn.append(labelSpan, badgeSpan);
+                    btn.addEventListener('click', event => {
+                        event.stopPropagation();
+                        if (state.selectedVaultId !== vault.id || state.selectedPlaylistId !== null) {
+                            selectVaultOption(vault.id);
+                        }
+                        if (mirror.root_item_id) {
+                            state.expandedCollections.add(String(mirror.root_item_id));
+                            renderAssets();
+                            scrollToEntryOrItem({ itemId: mirror.root_item_id, highlight: true });
+                        }
+                    });
+                    tree.appendChild(btn);
+                });
+
+                topFolders
+                    .filter(folder => !mirrorRootIds.has(Number(folder.id)))
+                    .slice(0, 20)
+                    .forEach(folder => {
                         const btn = document.createElement('button');
                         btn.type = 'button';
-                        btn.className = `sidebar-folder-item${mirror.mirror_mode === 'reference_1to1' ? ' is-referenced' : ''}`;
-                        btn.title = `${mirror.source_path} (${mirror.mirror_mode === 'distill_copy' ? 'Distill & Copy' : '1-1 Reference'})`;
+                        const isRef = String(folder.storage_mode || '').toLowerCase() === 'external_reference';
+                        btn.className = `sidebar-folder-item${isRef ? ' is-referenced' : ''}`;
+                        btn.title = folder.title || filename(folder.absolute_path);
                         const labelSpan = document.createElement('span');
                         labelSpan.className = 'sidebar-folder-label';
-                        labelSpan.textContent = mirror.target_folder_path || filename(mirror.source_path);
-                        const badgeSpan = document.createElement('span');
-                        badgeSpan.className = 'sidebar-mirror-badge';
-                        badgeSpan.textContent = '⇄';
-                        btn.append(labelSpan, badgeSpan);
+                        labelSpan.textContent = folder.title || filename(folder.absolute_path);
+                        btn.appendChild(labelSpan);
                         btn.addEventListener('click', event => {
                             event.stopPropagation();
-                            if (state.selectedVaultId !== vault.id || state.selectedPlaylistId !== null) {
-                                selectVaultOption(vault.id);
+                            const idStr = String(folder.id);
+                            if (state.expandedCollections.has(idStr)) {
+                                state.expandedCollections.delete(idStr);
+                            } else {
+                                state.expandedCollections.add(idStr);
+                                if (typeIsProject(folder.type)) loadProjectReferencedItems(folder.id);
                             }
-                            if (mirror.root_item_id) {
-                                state.expandedCollections.add(String(mirror.root_item_id));
-                                renderAssets();
-                                scrollToEntryOrItem({ itemId: mirror.root_item_id, highlight: true });
-                            }
+                            renderAssets();
+                            scrollToEntryOrItem({ itemId: folder.id, highlight: true });
                         });
                         tree.appendChild(btn);
                     });
+                sidebarVaultList.appendChild(tree);
+            };
 
-                    topFolders
-                        .filter(folder => !mirrorRootIds.has(Number(folder.id)))
-                        .slice(0, 20)
-                        .forEach(folder => {
-                            const btn = document.createElement('button');
-                            btn.type = 'button';
-                            const isRef = String(folder.storage_mode || '').toLowerCase() === 'external_reference';
-                            btn.className = `sidebar-folder-item${isRef ? ' is-referenced' : ''}`;
-                            btn.title = folder.title || filename(folder.absolute_path);
-                            const labelSpan = document.createElement('span');
-                            labelSpan.className = 'sidebar-folder-label';
-                            labelSpan.textContent = folder.title || filename(folder.absolute_path);
-                            btn.appendChild(labelSpan);
-                            btn.addEventListener('click', event => {
-                                event.stopPropagation();
-                                const idStr = String(folder.id);
-                                if (state.expandedCollections.has(idStr)) {
-                                    state.expandedCollections.delete(idStr);
-                                } else {
-                                    state.expandedCollections.add(idStr);
-                                    if (typeIsProject(folder.type)) loadProjectReferencedItems(folder.id);
-                                }
-                                renderAssets();
-                                scrollToEntryOrItem({ itemId: folder.id, highlight: true });
-                            });
-                            tree.appendChild(btn);
-                        });
-                    sidebarVaultList.appendChild(tree);
-                }
+            const { workspaceVaults, ssdGroups } = partitionVaultsForList(state.vaults);
+            addSidebarVault(null, 'Show all', showAll);
+            workspaceVaults.forEach(vault => {
+                const isSelectedVault = state.selectedPlaylistId === null && vault.id === state.selectedVaultId;
+                addSidebarVault(vault.id, vault.name, isSelectedVault, vault);
+                renderVaultTree(vault, isSelectedVault);
+            });
+            ssdGroups.forEach(([ssdName, ssdVaults]) => {
+                const header = document.createElement('div');
+                header.className = 'sidebar-ssd-group-label';
+                header.textContent = ssdName;
+                header.title = `Connected drive: ${ssdName}`;
+                sidebarVaultList.appendChild(header);
+                ssdVaults.forEach(vault => {
+                    const isSelectedVault = state.selectedPlaylistId === null && vault.id === state.selectedVaultId;
+                    addSidebarVault(vault.id, vault.name, isSelectedVault, vault, { isTransientSsd: true });
+                    renderVaultTree(vault, isSelectedVault);
+                });
             });
         }
 
@@ -5646,8 +6248,9 @@ function initializeGaiaLibrary() {
                 : (state.vaults.length <= 1 ? 'The last vault cannot be deleted' : 'Delete active vault');
         }
         if (vaultMenuDetachButton) {
-            const canDetach = Boolean(activeVault && activeVault.is_portable && state.vaults.length > 1);
-            vaultMenuDetachButton.classList.toggle('hidden', !activeVault?.is_portable);
+            const isPermanentPortable = Boolean(activeVault && activeVault.is_portable && activeVault.is_permanent !== false);
+            const canDetach = Boolean(isPermanentPortable && state.vaults.length > 1);
+            vaultMenuDetachButton.classList.toggle('hidden', !isPermanentPortable);
             vaultMenuDetachButton.disabled = !canDetach;
         }
         if (vaultMenuOptionsButton) vaultMenuOptionsButton.disabled = !activeVault;
@@ -5659,7 +6262,7 @@ function initializeGaiaLibrary() {
 
         if (!vaultMenuList) return;
         vaultMenuList.replaceChildren();
-        const addOption = (value, label, selected, vaultObj = null) => {
+        const addOption = (value, label, selected, vaultObj = null, { isTransientSsd = false } = {}) => {
             const isOffline = Boolean(vaultObj && vaultObj.online === false);
             const option = document.createElement('button');
             option.type = 'button';
@@ -5674,6 +6277,11 @@ function initializeGaiaLibrary() {
                 badge.className = 'vault-offline-badge';
                 badge.textContent = 'Offline';
                 option.append(badge);
+            } else if (isTransientSsd) {
+                const badge = document.createElement('span');
+                badge.className = 'vault-ssd-badge';
+                badge.textContent = 'SSD';
+                option.append(badge);
             }
             option.addEventListener('click', event => {
                 event.stopPropagation();
@@ -5683,14 +6291,26 @@ function initializeGaiaLibrary() {
             vaultMenuList.appendChild(option);
         };
 
+        const { workspaceVaults, ssdGroups } = partitionVaultsForList(state.vaults);
         addOption(null, 'Show all', showAll);
-        if (state.vaults.length) {
+        if (workspaceVaults.length) {
             const divider = document.createElement('div');
             divider.className = 'vault-menu-divider sin-menu-divider';
             divider.setAttribute('aria-hidden', 'true');
             vaultMenuList.appendChild(divider);
         }
-        state.vaults.forEach(vault => addOption(vault.id, vault.name, state.selectedPlaylistId === null && vault.id === state.selectedVaultId, vault));
+        workspaceVaults.forEach(vault => addOption(vault.id, vault.name, state.selectedPlaylistId === null && vault.id === state.selectedVaultId, vault));
+        ssdGroups.forEach(([ssdName, ssdVaults]) => {
+            const divider = document.createElement('div');
+            divider.className = 'vault-menu-divider sin-menu-divider';
+            divider.setAttribute('aria-hidden', 'true');
+            vaultMenuList.appendChild(divider);
+            const header = document.createElement('div');
+            header.className = 'vault-menu-ssd-header';
+            header.textContent = ssdName;
+            vaultMenuList.appendChild(header);
+            ssdVaults.forEach(vault => addOption(vault.id, vault.name, state.selectedPlaylistId === null && vault.id === state.selectedVaultId, vault, { isTransientSsd: true }));
+        });
     }
 
     function renderVaultDialogMirrors() {
@@ -6740,67 +7360,7 @@ function initializeGaiaLibrary() {
     });
     playlistForm?.addEventListener('submit', handlePlaylistFormSubmit);
 
-    listHeader?.addEventListener('click', event => {
-        if (event.target.closest('.column-resizer') || event.target.closest('.header-settings-toggle')) return;
-        const cell = event.target.closest('.row-header-cell');
-        const field = cell?.dataset.column;
-        if (!field || !MAIN_COLUMN_DEFINITIONS[field]) return;
-        if (state.sortField === field) {
-            state.sortDirection = state.sortDirection === 'asc' ? 'desc' : 'asc';
-        } else {
-            state.sortField = field;
-            state.sortDirection = NUMERIC_SORT_FIELDS.has(field) ? 'desc' : 'asc';
-        }
-        renderMainHeader();
-        renderAssets();
-        scheduleSaveLastPosition();
-    });
-    listHeader?.addEventListener('contextmenu', event => {
-        event.preventDefault();
-        openColumnMenu(event.clientX, event.clientY);
-    });
-    listHeader?.addEventListener('dragstart', event => {
-        const cell = event.target.closest('.row-header-cell');
-        if (!cell || !event.dataTransfer) return;
-        event.dataTransfer.effectAllowed = 'move';
-        event.dataTransfer.setData('text/plain', cell.dataset.column || '');
-        cell.classList.add('is-dragging');
-    });
-    listHeader?.addEventListener('dragover', event => {
-        const target = event.target.closest('.row-header-cell');
-        const sourceField = Array.from(event.dataTransfer?.types || []).includes('text/plain')
-            ? event.dataTransfer.getData('text/plain')
-            : '';
-        if (!target || !sourceField || target.dataset.column === sourceField) return;
-        event.preventDefault();
-        clearHeaderDropIndicators();
-        const placeAfter = event.clientX >= target.getBoundingClientRect().left + target.offsetWidth / 2;
-        target.classList.add(placeAfter ? 'drop-after' : 'drop-before');
-    });
-    listHeader?.addEventListener('drop', event => {
-        const target = event.target.closest('.row-header-cell');
-        const sourceField = event.dataTransfer?.getData('text/plain');
-        if (!target || !sourceField || target.dataset.column === sourceField) return;
-        event.preventDefault();
-        const placeAfter = event.clientX >= target.getBoundingClientRect().left + target.offsetWidth / 2;
-        clearHeaderDropIndicators();
-        reorderMainColumn(sourceField, target.dataset.column, placeAfter);
-    });
-    listHeader?.addEventListener('dragend', clearHeaderDropIndicators);
-    listHeader?.addEventListener('pointerdown', event => {
-        const resizer = event.target.closest('.column-resizer');
-        if (!resizer) return;
-        const field = resizer.dataset.column;
-        if (!field || !MAIN_COLUMN_DEFINITIONS[field]) return;
-        state.columnResize = {
-            field,
-            startX: event.clientX,
-            startWidth: Number(state.mainColumnWidths[field] || MAIN_COLUMN_DEFINITIONS[field].width),
-        };
-        document.body.classList.add('resizing-column');
-        event.preventDefault();
-        event.stopPropagation();
-    });
+    bindColumnHeaderEvents(listHeader);
     document.addEventListener('pointermove', handleColumnResizeMove);
     document.addEventListener('pointerup', finishColumnResize);
     document.addEventListener('pointercancel', finishColumnResize);
@@ -6808,7 +7368,12 @@ function initializeGaiaLibrary() {
         const checkbox = event.target.closest('input[data-column]');
         const field = checkbox?.dataset.column;
         if (!checkbox || !field || field === 'name') return;
-        checkbox.checked ? state.mainVisibleColumns.add(field) : state.mainVisibleColumns.delete(field);
+        if (checkbox.checked) {
+            state.mainVisibleColumns.add(field);
+        } else {
+            state.mainVisibleColumns.delete(field);
+            state.sortStore.clearField(field);
+        }
         saveMainColumnPreferences();
         renderColumnMenu();
         renderMainHeader();
@@ -6816,7 +7381,7 @@ function initializeGaiaLibrary() {
         scheduleSaveLastPosition();
     });
     document.addEventListener('click', event => {
-        if (columnMenu && !columnMenu.contains(event.target) && !listHeader?.contains(event.target)) closeColumnMenu();
+        if (columnMenu && !columnMenu.contains(event.target) && !event.target.closest('.row-header')) closeColumnMenu();
     });
     filterStatus?.addEventListener('scroll', () => {
         if (assetList && assetList.scrollLeft !== filterStatus.scrollLeft) {
@@ -7809,7 +8374,7 @@ function initializeGaiaLibrary() {
         if (!types) return false;
         const typesList = Array.from(types).map(t => String(t).toLowerCase());
         const hasFiles = typesList.includes('files');
-        const isInternal = state.isDraggingItem || typesList.includes('application/x-gaia-item-ids');
+        const isInternal = state.isDraggingItem || Boolean(state.columnDrag) || typesList.includes('application/x-gaia-item-ids') || typesList.includes(COLUMN_DRAG_MIME);
         return hasFiles && !isInternal;
     }
 
@@ -7847,6 +8412,7 @@ function initializeGaiaLibrary() {
 
     window.addEventListener('dragend', () => {
         state.isDraggingItem = false;
+        clearHeaderDragState();
         stopDragAutoScroll();
         clearDropIndicators();
         hideDropOverlay();
@@ -7897,7 +8463,7 @@ function initializeGaiaLibrary() {
         }
     });
     assetList?.addEventListener('contextmenu', event => {
-        if (event.target.closest('.asset-row')) return;
+        if (event.target.closest('.asset-row, .row-header')) return;
         event.preventDefault();
         state.contextEntry = null;
         renderContextMenu();

@@ -61,6 +61,188 @@ PROJECT_DOCUMENT_FILENAME = "project.json"
 _KEEP_EDITOR_STATE = object()
 _KEEP_SESSION = object()
 _KEEP_CHECKPOINTS = object()
+_KEEP_HISTORY = object()
+
+MAX_RECENT_EDITS = 50
+MAX_SAVE_LOG = 30
+
+
+def empty_project_history() -> dict[str, Any]:
+    return {
+        "last_edited_at": None,
+        "last_saved_at": None,
+        "edit_count_total": 0,
+        "recent_edits": [],
+        "save_log": [],
+    }
+
+
+def _clean_history_text(value: Any, max_len: int = 120) -> str:
+    return str(value or "").strip()[:max_len]
+
+
+def normalize_project_history(raw: Any) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        return empty_project_history()
+
+    last_edited_at = raw.get("last_edited_at")
+    last_saved_at = raw.get("last_saved_at")
+    try:
+        edit_count_total = max(0, int(raw.get("edit_count_total") or 0))
+    except (TypeError, ValueError):
+        edit_count_total = 0
+
+    recent_edits: list[dict[str, Any]] = []
+    seen_edit_ids: set[str] = set()
+    raw_edits = raw.get("recent_edits")
+    if isinstance(raw_edits, list):
+        for entry in raw_edits[-MAX_RECENT_EDITS:]:
+            if not isinstance(entry, dict):
+                continue
+            at = _clean_history_text(entry.get("at"), 64)
+            label = _clean_history_text(entry.get("label"), 140)
+            if not at or not label:
+                continue
+            eid = _clean_history_text(entry.get("id"), 64) or f"ed-{len(recent_edits)}-{at}"
+            if eid in seen_edit_ids:
+                continue
+            seen_edit_ids.add(eid)
+            cleaned_entry: dict[str, Any] = {
+                "id": eid,
+                "at": at,
+                "label": label,
+                "category": _clean_history_text(entry.get("category") or "param", 32) or "param",
+            }
+            target = _clean_history_text(entry.get("target"), 80)
+            if target:
+                cleaned_entry["target"] = target
+            recent_edits.append(cleaned_entry)
+
+    save_log: list[dict[str, Any]] = []
+    raw_saves = raw.get("save_log")
+    if isinstance(raw_saves, list):
+        for entry in raw_saves[-MAX_SAVE_LOG:]:
+            if not isinstance(entry, dict):
+                continue
+            at = _clean_history_text(entry.get("at"), 64)
+            if not at:
+                continue
+            try:
+                edits_count = max(0, int(entry.get("edits_since_last_save") or 0))
+            except (TypeError, ValueError):
+                edits_count = 0
+            cleaned_save: dict[str, Any] = {
+                "at": at,
+                "source": _clean_history_text(entry.get("source") or "sin", 32) or "sin",
+                "edits_since_last_save": edits_count,
+            }
+            summary = _clean_history_text(entry.get("summary"), 160)
+            if summary:
+                cleaned_save["summary"] = summary
+            save_log.append(cleaned_save)
+
+    return {
+        "last_edited_at": _clean_history_text(last_edited_at, 64) or None,
+        "last_saved_at": _clean_history_text(last_saved_at, 64) or None,
+        "edit_count_total": max(edit_count_total, len(recent_edits)),
+        "recent_edits": recent_edits[-MAX_RECENT_EDITS:],
+        "save_log": save_log[-MAX_SAVE_LOG:],
+    }
+
+
+def read_project_history(project: models.ProjectItem) -> dict[str, Any]:
+    """Read the bounded project edit/save history metadata from project.json."""
+    doc = read_project_manifest(project)
+    history = normalize_project_history(doc.get("history"))
+    if not history["last_saved_at"] and isinstance(doc.get("updated_at"), str) and doc.get("updated_at"):
+        history["last_saved_at"] = doc["updated_at"]
+    return history
+
+
+def merge_project_history_on_save(
+    existing_raw: Any,
+    incoming_raw: Any,
+    *,
+    saved_at: str,
+    source: str = "sin",
+    fallback_summary: str | None = None,
+) -> dict[str, Any]:
+    """Merge incoming edit metadata with persisted history and append one bounded save_log entry."""
+    existing = normalize_project_history(existing_raw)
+    incoming = incoming_raw if isinstance(incoming_raw, dict) else {}
+
+    existing_by_id = {e["id"]: e for e in existing["recent_edits"]}
+    merged_edits = list(existing["recent_edits"])
+    new_edits_added = 0
+    for raw_entry in incoming.get("recent_edits") or []:
+        if not isinstance(raw_entry, dict):
+            continue
+        at = _clean_history_text(raw_entry.get("at"), 64)
+        label = _clean_history_text(raw_entry.get("label"), 140)
+        if not at or not label:
+            continue
+        eid = _clean_history_text(raw_entry.get("id"), 64) or f"ed-{at}-{label[:24]}"
+        cleaned: dict[str, Any] = {
+            "id": eid,
+            "at": at,
+            "label": label,
+            "category": _clean_history_text(raw_entry.get("category") or "param", 32) or "param",
+        }
+        target = _clean_history_text(raw_entry.get("target"), 80)
+        if target:
+            cleaned["target"] = target
+        if eid in existing_by_id:
+            # Update in-place in case a coalesced edit changed its final value/timestamp
+            idx = next((i for i, item in enumerate(merged_edits) if item["id"] == eid), -1)
+            if idx >= 0:
+                merged_edits[idx] = cleaned
+            existing_by_id[eid] = cleaned
+        else:
+            existing_by_id[eid] = cleaned
+            merged_edits.append(cleaned)
+            new_edits_added += 1
+
+    merged_edits.sort(key=lambda item: item.get("at") or "")
+    merged_edits = merged_edits[-MAX_RECENT_EDITS:]
+
+    incoming_last_edit = _clean_history_text(incoming.get("last_edited_at"), 64) or None
+    candidates = [t for t in (existing["last_edited_at"], incoming_last_edit) if t]
+    if merged_edits:
+        candidates.append(merged_edits[-1]["at"])
+    last_edited_at = max(candidates) if candidates else saved_at
+
+    try:
+        edits_since_last_save = max(0, int(incoming.get("edits_since_last_save")))
+    except (TypeError, ValueError):
+        edits_since_last_save = new_edits_added
+
+    summary = _clean_history_text(incoming.get("save_summary") or fallback_summary, 160)
+    if not summary and edits_since_last_save > 0 and merged_edits:
+        tail_labels = [e["label"] for e in merged_edits[-min(3, edits_since_last_save):]]
+        summary = " · ".join(tail_labels)[:160]
+
+    save_entry: dict[str, Any] = {
+        "at": saved_at,
+        "source": _clean_history_text(source, 32) or "sin",
+        "edits_since_last_save": edits_since_last_save,
+    }
+    if summary:
+        save_entry["summary"] = summary
+
+    save_log = [*existing["save_log"], save_entry][-MAX_SAVE_LOG:]
+    edit_count_total = max(
+        existing["edit_count_total"] + new_edits_added,
+        int(incoming.get("edit_count_total") or 0) if str(incoming.get("edit_count_total") or "").isdigit() else 0,
+        len(merged_edits),
+    )
+
+    return {
+        "last_edited_at": last_edited_at,
+        "last_saved_at": saved_at,
+        "edit_count_total": edit_count_total,
+        "recent_edits": merged_edits,
+        "save_log": save_log,
+    }
 
 
 def checkpoints_dir(project: models.ProjectItem) -> Path:
@@ -467,6 +649,7 @@ def sync_project_manifest(
     editor_state: Any = _KEEP_EDITOR_STATE,
     editor_session: Any = _KEEP_SESSION,
     checkpoints: Any = _KEEP_CHECKPOINTS,
+    history: Any = _KEEP_HISTORY,
     commit: bool = True,
 ) -> dict[str, Any]:
     """Atomically refresh the compact manifest from canonical project rows."""
@@ -488,6 +671,7 @@ def sync_project_manifest(
             editor_state=editor_state,
             editor_session=editor_session,
             checkpoints=checkpoints,
+            history=history,
             commit=commit,
         )
 
@@ -502,6 +686,7 @@ def _sync_project_manifest_locked(
     editor_state: Any = _KEEP_EDITOR_STATE,
     editor_session: Any = _KEEP_SESSION,
     checkpoints: Any = _KEEP_CHECKPOINTS,
+    history: Any = _KEEP_HISTORY,
     commit: bool = True,
 ) -> dict[str, Any]:
     existing_doc = _read_document(manifest_path(project)) or {}
@@ -541,6 +726,15 @@ def _sync_project_manifest_locked(
     else:
         checkpoint_list = []
 
+    if history is not _KEEP_HISTORY:
+        history_doc = normalize_project_history(history)
+    elif isinstance(existing_doc.get("history"), dict):
+        history_doc = normalize_project_history(existing_doc["history"])
+    else:
+        history_doc = empty_project_history()
+        if isinstance(existing_doc.get("updated_at"), str) and existing_doc.get("updated_at"):
+            history_doc["last_saved_at"] = existing_doc["updated_at"]
+
     _remove_legacy_editor_item(db, project, canonical_path)
     _remove_legacy_editor_item(db, project, legacy_path)
     _drop_placeholder_metadata(db, project.id)
@@ -561,6 +755,7 @@ def _sync_project_manifest_locked(
         "updated_at": datetime.now(timezone.utc).isoformat(),
         "session": session_doc,
         "checkpoints": checkpoint_list,
+        "history": history_doc,
         "references": references,
     }
 

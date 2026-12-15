@@ -9,7 +9,7 @@
     <link rel="stylesheet" href="/packages/ui/src/controls.css">
     <link rel="stylesheet" href="/packages/ui/src/menu.css">
     <link rel="stylesheet" href="/packages/ui/src/transport.css">
-    <link rel="stylesheet" href="/static/styles.css?v=73">
+    <link rel="stylesheet" href="/static/styles.css?v=75">
     <link rel="stylesheet" href="/static/menu-system.css?v=2">
 </head>
 
@@ -293,15 +293,15 @@
                         <div class="asset-list-toolbar">
                             <span id="library-summary" class="summary" aria-live="polite">Loading assets…</span>
                             <button id="toggle-filters" class="secondary toolbar-icon-button" type="button"
-                                title="Hide filters" aria-label="Hide filters" aria-controls="filter-controls"
-                                aria-expanded="true">
+                                title="Show filters" aria-label="Show filters" aria-controls="filter-controls"
+                                aria-expanded="false">
                                 <svg class="toolbar-filter-icon" viewBox="0 0 24 24" aria-hidden="true">
                                     <path d="M4 6h16l-6.2 7v4.7l-3.6 1.8V13z"></path>
                                 </svg>
                             </button>
                         </div>
                         <div id="library-filters" class="filter-bar" aria-label="Library filters">
-                            <div id="filter-controls" class="filter-controls">
+                            <div id="filter-controls" class="filter-controls hidden">
                                 <div class="filter-primary-row">
                                     <div class="filter-row">
                                         <span class="filter-row-label">Types</span>
@@ -382,6 +382,8 @@
                     <div class="media-editor-title-row">
                         <strong id="media-editor-title">No media</strong>
                         <span id="editor-mode-pill" class="editor-mode-pill">Idle</span>
+                        <button id="editor-history-badge" class="editor-history-badge hidden" type="button"
+                            aria-haspopup="true" aria-expanded="false" title="Edit & save history"></button>
                         <span id="media-editor-detail" class="media-editor-detail hidden"></span>
                     </div>
                 </div>
@@ -770,6 +772,13 @@
                 <div id="vault-sync-summary-banner" class="vault-sync-summary-banner">
                     <span id="vault-sync-summary-text">Scanning vault folders…</span>
                 </div>
+                <div id="sync-portable-cache-section" class="sync-section sync-portable-cache-section hidden">
+                    <div class="sync-section-header">
+                        <span class="sync-section-badge portable">SSD Cache</span>
+                        <h3>Portable Vault Image Cache</h3>
+                    </div>
+                    <div id="sync-portable-cache-list" class="sync-items-list"></div>
+                </div>
                 <div id="vault-sync-sections" class="vault-sync-sections">
                     <div id="sync-mirrors-section" class="sync-section hidden">
                         <div class="sync-section-header">
@@ -1114,13 +1123,15 @@
 
     <div id="gaia-activity-toast" class="gaia-activity-toast hidden" role="status" aria-live="polite"></div>
 
-    <script type="module" src="/packages/gaia-catalog-client/src/catalog-store.js?v=3"></script>
-    <script type="module" src="/static/audio-preview.js?v=4"></script>
-    <script type="module" src="/static/editor/bootstrap.js?v=10"></script>
+    <script type="module" src="/packages/gaia-catalog-client/src/catalog-store.js?v=4"></script>
+    <script src="/static/preview-version-utils.js?v=1"></script>
+    <script type="module" src="/static/audio-preview.js?v=5"></script>
+    <script type="module" src="/static/editor/bootstrap.js?v=11"></script>
     <script src="/static/virtual-list.js?v=2"></script>
-    <script src="/static/vault-reconciler.js?v=4"></script>
+    <script src="/static/vault-reconciler.js?v=6"></script>
     <script src="/static/import-wizard.js?v=6"></script>
-    <script src="/static/app.js?v=100"></script>
+    <script src="/static/table-columns.js?v=1"></script>
+    <script src="/static/app.js?v=104"></script>
 </body>
 
 </html>

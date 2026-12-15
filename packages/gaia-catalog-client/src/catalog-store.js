@@ -11,7 +11,7 @@
 const IDB_NAME = 'gaia_catalog_cache_v1';
 const IDB_STORE = 'snapshots';
 const SCHEMA_VERSION = 'gaia-catalog-v2';
-const CACHE_FORMAT_VERSION = 4;
+const CACHE_FORMAT_VERSION = 6;
 const CONTAINER_TYPES = new Set(['folder', 'collection', 'multitrack', 'zoom_h4', 'project']);
 
 function effectiveCatalogType(item) {
@@ -135,6 +135,7 @@ function unpackRow(row, tagsMap) {
     const tagIds = Array.isArray(row[20]) ? row[20] : [];
     const audioMeta = row[21] && typeof row[21] === 'object' ? row[21] : null;
     const extra = row[22] && typeof row[22] === 'object' ? row[22] : null;
+    const rating = row[23] === null || row[23] === undefined ? null : Number(row[23]);
 
     const tags = tagIds.length
         ? tagIds.map((tid) => tagsMap[String(tid)]).filter(Boolean)
@@ -174,6 +175,7 @@ function unpackRow(row, tagsMap) {
         key,
         is_loop: isLoop,
         duration_seconds: durationSeconds,
+        rating: Number.isFinite(rating) ? rating : null,
         source_kind: sourceKind,
         source_path: sourcePath,
         project_kind: projectKind,
@@ -284,7 +286,14 @@ export class GaiaCatalogStore {
     async boot({ connectEvents = true } = {}) {
         // 1. Instant warm hydrate from IndexedDB (< 20ms)
         const cached = await idbGet(this.cacheKey);
-        if (cached && cached.schema === SCHEMA_VERSION && cached.cacheFormat === CACHE_FORMAT_VERSION && Array.isArray(cached.rows)) {
+        if (
+            cached
+            && cached.schema === SCHEMA_VERSION
+            && cached.cacheFormat === CACHE_FORMAT_VERSION
+            && Array.isArray(cached.columns)
+            && cached.columns.includes('rating')
+            && Array.isArray(cached.rows)
+        ) {
             this._loadSnapshotData(cached, { persist: false });
             this._emit({ source: 'idb', rev: this.rev, changedProjectIds: [] });
         }
@@ -368,7 +377,11 @@ export class GaiaCatalogStore {
                 const resp = await fetch(`${this.apiBase}/catalog/delta?since_rev=${encodeURIComponent(this.rev)}`);
                 if (!resp.ok) throw new Error(`Catalog delta failed (${resp.status})`);
                 const delta = await resp.json();
-                if (!delta.full_reload) {
+                const columnsChanged = Array.isArray(delta.columns) && (
+                    delta.columns.length !== this.columns.length
+                    || delta.columns.some((c, i) => c !== this.columns[i])
+                );
+                if (!delta.full_reload && !columnsChanged) {
                     const changed = this._applyDelta(delta);
                     if (changed) {
                         this._schedulePersist();

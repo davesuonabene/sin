@@ -22,6 +22,7 @@ database.migrate_portable_vaults()
 database.migrate_item_residency()
 database.migrate_project_engines()
 database.migrate_track_loudness()
+database.migrate_item_rating()
 database.migrate_folder_aliases()
 database.migrate_items_absolute_path_unique()
 database.migrate_performance_indexes()
@@ -111,7 +112,10 @@ app.mount("/packages", StaticFiles(directory=packages_path), name="packages")
 
 @app.get("/")
 def read_root():
-    return FileResponse(os.path.join(static_path, "index.html"))
+    return FileResponse(
+        os.path.join(static_path, "index.html"),
+        headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+    )
 
 if __name__ == "__main__":
     import uvicorn

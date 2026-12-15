@@ -2474,7 +2474,7 @@ export abstract class BaseNode extends LGraphNode {
                 this.normalizeInputs();
             });
         }
-        if (typeof window !== 'undefined') {
+        if (this.graph && typeof window !== 'undefined') {
             window.dispatchEvent(new CustomEvent('graph-connections-changed'));
         }
     }

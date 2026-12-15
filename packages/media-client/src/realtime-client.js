@@ -362,7 +362,7 @@ export class RealtimeAudioClient {
         }, 15000, signal);
     }
 
-    previewItem(itemId, { play = true, signal = null } = {}) {
+    previewItem(itemId, { play = true, seekSec = 0, signal = null } = {}) {
         if (!this.available) return Promise.resolve({ ok: false, error: 'Realtime engine unavailable' });
         if (play) {
             if (!this._selfPlaying) this._claimTransport();
@@ -374,10 +374,11 @@ export class RealtimeAudioClient {
             type: 'preview_item',
             item_id: Number(itemId),
             play: Boolean(play),
+            seek_sec: Math.max(0, Number(seekSec) || 0),
         }, 5000, signal);
     }
 
-    previewFile(filepath, { play = true, computePeaks = false, peakColumns = 512, signal = null } = {}) {
+    previewFile(filepath, { play = true, seekSec = 0, computePeaks = false, peakColumns = 512, signal = null } = {}) {
         if (!this.available) return Promise.resolve({ ok: false, error: 'Realtime engine unavailable' });
         if (play) {
             if (!this._selfPlaying) this._claimTransport();
@@ -389,6 +390,7 @@ export class RealtimeAudioClient {
             type: 'preview_file',
             filepath: String(filepath || ''),
             play: Boolean(play),
+            seek_sec: Math.max(0, Number(seekSec) || 0),
             compute_peaks: Boolean(computePeaks),
             peak_columns: Number(peakColumns),
         }, 5000, signal);

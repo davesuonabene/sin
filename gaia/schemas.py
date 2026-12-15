@@ -23,6 +23,7 @@ class ItemBase(BaseModel):
     parent_id: Optional[int] = None
     storage_mode: Literal["managed", "external_reference"] = "managed"
     availability: Literal["pending", "transferring", "ready", "available", "missing", "failed"] = "ready"
+    rating: Optional[float] = None
     attributes: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("availability", mode="before")
@@ -57,6 +58,7 @@ class ItemUpdate(BaseModel):
     lufs_median: Optional[float] = None
     true_peak_dbtp: Optional[float] = None
     loudness_file_hash: Optional[str] = None
+    rating: Optional[float] = None
     attributes: Optional[dict[str, Any]] = None
     tags: Optional[List[str]] = None
 
@@ -84,6 +86,7 @@ class CollectionContentUpdate(BaseModel):
     bpm: Optional[int] = None
     key: Optional[str] = None
     is_loop: Optional[bool] = None
+    rating: Optional[float] = None
     tags: Optional[List[str]] = None
 
 
@@ -152,6 +155,7 @@ class CollectionContent(BaseModel):
     lufs_momentary_max: Optional[float] = None
     lufs_median: Optional[float] = None
     true_peak_dbtp: Optional[float] = None
+    rating: Optional[float] = None
     tags: List[str] = Field(default_factory=list)
     streamable: bool = False
     child_id: Optional[int] = None
@@ -182,6 +186,7 @@ class ItemSummary(BaseModel):
     parent_id: Optional[int] = None
     storage_mode: Literal["managed", "external_reference"] = "managed"
     availability: Literal["pending", "transferring", "ready", "available", "missing", "failed"] = "ready"
+    rating: Optional[float] = None
     attributes: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("availability", mode="before")
@@ -212,6 +217,7 @@ class ItemSummary(BaseModel):
     lufs_momentary_max: Optional[float] = None
     lufs_median: Optional[float] = None
     true_peak_dbtp: Optional[float] = None
+    rating: Optional[float] = None
     source_kind: Optional[str] = None
     source_path: Optional[str] = None
     project_kind: Optional[str] = None
@@ -696,6 +702,7 @@ class VaultUpdate(BaseModel):
     description: Optional[str] = None
     preview: Literal["quick", "lazy", "hidden"] = "quick"
     is_portable: Optional[bool] = None
+    is_permanent: Optional[bool] = None
 
 
 class VaultMigrate(BaseModel):
@@ -706,10 +713,15 @@ class VaultAttach(BaseModel):
     path: str
     name: Optional[str] = None
     preview: Literal["quick", "lazy", "hidden"] = "quick"
+    is_permanent: bool = True
 
 
 class VaultRelocate(BaseModel):
     path: str
+
+
+class VaultPortableCacheRequest(BaseModel):
+    permanent: bool = True
 
 
 class Vault(VaultBase):
@@ -718,6 +730,7 @@ class Vault(VaultBase):
     path: str
     root_path: str
     is_portable: bool = False
+    is_permanent: bool = True
     vault_uid: Optional[str] = None
     volume_label: Optional[str] = None
     online: bool = True
@@ -815,6 +828,8 @@ class VaultSyncStatus(BaseModel):
     vault_id: int
     vault_name: str
     in_sync: bool
+    is_portable: bool = False
+    is_permanent: bool = True
     offline: bool = False
     volume_label: Optional[str] = None
     portable_synced: bool = False
@@ -898,6 +913,7 @@ class PlaylistDetail(BaseModel):
 class ProjectSessionSaveRequest(BaseModel):
     engine: str
     data: dict[str, Any] = Field(default_factory=dict)
+    history: Optional[dict[str, Any]] = None
 
 
 class ProjectCheckpointCreateRequest(BaseModel):

@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import re
 import datetime
@@ -309,6 +310,11 @@ def _child_content(
         "lufs_momentary_max": getattr(child, "lufs_momentary_max", None) if getattr(child, "lufs_momentary_max", None) is not None else existing.get("lufs_momentary_max"),
         "lufs_median": getattr(child, "lufs_median", None) if getattr(child, "lufs_median", None) is not None else existing.get("lufs_median"),
         "true_peak_dbtp": getattr(child, "true_peak_dbtp", None) if getattr(child, "true_peak_dbtp", None) is not None else existing.get("true_peak_dbtp"),
+        "rating": (
+            getattr(child, "rating", None)
+            if getattr(child, "rating", None) is not None
+            else existing.get("rating")
+        ) if supports_rating(child) else None,
         "tags": [tag.name for tag in getattr(child, "tags", [])],
         "streamable": child.type in {"audio", "track", "sample", "video"},
         "child_id": child.id,
@@ -593,6 +599,7 @@ def item_summary(item: models.Item, *, content_types=None, content_tags=None, ma
         "lufs_momentary_max": getattr(item, "lufs_momentary_max", None),
         "lufs_median": getattr(item, "lufs_median", None),
         "true_peak_dbtp": getattr(item, "true_peak_dbtp", None),
+        "rating": getattr(item, "rating", None) if supports_rating(item) else None,
         "source_kind": getattr(item, "source_kind", None),
         "source_path": _source_path(item, attributes),
         "project_kind": getattr(item, "project_kind", None),
@@ -918,6 +925,13 @@ def create_item(db: Session, item: schemas.ItemCreate, *, commit: bool = True, f
         if embedded_metadata:
             attributes["audio_metadata"] = embedded_metadata
     db_item.metadata_json = json.dumps(attributes)
+
+    item_rating = getattr(item, "rating", None)
+    if item_rating is not None:
+        is_sample_pack = item.type in {"folder", "collection"} and attributes.get("profile_id") == "sample_pack"
+        if item.type in {"folder", "collection"} and not is_sample_pack:
+            raise ValueError("Folders do not store a rating")
+        db_item.rating = normalize_rating(item_rating)
     
     if hasattr(item, "key") and hasattr(model_class, "key"):
         db_item.key = item.key
@@ -1314,6 +1328,28 @@ def effective_item_type(item: models.Item | None) -> str:
     return raw_type
 
 
+def supports_rating(item_or_type) -> bool:
+    """Return True if the item or logical type supports a user rating (everything except folders)."""
+    if isinstance(item_or_type, str):
+        return item_or_type not in {"folder", "collection"}
+    return effective_item_type(item_or_type) != "folder"
+
+
+def normalize_rating(value: float | int | None) -> float | None:
+    """Validate and quantize a normalized [0.0, 1.0] rating onto 0.1 steps (0..5 stars in 0.5 steps)."""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise ValueError("Rating must be a number between 0.0 and 1.0")
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Rating must be a number between 0.0 and 1.0") from exc
+    if not math.isfinite(numeric) or numeric < 0.0 or numeric > 1.0:
+        raise ValueError("Rating must be between 0.0 and 1.0")
+    return round(round(numeric * 10.0) / 10.0, 1)
+
+
 def reclassify_audio(db: Session, item_id: int, new_type: str):
     """Move an item among the concrete audio, sample, and track types."""
     db_item = get_item(db, item_id)
@@ -1645,15 +1681,18 @@ def reclassify_container(db: Session, item_id: int, target_type: str) -> models.
         .where(models.FolderItem.__table__.c.id == item_id)
         .values(**col_updates)
     )
+    item_updates: dict = {
+        "type": target_db_type,
+        "mime_type": new_mime,
+        "metadata_json": json.dumps(attrs),
+        "updated_at": now,
+    }
+    if target_type == "folder":
+        item_updates["rating"] = None
     db.execute(
         update(models.Item.__table__)
         .where(models.Item.__table__.c.id == item_id)
-        .values(
-            type=target_db_type,
-            mime_type=new_mime,
-            metadata_json=json.dumps(attrs),
-            updated_at=now,
-        )
+        .values(**item_updates)
     )
     db.commit()
     return get_item(db, item_id)
