@@ -50,6 +50,9 @@ export function createTransportController() {
     let customDriver = null;
     let selectedEntryLabel = null;
     let selectedEntryPlayable = false;
+    let selectedPreviewTargets = [];
+    let selectedPreviewActiveTargetId = null;
+    let selectedPreviewDisplayLabel = null;
     let editorOpen = false;
     let seeking = false;
     let seekStartedPlaying = false;
@@ -294,7 +297,7 @@ export function createTransportController() {
         waveformScrub.clear(message);
     }
 
-    async function loadWaveformForItem(itemId, durationSec = 0) {
+    async function loadWaveformForItem(itemId, durationSec = 0, versionStamp = '') {
         if (!waveformScrub) return;
         const idNum = Number(itemId);
         if (!Number.isFinite(idNum) || idNum <= 0) {
@@ -305,7 +308,8 @@ export function createTransportController() {
             }
             return;
         }
-        const key = String(idNum);
+        const stamp = String(versionStamp || '').trim();
+        const key = stamp ? `${idNum}:${stamp}` : String(idNum);
         if (waveformAbortController && activeWaveformKey === key) {
             return;
         }
@@ -329,7 +333,8 @@ export function createTransportController() {
         }
 
         try {
-            const res = await fetch(`/items/${encodeURIComponent(key)}/waveform?resolution=400`, {
+            const wfQuery = stamp ? `?resolution=400&v=${encodeURIComponent(stamp)}` : '?resolution=400';
+            const res = await fetch(`/items/${encodeURIComponent(String(idNum))}/waveform${wfQuery}`, {
                 signal: controller.signal,
             });
             if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -584,6 +589,8 @@ export function createTransportController() {
         }
         if (snap && 'targets' in snap) {
             renderTargetSelector(snap.targets, snap.activeTargetId, snap.targetLabel || null, snap.displayLabel || null);
+        } else if (!customDriver && !editorOpen) {
+            renderTargetSelector(selectedPreviewTargets, selectedPreviewActiveTargetId, selectedEntryLabel, selectedPreviewDisplayLabel);
         } else {
             renderTargetSelector([], null, snap?.targetLabel || null, snap?.displayLabel || null);
         }
@@ -686,7 +693,11 @@ export function createTransportController() {
         const targetId = btn.dataset.targetId;
         targetMenu.classList.add('hidden');
         targetButton?.setAttribute('aria-expanded', 'false');
-        customDriver?.selectTarget?.(targetId);
+        if (customDriver?.selectTarget) {
+            customDriver.selectTarget(targetId);
+        } else {
+            window.gaiaLibraryPreviewTargets?.selectTarget?.(targetId, { fromTransport: true });
+        }
     });
 
     document.addEventListener('click', event => {
@@ -701,20 +712,24 @@ export function createTransportController() {
     window.addEventListener('gaia:selection', event => {
         const entry = event.detail?.entry || null;
         const item = entry?.item || entry?.content || entry;
-        const itemId = entry?.content?.child_id || entry?.item?.id || entry?.itemId || (Number.isFinite(Number(entry?.id)) ? Number(entry.id) : null);
+        const itemId = entry?.itemId || entry?.content?.child_id || entry?.item?.id || (Number.isFinite(Number(entry?.id)) ? Number(entry.id) : null);
         const itemType = String(entry?.type || entry?.item?.type || entry?.content?.type || '').toLowerCase();
         const durationSec = Number(item?.duration_seconds || item?.duration || 0);
+        const versionStamp = window.GaiaPreviewVersionUtils?.entryVersionStamp?.(entry) || '';
 
         selectedEntryLabel = entry?.title || entry?.item?.title || null;
         selectedEntryPlayable = Boolean(
             event.detail?.playable
             ?? (entry && ['audio', 'track', 'sample', 'video', 'multitrack', 'zoom_h4', 'project'].includes(itemType))
         );
+        selectedPreviewTargets = Array.isArray(event.detail?.previewTargets) ? event.detail.previewTargets : [];
+        selectedPreviewActiveTargetId = event.detail?.activePreviewTargetId || null;
+        selectedPreviewDisplayLabel = event.detail?.previewDisplayLabel || null;
         if (!customDriver) {
             if (itemType === 'video' || entry?.media_kind === 'video') {
                 setWaveformProgressOnly(durationSec, 'Video');
             } else if (selectedEntryPlayable && itemId && !['project', 'multitrack', 'zoom_h4'].includes(itemType)) {
-                void loadWaveformForItem(itemId, durationSec);
+                void loadWaveformForItem(itemId, durationSec, versionStamp);
             } else if (selectedEntryPlayable) {
                 setWaveformProgressOnly(durationSec, itemType ? itemType.replace('_', ' ') : '');
             } else {

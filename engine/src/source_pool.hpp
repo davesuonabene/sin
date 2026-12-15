@@ -247,6 +247,7 @@ public:
     static constexpr size_t kRingCap         = 262144; /* ~5.46s at 48kHz (~2MB stereo) */
     static constexpr size_t kRingMask        = kRingCap - 1;
     static constexpr int64_t kFillChunk      = 16384;
+    static constexpr int64_t kOfflineFillChunk = 131072;
     static constexpr int64_t kSeekLookbehind = 4096;   /* ~85ms instant backward cushion on seek */
     static constexpr int64_t kSeekBurst      = 8192;   /* ~170ms fast first burst (<0.5ms SSD read) */
     static constexpr int64_t kPrefetchAhead  = 131072; /* ~2.73s forward prefetch */
@@ -258,10 +259,12 @@ public:
     DiskStreamReader(const DiskStreamReader&) = delete;
     DiskStreamReader& operator=(const DiskStreamReader&) = delete;
 
-    bool open(const std::string& path, ShareSafeVfs* vfs) {
+    bool open(const std::string& path, ShareSafeVfs* vfs, bool offline = false) {
         close();
         vfs_ = vfs;
         path_ = path;
+        fill_chunk_ = offline ? kOfflineFillChunk : kFillChunk;
+        seek_count_ = 0;
 
         ma_decoder_config cfg = ma_decoder_config_init(ma_format_f32, 0, 0);
         if (ma_decoder_init_vfs(vfs->handle(), path.c_str(), &cfg, &decoder_) != MA_SUCCESS) {
@@ -280,7 +283,7 @@ public:
 
         ring_l_.assign(kRingCap, 0.0f);
         ring_r_.assign(kRingCap, 0.0f);
-        interleaved_scratch_.assign(static_cast<size_t>(kFillChunk) * std::max<uint32_t>(1u, channels_), 0.0f);
+        interleaved_scratch_.assign(static_cast<size_t>(fill_chunk_) * std::max<uint32_t>(1u, channels_), 0.0f);
 
         decoder_pos_ = 0;
         win_start_.store(0, std::memory_order_relaxed);
@@ -305,6 +308,87 @@ public:
     uint32_t channels() const noexcept { return channels_; }
     int64_t  total_frames() const noexcept { return total_frames_; }
     bool     is_open() const noexcept { return decoder_open_; }
+    uint64_t seek_count() const noexcept { return seek_count_; }
+
+    /* Ensure [need_lo, need_hi] is buffered in offline mode via sequential append (zero backward seeks). */
+    void ensure_offline_range(int64_t need_lo, int64_t need_hi) noexcept {
+        if (!decoder_open_) return;
+        need_lo = std::max<int64_t>(0, need_lo);
+        if (total_frames_ > 0) {
+            need_hi = std::min<int64_t>(total_frames_ - 1, need_hi);
+        }
+        if (need_hi < need_lo) return;
+
+        int64_t w_start = win_start_.load(std::memory_order_relaxed);
+        int64_t w_end   = win_end_.load(std::memory_order_relaxed);
+        if (need_lo >= w_start && need_hi < w_end) {
+            return;
+        }
+
+        if (need_lo >= w_start && w_end > w_start && w_end == decoder_pos_ &&
+            (total_frames_ <= 0 || w_end < total_frames_)) {
+            while (need_hi >= w_end && (total_frames_ <= 0 || w_end < total_frames_)) {
+                const int64_t keep_start = std::max<int64_t>(w_start, need_lo - 4096);
+                const int64_t desired_end = w_end + fill_chunk_;
+                const int64_t min_start = desired_end - static_cast<int64_t>(kRingCap - 1024);
+                const int64_t new_start = std::max(w_start, std::min(keep_start, min_start));
+                if (new_start > w_start) {
+                    win_start_.store(new_start, std::memory_order_relaxed);
+                    w_start = new_start;
+                }
+                const int64_t free_space = static_cast<int64_t>(kRingCap - 1024) - (w_end - w_start);
+                const int64_t to_read = std::min(fill_chunk_, free_space);
+                if (to_read <= 0) break;
+                const bool ok = read_append(to_read);
+                w_end = win_end_.load(std::memory_order_relaxed);
+                if (!ok) break;
+            }
+            if (need_lo >= w_start && need_hi < w_end) {
+                return;
+            }
+        }
+
+        const int64_t target_start = std::max<int64_t>(0, need_lo - 4);
+        const int64_t needed = (need_hi - target_start) + 1;
+        refill_from_seek(target_start, std::max(fill_chunk_, needed));
+    }
+
+    /* Single-threaded offline block copy into dst_l/dst_r with gain accumulation. */
+    inline void read_block_offline(
+        int64_t start_frame,
+        int64_t count,
+        float* dst_l,
+        float* dst_r,
+        float gain
+    ) noexcept {
+        if (!decoder_open_ || count <= 0 || gain == 0.0f) return;
+        ensure_offline_range(start_frame, start_frame + count - 1);
+        const int64_t w_start  = win_start_.load(std::memory_order_relaxed);
+        const int64_t w_end    = win_end_.load(std::memory_order_relaxed);
+        const int64_t avail_lo = std::max(start_frame, w_start);
+        const int64_t avail_hi = std::min(start_frame + count, w_end);
+        if (avail_hi <= avail_lo) return;
+
+        int64_t f = avail_lo;
+        int64_t dst_off = avail_lo - start_frame;
+        int64_t rem = avail_hi - avail_lo;
+        while (rem > 0) {
+            const size_t ring_idx = static_cast<size_t>(f) & kRingMask;
+            const int64_t contig = std::min<int64_t>(rem, static_cast<int64_t>(kRingCap - ring_idx));
+            const float* src_l = ring_l_.data() + ring_idx;
+            const float* src_r = ring_r_.data() + ring_idx;
+            float* dl = dst_l + dst_off;
+            float* dr = dst_r + dst_off;
+            for (int64_t i = 0; i < contig; ++i) {
+                dl[i] += src_l[i] * gain;
+                dr[i] += src_r[i] * gain;
+            }
+            f += contig;
+            dst_off += contig;
+            rem -= contig;
+        }
+        play_cursor_.store(avail_hi - 1, std::memory_order_relaxed);
+    }
 
     /* Pre-warm from initial_frame synchronously on the control thread (before audio callback starts). */
     void prewarm(int64_t initial_frame) {
@@ -401,12 +485,7 @@ public:
         play_cursor_.store(i1, std::memory_order_release);
 
         if (offline_sync) {
-            int64_t w_end   = win_end_.load(std::memory_order_acquire);
-            int64_t w_start = win_start_.load(std::memory_order_acquire);
-            if (i1 - 1 < w_start || i1 + 2 >= w_end) {
-                const int64_t target_start = std::max<int64_t>(0, i1 - 4);
-                refill_from_seek(target_start, kFillChunk);
-            }
+            ensure_offline_range(i1 - 1, i1 + 2);
         }
 
         const uint64_t s1 = seq_.load(std::memory_order_acquire);
@@ -490,11 +569,12 @@ private:
         if (ma_decoder_seek_to_pcm_frame(&decoder_, static_cast<ma_uint64>(start_frame)) != MA_SUCCESS) {
             return;
         }
+        ++seek_count_;
         decoder_pos_ = start_frame;
 
         int64_t remaining = std::min<int64_t>(frames_to_fill, static_cast<int64_t>(kRingCap - 1024));
         while (remaining > 0) {
-            const int64_t batch = std::min(remaining, kFillChunk);
+            const int64_t batch = std::min(remaining, fill_chunk_);
             if (!read_append(batch)) break;
             remaining -= batch;
         }
@@ -502,7 +582,7 @@ private:
 
     bool read_append(int64_t count) {
         if (!decoder_open_ || count <= 0) return false;
-        const int64_t batch = std::min(count, kFillChunk);
+        const int64_t batch = std::min(count, fill_chunk_);
         ma_uint64 got = 0;
         ma_result res = ma_decoder_read_pcm_frames(
             &decoder_,
@@ -534,6 +614,8 @@ private:
     uint32_t sample_rate_ = SIN_DEFAULT_SAMPLE_RATE;
     int64_t total_frames_ = 0;
     int64_t decoder_pos_ = 0;
+    int64_t fill_chunk_ = kFillChunk;
+    uint64_t seek_count_ = 0;
 
     std::vector<float> ring_l_;
     std::vector<float> ring_r_;
@@ -553,6 +635,7 @@ private:
 class SourcePool {
 public:
     ShareSafeVfs& vfs() { return vfs_; }
+    ShareSafeVfs& offline_vfs() { return offline_vfs_; }
 
     int32_t register_file(SinSourceId id, const char* utf8_path, bool force_ram) {
         if (!utf8_path || utf8_path[0] == '\0') return -1;
@@ -777,7 +860,8 @@ public:
     }
 
 private:
-    ShareSafeVfs vfs_;
+    ShareSafeVfs vfs_{false};
+    ShareSafeVfs offline_vfs_{true};
     std::unordered_map<SinSourceId, std::shared_ptr<SourceEntry>> sources_;
 };
 

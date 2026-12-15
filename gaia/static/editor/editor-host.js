@@ -40,6 +40,7 @@ export function createEditorHost({ exportModal, transport }) {
     const titleEl = $('media-editor-title');
     const detailEl = $('media-editor-detail');
     const modePill = $('editor-mode-pill');
+    const historyBadgeBtn = $('editor-history-badge');
     const statusEl = $('media-editor-status');
     const trackInfoEl = $('media-editor-track-info');
     const targetSelect = $('editor-target-select');
@@ -70,6 +71,327 @@ export function createEditorHost({ exportModal, transport }) {
     let statusClearTimer = null;
     let sessionLoadController = null;
     let sessionLoadGen = 0;
+
+    // Lightweight linear session history + persisted Last Edit / Save Log
+    const MAX_UNDO = 60;
+    const COALESCE_MS = 650;
+    let historySteps = [];
+    let historyCursor = -1;
+    let historySeq = 0;
+    let applyingHistory = false;
+    let lastCoalesceAt = 0;
+    let editsSinceLastSave = 0;
+    let historyMeta = {
+        last_edited_at: null,
+        last_saved_at: null,
+        edit_count_total: 0,
+        recent_edits: [],
+        save_log: [],
+    };
+    let historyPopoverEl = null;
+    let historyOpen = false;
+    let historyTab = 'session';
+
+    function formatRelTime(iso) {
+        if (!iso) return '';
+        const ms = Date.parse(iso);
+        if (!Number.isFinite(ms)) return '';
+        const sec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+        if (sec < 10) return 'just now';
+        if (sec < 60) return `${sec}s ago`;
+        const min = Math.floor(sec / 60);
+        if (min < 60) return `${min}m ago`;
+        const hr = Math.floor(min / 60);
+        if (hr < 24) return `${hr}h ago`;
+        return `${Math.floor(hr / 24)}d ago`;
+    }
+
+    function formatShortDate(iso) {
+        if (!iso) return '—';
+        const d = new Date(iso);
+        if (Number.isNaN(d.getTime())) return String(iso);
+        try {
+            return d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+        } catch {
+            return String(iso).slice(0, 16).replace('T', ' ');
+        }
+    }
+
+    function normalizeHistoryMeta(raw) {
+        if (!raw || typeof raw !== 'object') {
+            return { last_edited_at: null, last_saved_at: null, edit_count_total: 0, recent_edits: [], save_log: [] };
+        }
+        return {
+            last_edited_at: raw.last_edited_at || null,
+            last_saved_at: raw.last_saved_at || null,
+            edit_count_total: Number(raw.edit_count_total || 0),
+            recent_edits: Array.isArray(raw.recent_edits) ? raw.recent_edits.slice(-50) : [],
+            save_log: Array.isArray(raw.save_log) ? raw.save_log.slice(-30) : [],
+        };
+    }
+
+    function closeHistoryPopover() {
+        if (!historyOpen) return;
+        historyOpen = false;
+        historyBadgeBtn?.setAttribute('aria-expanded', 'false');
+        historyBadgeBtn?.classList.remove('is-open');
+        if (historyPopoverEl) {
+            historyPopoverEl.remove();
+            historyPopoverEl = null;
+        }
+    }
+
+    function resetHistoryFromSession(session) {
+        historyMeta = normalizeHistoryMeta(session?.history);
+        editsSinceLastSave = 0;
+        lastCoalesceAt = 0;
+        const payload = mountedEngine?.getSavePayload?.();
+        if (payload) {
+            historySteps = [{
+                id: `base-${++historySeq}`,
+                at: historyMeta.last_edited_at || historyMeta.last_saved_at || new Date().toISOString(),
+                label: 'Session opened',
+                category: 'session',
+                payloadJson: JSON.stringify(payload),
+            }];
+            historyCursor = 0;
+        } else {
+            historySteps = [];
+            historyCursor = -1;
+        }
+        renderHistoryBadge();
+        if (historyOpen) renderHistoryPopover();
+    }
+
+    function recordDrawerEdit(label = 'Edit', category = 'param') {
+        if (applyingHistory || !mountedEngine?.getSavePayload) return;
+        const payload = mountedEngine.getSavePayload();
+        if (!payload) return;
+        const json = JSON.stringify(payload);
+        if (historyCursor < 0 || !historySteps.length) {
+            historySteps = [{
+                id: `base-${++historySeq}`,
+                at: new Date().toISOString(),
+                label: 'Session opened',
+                category: 'session',
+                payloadJson: json,
+            }];
+            historyCursor = 0;
+            return;
+        }
+        const curr = historySteps[historyCursor];
+        if (curr && curr.payloadJson === json) return;
+
+        const nowMs = Date.now();
+        const nowIso = new Date(nowMs).toISOString();
+        const canCoalesce = historyCursor === historySteps.length - 1
+            && historyCursor > 0
+            && (nowMs - lastCoalesceAt) <= COALESCE_MS;
+
+        if (canCoalesce && curr) {
+            curr.at = nowIso;
+            curr.payloadJson = json;
+            const lastLog = historyMeta.recent_edits[historyMeta.recent_edits.length - 1];
+            if (lastLog && lastLog.id === curr.id) {
+                lastLog.at = nowIso;
+            }
+            historyMeta.last_edited_at = nowIso;
+            lastCoalesceAt = nowMs;
+        } else {
+            if (historyCursor < historySteps.length - 1) {
+                historySteps.splice(historyCursor + 1);
+            }
+            const id = `gd-${++historySeq}-${nowMs.toString(36)}`;
+            historySteps.push({ id, at: nowIso, label, category, payloadJson: json });
+            while (historySteps.length > MAX_UNDO + 1) {
+                historySteps.shift();
+            }
+            historyCursor = historySteps.length - 1;
+            lastCoalesceAt = nowMs;
+            historyMeta.recent_edits.push({ id, at: nowIso, label, category });
+            if (historyMeta.recent_edits.length > 50) {
+                historyMeta.recent_edits.splice(0, historyMeta.recent_edits.length - 50);
+            }
+            historyMeta.edit_count_total = Math.max(historyMeta.edit_count_total + 1, historyMeta.recent_edits.length);
+            historyMeta.last_edited_at = nowIso;
+            editsSinceLastSave += 1;
+        }
+        renderHistoryBadge();
+        if (historyOpen) renderHistoryPopover();
+    }
+
+    function applyHistoryIndex(nextIdx) {
+        if (nextIdx < 0 || nextIdx >= historySteps.length || !mountedEngine?.restoreHistorySnapshot) return false;
+        const step = historySteps[nextIdx];
+        if (!step) return false;
+        applyingHistory = true;
+        try {
+            historyCursor = nextIdx;
+            lastCoalesceAt = 0;
+            const parsed = JSON.parse(step.payloadJson);
+            mountedEngine.restoreHistorySnapshot(parsed);
+            const atBaseline = nextIdx === 0 && editsSinceLastSave === 0;
+            dirty = !atBaseline;
+            if (saveBtn) saveBtn.textContent = dirty ? '● Save' : 'Save';
+            renderModePill();
+            renderHistoryBadge();
+            if (historyOpen) renderHistoryPopover();
+            return true;
+        } finally {
+            applyingHistory = false;
+        }
+    }
+
+    function performUndo() {
+        if (!opened || isExternallyLocked || historyCursor <= 0) return false;
+        const undone = historySteps[historyCursor];
+        if (applyHistoryIndex(historyCursor - 1)) {
+            setStatus(`Undo: ${undone?.label || 'Edit'}`);
+            return true;
+        }
+        return false;
+    }
+
+    function performRedo() {
+        if (!opened || isExternallyLocked || historyCursor < 0 || historyCursor >= historySteps.length - 1) return false;
+        const redone = historySteps[historyCursor + 1];
+        if (applyHistoryIndex(historyCursor + 1)) {
+            setStatus(`Redo: ${redone?.label || 'Edit'}`);
+            return true;
+        }
+        return false;
+    }
+
+    function renderHistoryBadge() {
+        if (!historyBadgeBtn) return;
+        if (!currentSession || currentSession.persistence !== 'project') {
+            historyBadgeBtn.classList.add('hidden');
+            closeHistoryPopover();
+            return;
+        }
+        historyBadgeBtn.classList.remove('hidden');
+        const hasEdit = Boolean(historyMeta.last_edited_at);
+        const hasSave = Boolean(historyMeta.last_saved_at);
+        const text = hasEdit
+            ? `Edited ${formatRelTime(historyMeta.last_edited_at)}`
+            : (hasSave ? `Saved ${formatRelTime(historyMeta.last_saved_at)}` : 'No edits');
+        const saveCount = historyMeta.save_log.length;
+        const countBadge = editsSinceLastSave > 0 ? String(editsSinceLastSave) : (saveCount > 0 ? `${saveCount}s` : '');
+        historyBadgeBtn.classList.toggle('has-unsaved', editsSinceLastSave > 0 || dirty);
+        historyBadgeBtn.title = `Last edit: ${formatShortDate(historyMeta.last_edited_at)} · Last save: ${formatShortDate(historyMeta.last_saved_at)}`;
+        historyBadgeBtn.innerHTML = `<span class="editor-history-badge-dot"></span><span></span>${countBadge ? `<span class="editor-history-badge-count">${countBadge}</span>` : ''}`;
+        const labelSpan = historyBadgeBtn.querySelectorAll('span')[1];
+        if (labelSpan) labelSpan.textContent = text;
+    }
+
+    function renderHistoryPopover() {
+        if (!historyOpen || !historyBadgeBtn) return;
+        if (!historyPopoverEl) {
+            historyPopoverEl = document.createElement('div');
+            historyPopoverEl.className = 'editor-history-popover';
+            historyPopoverEl.setAttribute('role', 'dialog');
+            document.body.appendChild(historyPopoverEl);
+        }
+        const pop = historyPopoverEl;
+        pop.replaceChildren();
+
+        const head = document.createElement('div');
+        head.className = 'editor-history-pop-head';
+        const headTitle = document.createElement('strong');
+        headTitle.textContent = `History (${Math.max(0, historyCursor)}/${Math.max(0, historySteps.length - 1)})`;
+        const headBtns = document.createElement('div');
+        headBtns.style.display = 'flex';
+        headBtns.style.gap = '4px';
+
+        const undoBtn = document.createElement('button');
+        undoBtn.type = 'button';
+        undoBtn.className = 'ui-btn ui-btn--bordered secondary micro-btn';
+        undoBtn.textContent = '↶ Undo';
+        undoBtn.disabled = isExternallyLocked || historyCursor <= 0;
+        undoBtn.addEventListener('click', e => { e.stopPropagation(); performUndo(); });
+
+        const redoBtn = document.createElement('button');
+        redoBtn.type = 'button';
+        redoBtn.className = 'ui-btn ui-btn--bordered secondary micro-btn';
+        redoBtn.textContent = '↷ Redo';
+        redoBtn.disabled = isExternallyLocked || historyCursor >= historySteps.length - 1;
+        redoBtn.addEventListener('click', e => { e.stopPropagation(); performRedo(); });
+
+        headBtns.append(undoBtn, redoBtn);
+        head.append(headTitle, headBtns);
+        pop.appendChild(head);
+
+        const dates = document.createElement('div');
+        dates.className = 'editor-history-pop-dates';
+        const d1 = document.createElement('div');
+        d1.innerHTML = '<strong>Last edit</strong><span></span>';
+        d1.querySelector('span').textContent = historyMeta.last_edited_at ? formatShortDate(historyMeta.last_edited_at) : 'Never';
+        const d2 = document.createElement('div');
+        d2.innerHTML = '<strong>Last save</strong><span></span>';
+        d2.querySelector('span').textContent = historyMeta.last_saved_at ? formatShortDate(historyMeta.last_saved_at) : 'Not saved yet';
+        dates.append(d1, d2);
+        pop.appendChild(dates);
+
+        const tabs = document.createElement('div');
+        tabs.className = 'editor-history-pop-tabs';
+        for (const [id, label, count] of [
+            ['session', 'Session', Math.max(0, historySteps.length - 1)],
+            ['edits', 'Edits', historyMeta.recent_edits.length],
+            ['saves', 'Saves', historyMeta.save_log.length],
+        ]) {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = `editor-history-pop-tab${historyTab === id ? ' is-active' : ''}`;
+            b.textContent = `${label} (${count})`;
+            b.addEventListener('click', e => { e.stopPropagation(); historyTab = id; renderHistoryPopover(); });
+            tabs.appendChild(b);
+        }
+        pop.appendChild(tabs);
+
+        const list = document.createElement('div');
+        list.className = 'editor-history-pop-list';
+        if (historyTab === 'session') {
+            for (let i = historySteps.length - 1; i >= 0; i -= 1) {
+                const st = historySteps[i];
+                const row = document.createElement('div');
+                row.className = `editor-history-pop-row is-clickable${i === historyCursor ? ' is-current' : ''}${i > historyCursor ? ' is-future' : ''}`;
+                row.innerHTML = `<span class="editor-history-pop-tag">${st.category.toUpperCase()}</span><span class="editor-history-pop-lbl"></span><span class="editor-history-pop-time">${formatShortDate(st.at)}</span>`;
+                row.querySelector('.editor-history-pop-lbl').textContent = st.label;
+                row.addEventListener('click', e => { e.stopPropagation(); applyHistoryIndex(i); });
+                list.appendChild(row);
+            }
+        } else if (historyTab === 'edits') {
+            for (const ed of [...historyMeta.recent_edits].reverse()) {
+                const row = document.createElement('div');
+                row.className = 'editor-history-pop-row';
+                row.innerHTML = `<span class="editor-history-pop-tag">${String(ed.category || 'EDIT').toUpperCase()}</span><span class="editor-history-pop-lbl"></span><span class="editor-history-pop-time">${formatShortDate(ed.at)}</span>`;
+                row.querySelector('.editor-history-pop-lbl').textContent = ed.label;
+                list.appendChild(row);
+            }
+        } else {
+            for (const sv of [...historyMeta.save_log].reverse()) {
+                const row = document.createElement('div');
+                row.className = 'editor-history-pop-row';
+                row.innerHTML = `<span class="editor-history-pop-tag">${String(sv.source || 'SAVE').toUpperCase()}</span><span class="editor-history-pop-lbl"></span><span class="editor-history-pop-time">${formatShortDate(sv.at)}</span>`;
+                row.querySelector('.editor-history-pop-lbl').textContent = sv.summary || `${sv.edits_since_last_save || 0} edits saved`;
+                list.appendChild(row);
+            }
+        }
+        if (!list.children.length) {
+            const empty = document.createElement('div');
+            empty.className = 'editor-history-pop-row';
+            empty.textContent = 'No entries yet.';
+            list.appendChild(empty);
+        }
+        pop.appendChild(list);
+
+        const rect = historyBadgeBtn.getBoundingClientRect();
+        const w = Math.min(328, window.innerWidth - 16);
+        const left = Math.max(8, Math.min(window.innerWidth - w - 8, rect.left));
+        const top = Math.min(window.innerHeight - 160, rect.bottom + 6);
+        pop.style.left = `${Math.round(left)}px`;
+        pop.style.top = `${Math.round(top)}px`;
+    }
 
     function setTrackInfo(text) {
         if (!trackInfoEl) return;
@@ -124,10 +446,14 @@ export function createEditorHost({ exportModal, transport }) {
 
     function setDirty(isDirty) {
         dirty = Boolean(isDirty);
+        if (dirty && !applyingHistory) {
+            recordDrawerEdit('Edit', 'param');
+        }
         if (saveBtn) {
             saveBtn.textContent = dirty ? '● Save' : 'Save';
         }
         renderModePill();
+        renderHistoryBadge();
     }
 
     function renderModePill() {
@@ -261,6 +587,7 @@ export function createEditorHost({ exportModal, transport }) {
 
         renderCheckpoints(currentSession.checkpoints || []);
         renderModePill();
+        renderHistoryBadge();
         setTrackInfo(formatDefaultTrackInfo(currentSession));
     }
 
@@ -416,6 +743,9 @@ export function createEditorHost({ exportModal, transport }) {
         currentSession = null;
         currentEntry = null;
         dirty = false;
+        historySteps = [];
+        historyCursor = -1;
+        closeHistoryPopover();
         syncExternalLockState({ allowAutoReload: false });
         setStatus('');
         setTrackInfo('');
@@ -466,6 +796,7 @@ export function createEditorHost({ exportModal, transport }) {
                 mountedEngine = nextEngine;
                 mountedEngine.mount(viewport, session, api);
             }
+            resetHistoryFromSession(session);
             setStatus('');
             renderHeaderControls();
             syncExternalLockState({ allowAutoReload: false });
@@ -540,16 +871,29 @@ export function createEditorHost({ exportModal, transport }) {
         try {
             if (saveBtn) saveBtn.disabled = true;
             setStatus('Saving project session…');
+            const bodyPayload = {
+                ...payload,
+                history: {
+                    last_edited_at: historyMeta.last_edited_at,
+                    edit_count_total: historyMeta.edit_count_total,
+                    edits_since_last_save: editsSinceLastSave,
+                    recent_edits: historyMeta.recent_edits.slice(-50),
+                },
+            };
             const res = await fetch(`/projects/${currentSession.project_id}/editor-session`, {
                 method: 'PUT',
                 headers: {
                     'Content-Type': 'application/json',
                     'X-Gaia-Editor-Origin': 'gaia-drawer',
                 },
-                body: JSON.stringify(payload),
+                body: JSON.stringify(bodyPayload),
             });
             const data = await res.json().catch(() => ({}));
             if (!res.ok) throw new Error(data.detail || 'Could not save session');
+            if (data.history) {
+                historyMeta = normalizeHistoryMeta(data.history);
+            }
+            editsSinceLastSave = 0;
             mountedEngine.clearDirty?.();
             setDirty(false);
             setStatus('Saved project session.');
@@ -727,6 +1071,55 @@ export function createEditorHost({ exportModal, transport }) {
         updateToggleButton();
     });
 
+    historyBadgeBtn?.addEventListener('click', event => {
+        event.stopPropagation();
+        if (historyOpen) {
+            closeHistoryPopover();
+        } else {
+            historyOpen = true;
+            historyBadgeBtn.setAttribute('aria-expanded', 'true');
+            historyBadgeBtn.classList.add('is-open');
+            renderHistoryPopover();
+        }
+    });
+
+    document.addEventListener('pointerdown', event => {
+        if (!historyOpen) return;
+        const t = event.target;
+        if (historyBadgeBtn?.contains(t) || historyPopoverEl?.contains(t)) return;
+        closeHistoryPopover();
+    });
+
+    document.addEventListener('pointerup', () => {
+        lastCoalesceAt = 0;
+    }, true);
+
+    window.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && historyOpen) {
+            closeHistoryPopover();
+            return;
+        }
+        if (!opened || isExternallyLocked) return;
+        const activeEl = document.activeElement;
+        if (activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.isContentEditable)) {
+            return;
+        }
+        if ((event.metaKey || event.ctrlKey) && !event.altKey) {
+            const k = event.key.toLowerCase();
+            if (k === 'z' && !event.shiftKey) {
+                if (performUndo()) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                }
+            } else if ((k === 'z' && event.shiftKey) || (k === 'y' && !event.shiftKey && event.ctrlKey)) {
+                if (performRedo()) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                }
+            }
+        }
+    }, true);
+
     const api = {
         registerEngine(engineInstance) {
             if (engineInstance?.id) {
@@ -751,6 +1144,9 @@ export function createEditorHost({ exportModal, transport }) {
         setStatus,
         setTrackInfo,
         setDirty,
+        recordEdit: recordDrawerEdit,
+        undo: performUndo,
+        redo: performRedo,
         save: saveCurrentProjectSession,
         openExportModal(options) {
             exportModal?.openExportModal?.(options);

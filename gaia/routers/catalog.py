@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
-from .. import catalog, database
+from .. import catalog, database, portable_vaults
 
 router = APIRouter(prefix="/catalog", tags=["catalog"])
 
@@ -23,6 +23,8 @@ def read_catalog_snapshot(
     """Serve the compact columnar catalog snapshot (pre-gzipped & ETag-validated in RAM)."""
     if vault_preview is not None and vault_preview not in {"quick", "lazy", "hidden"}:
         raise HTTPException(status_code=400, detail="Vault preview must be quick, lazy, or hidden")
+
+    portable_vaults.discover_ssd_portable_vaults(db)
 
     accept_encoding = (request.headers.get("accept-encoding") or "").lower()
     want_gzip = "gzip" in accept_encoding
@@ -58,6 +60,7 @@ def read_catalog_delta(
     """Return incremental changes since `since_rev` (or `full_reload: true`)."""
     if vault_preview is not None and vault_preview not in {"quick", "lazy", "hidden"}:
         raise HTTPException(status_code=400, detail="Vault preview must be quick, lazy, or hidden")
+    portable_vaults.discover_ssd_portable_vaults(db, refresh_volumes=True)
     return catalog.get_catalog_delta(
         db,
         since_rev=since_rev,

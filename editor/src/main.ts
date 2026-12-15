@@ -82,7 +82,9 @@ import { TimelineView } from './timeline/TimelineView';
 import { computeScopedAncestorPath } from './timeline/timelineModel';
 import { irideProbeRegistry } from './irideProbeRegistry';
 import { SnapshotController } from './state/SnapshotController';
+import { HistoryManager, type HistoryCategory, type HistoryRecordMeta, type HistoryStatePayload } from './state/HistoryManager';
 import { SnapshotFooterManager } from './ui/SnapshotFooterManager';
+import { HistoryBadgeManager } from './ui/HistoryBadgeManager';
 import { promptUnsavedChanges, setActiveSnapshotController } from './ui/snapshotDeltaUi';
 import { renderIcon } from '../../packages/ui/src/icons.js';
 
@@ -209,6 +211,7 @@ const {
     saveWorkspaceAsBtn,
     saveWorkspaceBtn,
     closeGaiaProjectBtn,
+    headerHistorySlot,
     workspaceContextEl,
     workspaceContextBadge,
     workspaceContextTitle,
@@ -1940,17 +1943,55 @@ function serializeWorkspaceGraph(graph: LGraph) {
     return stripResolvedPoolState(JSON.parse(JSON.stringify(graph.serialize())), isGlobalFreezeActive);
 }
 
+function formatHistoryPropertyEditLabel(node: any, key: string, value: any): { label: string; category: HistoryCategory; coalesceKey?: string } {
+    const nodeName = String(node?.properties?.node_name || node?.title || `Node ${node?.id ?? ''}`).trim();
+    if (key === 'chain') {
+        return {
+            label: `${nodeName} · FX chain`,
+            category: 'fx',
+            coalesceKey: `prop:${node?.id}:chain`,
+        };
+    }
+    if (key === 'crop_start' || key === 'crop_end') {
+        const pct = Number.isFinite(Number(value)) ? `${(Number(value) * 100).toFixed(1)}%` : String(value);
+        return {
+            label: `${nodeName} · ${key === 'crop_start' ? 'Crop Start' : 'Crop End'} → ${pct}`,
+            category: 'param',
+            coalesceKey: `prop:${node?.id}:${key}`,
+        };
+    }
+    if (key === 'color' || key === 'visualization_enabled' || key === 'visual_width' || key === 'visual_height') {
+        return {
+            label: `${nodeName} · ${key.replace(/_/g, ' ')}`,
+            category: 'layout',
+            coalesceKey: `prop:${node?.id}:${key}`,
+        };
+    }
+    let valStr = '';
+    if (typeof value === 'boolean') valStr = value ? 'On' : 'Off';
+    else if (typeof value === 'number') valStr = Number.isInteger(value) ? String(value) : value.toFixed(2);
+    else if (typeof value === 'string' && value.length <= 28) valStr = value;
+    const prettyKey = key.replace(/_/g, ' ');
+    return {
+        label: valStr ? `${nodeName} · ${prettyKey} → ${valStr}` : `${nodeName} · ${prettyKey}`,
+        category: 'param',
+        coalesceKey: `prop:${node?.id}:${key}`,
+    };
+}
+
 function createWorkspacePreset(graph: LGraph) {
     writeGlobalFreezeToGraph(graph);
     if (stageReady && !stageHydrating && !snapshotController.isApplyingSnapshot()) {
         snapshotController.syncLayoutFromLiteGraph(graph, { silent: true });
     }
     const snapState = snapshotController.exportStandaloneSnapshotState();
+    const historyMeta = historyManager.exportPayloadForSave('sin');
     return {
         version: WORKSPACE_PRESET_VERSION,
         savedAt: new Date().toISOString(),
         frozen: Boolean(isGlobalFreezeActive),
         ...(snapState ? { snapshots_state: snapState } : {}),
+        history: historyMeta,
         graph: serializeWorkspaceGraph(graph)
     };
 }
@@ -1959,6 +2000,7 @@ async function saveWorkspacePreset(name: string) {
     const graph = (window as any).editorGraph as LGraph;
     if (!graph) throw new Error('Graph is unavailable.');
     try {
+        historyManager.markSaved('sin');
         const response = await fetch('/api/workspaces', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -2039,6 +2081,7 @@ async function loadWorkspacePreset(name: string) {
         loadGlobalParametersFromGraph(graph);
         updateGraphNodeCollapsing();
         snapshotController.loadStandaloneStage(graph, name, preset.snapshots_state ?? null);
+        resetEditorHistoryBaseline(graph, preset.history ?? null, `Loaded "${name}"`);
 
         await withGraphEvaluationWindow(async () => {
             if (isFrozen) {
@@ -2120,6 +2163,7 @@ newStageBtn.addEventListener('click', async () => {
     syncGlobalSeedControlsUI(graph);
     updateGraphNodeCollapsing();
     snapshotController.loadStandaloneStage(graph, 'Workspace', null);
+    resetEditorHistoryBaseline(graph, null, 'New workspace');
     timelineViewInstance?.resetZoomToFit();
     renderGlobalPathBar?.();
     canvas?.setDirty(true, true);
@@ -2538,6 +2582,21 @@ window.addEventListener('keydown', (e: KeyboardEvent) => {
         void handleSaveWorkspace();
         return;
     }
+    if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+        const keyLower = e.key.toLowerCase();
+        if (keyLower === 'z' && !e.shiftKey) {
+            e.preventDefault();
+            e.stopPropagation();
+            performUndo();
+            return;
+        }
+        if ((keyLower === 'z' && e.shiftKey) || (keyLower === 'y' && !e.shiftKey && e.ctrlKey)) {
+            e.preventDefault();
+            e.stopPropagation();
+            performRedo();
+            return;
+        }
+    }
     if ((e.key === 'o' || e.key === 'O') && (e.ctrlKey || e.metaKey) && !e.altKey) {
         e.preventDefault();
         openWorkspaceExplorer();
@@ -2642,14 +2701,18 @@ globalSeedInput?.addEventListener('change', () => {
     const graph = (window as any).editorGraph as LGraph;
     if (!graph) return;
     setGlobalSeed(graph, Number(globalSeedInput.value));
-    void applyGlobalSeedChange(graph);
+    void applyGlobalSeedChange(graph).then(() => {
+        recordEditorHistoryEdit({ label: `Global Seed → ${Number(globalSeedInput.value) || 0}`, category: 'global', coalesceKey: 'global:seed' }, graph);
+    });
 });
 
 globalSeedLockBtn?.addEventListener('click', () => {
     const graph = (window as any).editorGraph as LGraph;
     if (!graph) return;
-    setGlobalSeedLocked(graph, !isGlobalSeedLocked(graph));
+    const nextLocked = !isGlobalSeedLocked(graph);
+    setGlobalSeedLocked(graph, nextLocked);
     syncGlobalSeedControlsUI(graph);
+    recordEditorHistoryEdit({ label: nextLocked ? 'Lock Global Seed' : 'Unlock Global Seed', category: 'global' }, graph);
     scheduleStageSave();
 });
 
@@ -2697,6 +2760,7 @@ previewRecalculateBtn.addEventListener('click', async () => {
                     (node as any).setDirtyCanvas?.(true, true);
                 }
             }
+            recordEditorHistoryEdit({ label: 'Refresh armed seeds & pools', category: 'global' }, graph);
             scheduleStageSave();
         }
 
@@ -2900,6 +2964,7 @@ export function deleteSelectedCables(graph?: LGraph): boolean {
         updateGraphNodeCollapsing();
         window.dispatchEvent(new CustomEvent('graph-connections-changed'));
         (window as any).editorCanvas?.setDirty?.(true, true);
+        recordEditorHistoryEdit({ label: 'Delete cables', category: 'topology' }, targetGraph);
         scheduleStageSave();
     }
     return true;
@@ -2999,6 +3064,28 @@ const originalProcessKey = (LiteGraph as any).LGraphCanvas.prototype.processKey;
     }
     return originalProcessKey ? originalProcessKey.apply(this, arguments) : undefined;
 };
+
+const originalDeleteSelectedNodes = (LiteGraph as any).LGraphCanvas.prototype.deleteSelectedNodes;
+if (typeof originalDeleteSelectedNodes === 'function') {
+    (LiteGraph as any).LGraphCanvas.prototype.deleteSelectedNodes = function () {
+        const selectedCount = this.selected_nodes ? Object.keys(this.selected_nodes).length : 0;
+        const graph = this.graph as LGraph | undefined;
+        if (!graph || selectedCount === 0 || !stageReady || stageHydrating || snapshotController.isApplyingSnapshot() || historyManager.isApplying()) {
+            return originalDeleteSelectedNodes.apply(this, arguments);
+        }
+        const selectedNames = Object.values(this.selected_nodes || {}).map((n: any) =>
+            String(n?.properties?.node_name || n?.title || n?.type || 'Node')
+        );
+        const label = selectedNames.length === 1
+            ? `Remove ${selectedNames[0]}`
+            : `Remove ${selectedNames.length} nodes`;
+        return withHistoryTransactionSync(
+            { label, category: 'topology' },
+            () => originalDeleteSelectedNodes.apply(this, arguments),
+            graph
+        );
+    };
+}
 
 let lastMouseDownPos: [number, number] | null = null;
 let lastMouseDownHitNode: any = null;
@@ -4951,139 +5038,145 @@ function addChildNode(
     const parentData = trackNodes.get(parentId);
     if (!parentData) return;
 
-    if ((nodeType as string) === "random") {
-        return addRandomNode(parentId, openProperties);
-    }
-
-    const spec = NODE_SPAWN_SPECS[nodeType] || NODE_SPAWN_SPECS.sample;
-    const typeStr = spec.liteType;
-    const defaultName = spec.childName;
-
-    const childNode = LiteGraph.createNode(typeStr);
-    childNode.properties.node_name = defaultName;
-    childNode.properties.node_type = nodeType;
-    childNode.properties.filepath = "";
-    childNode.properties.original_bpm = 120;
-    childNode.properties.start_beat = 0;
-    childNode.properties.mix_mode = nodeType === "null" ? "first" : "sum";
-    if (nodeType === "sequence") {
-        childNode.properties.sequence = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
-        childNode.properties.step_length = 0.25;
-        childNode.properties.release = 0;
-        childNode.properties.fade_ms = 0;
-        childNode.properties.total_bars = 'global';
-        childNode.properties.length_inherited = true;
-    } else if (nodeType === "arrangement") {
-        childNode.properties.total_bars = 4.0;
-        childNode.properties.section_points = [];
-        childNode.properties.section_probability = [1.0];
-        childNode.properties.section_quant = ["none"];
-        childNode.properties.section_quant_anchor = ["start"];
-    } else if (nodeType === "track") {
-        childNode.properties.bpm = 'global';
-        childNode.properties.total_bars = 'global';
-    }
-    childNode.title = defaultName;
-    if (typeof (childNode as any).computeSize === 'function') {
-        childNode.size = (childNode as any).computeSize();
-    }
-
-    // Visual themes
-    if (nodeType === "sample") {
-        const sampleColors = [
-            { color: "#10b981", bgcolor: "#10b981", boxcolor: "#059669" },
-            { color: "#f59e0b", bgcolor: "#f59e0b", boxcolor: "#d97706" },
-            { color: "#8b5cf6", bgcolor: "#8b5cf6", boxcolor: "#7c3aed" }
-        ];
-        const theme = sampleColors[parentData.children.length % sampleColors.length];
-        childNode.color = theme.color;
-        childNode.bgcolor = theme.bgcolor;
-        childNode.boxcolor = theme.boxcolor;
-    } else if (nodeType === "sequence") {
-        childNode.color = "#ec4899";
-        childNode.bgcolor = "#ec4899";
-        childNode.boxcolor = "#db2777";
-    } else if (nodeType === "item_pool") {
-        childNode.color = "#8b5cf6";
-        childNode.bgcolor = "#8b5cf6";
-        childNode.boxcolor = "#7c3aed";
-    } else if (nodeType === "arrangement") {
-        childNode.color = "#f59e0b";
-        childNode.bgcolor = "#f59e0b";
-        childNode.boxcolor = "#d97706";
-    } else {
-        childNode.color = "#3b82f6";
-        childNode.bgcolor = "#3b82f6";
-        childNode.boxcolor = "#2563eb";
-    }
-
-    graph.add(childNode);
-
-    // Position node neatly relative to parent (above parent so signal flows down into parent input)
-    const childCount = parentData.children.length + 1;
-    const spacing = 260;
-    const startX = parentNode.pos[0] - ((childCount - 1) * spacing) / 2;
-
-    childNode.pos = [startX + (childCount - 1) * spacing, parentNode.pos[1] - 120];
-
-    // Find first free input slot on parent
-    let targetSlot = 0;
-    if (parentNode.inputs) {
-        for (let i = 0; i < parentNode.inputs.length; i++) {
-            if (parentNode.inputs[i].link == null) {
-                targetSlot = i;
-                break;
+    return withHistoryTransactionSync(
+        { label: `Add ${nodeType} to ${parentData.name || 'node'}`, category: 'topology' },
+        () => {
+            if ((nodeType as string) === "random") {
+                return addRandomNode(parentId, openProperties);
             }
-        }
-    }
 
-    // Connect link in LiteGraph: Child output (0) -> Parent free input
-    childNode.connect(0, parentNode, targetSlot);
+            const spec = NODE_SPAWN_SPECS[nodeType] || NODE_SPAWN_SPECS.sample;
+            const typeStr = spec.liteType;
+            const defaultName = spec.childName;
 
-    // Update parent's children record
-    parentData.children.push(childNode.id);
+            const childNode = LiteGraph.createNode(typeStr);
+            childNode.properties.node_name = defaultName;
+            childNode.properties.node_type = nodeType;
+            childNode.properties.filepath = "";
+            childNode.properties.original_bpm = 120;
+            childNode.properties.start_beat = 0;
+            childNode.properties.mix_mode = nodeType === "null" ? "first" : "sum";
+            if (nodeType === "sequence") {
+                childNode.properties.sequence = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
+                childNode.properties.step_length = 0.25;
+                childNode.properties.release = 0;
+                childNode.properties.fade_ms = 0;
+                childNode.properties.total_bars = 'global';
+                childNode.properties.length_inherited = true;
+            } else if (nodeType === "arrangement") {
+                childNode.properties.total_bars = 4.0;
+                childNode.properties.section_points = [];
+                childNode.properties.section_probability = [1.0];
+                childNode.properties.section_quant = ["none"];
+                childNode.properties.section_quant_anchor = ["start"];
+            } else if (nodeType === "track") {
+                childNode.properties.bpm = 'global';
+                childNode.properties.total_bars = 'global';
+            }
+            childNode.title = defaultName;
+            if (typeof (childNode as any).computeSize === 'function') {
+                childNode.size = (childNode as any).computeSize();
+            }
 
-    // Register node data
-    trackNodes.set(childNode.id, {
-        id: childNode.id,
-        type: nodeType,
-        name: defaultName,
-        filepath: "",
-        original_bpm: 120,
-        start_beat: 0,
-        mix_mode: "sum",
-        sequence: nodeType === "sequence" ? [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0] : undefined,
-        step_length: nodeType === "sequence" ? 0.25 : undefined,
-        play_mode: nodeType === "sequence" ? "gate" : undefined,
-        release: nodeType === "sequence" ? 0 : undefined,
-        fade_ms: nodeType === "sequence" ? 0 : undefined,
-        bpm: nodeType === 'track' ? 'global' : undefined,
-        target_bpm: nodeType === 'track' ? globalParameters.bpm : undefined,
-        total_bars: nodeType === "arrangement" ? 4.0 : nodeType === 'track' ? 'global' : undefined,
-        section_points: nodeType === "arrangement" ? [] : undefined,
-        section_probability: nodeType === "arrangement" ? [1.0] : undefined,
-        section_quant: nodeType === "arrangement" ? ["auto"] : undefined,
-        section_quant_anchor: nodeType === "arrangement" ? ["start"] : undefined,
-        parentId: parentId,
-        children: []
-    });
+            // Visual themes
+            if (nodeType === "sample") {
+                const sampleColors = [
+                    { color: "#10b981", bgcolor: "#10b981", boxcolor: "#059669" },
+                    { color: "#f59e0b", bgcolor: "#f59e0b", boxcolor: "#d97706" },
+                    { color: "#8b5cf6", bgcolor: "#8b5cf6", boxcolor: "#7c3aed" }
+                ];
+                const theme = sampleColors[parentData.children.length % sampleColors.length];
+                childNode.color = theme.color;
+                childNode.bgcolor = theme.bgcolor;
+                childNode.boxcolor = theme.boxcolor;
+            } else if (nodeType === "sequence") {
+                childNode.color = "#ec4899";
+                childNode.bgcolor = "#ec4899";
+                childNode.boxcolor = "#db2777";
+            } else if (nodeType === "item_pool") {
+                childNode.color = "#8b5cf6";
+                childNode.bgcolor = "#8b5cf6";
+                childNode.boxcolor = "#7c3aed";
+            } else if (nodeType === "arrangement") {
+                childNode.color = "#f59e0b";
+                childNode.bgcolor = "#f59e0b";
+                childNode.boxcolor = "#d97706";
+            } else {
+                childNode.color = "#3b82f6";
+                childNode.bgcolor = "#3b82f6";
+                childNode.boxcolor = "#2563eb";
+            }
 
-    // The connection is created before the data record exists, so run one
-    // explicit hierarchy pass now to inherit BPM and master length immediately.
-    syncGraphHierarchy(graph);
+            graph.add(childNode);
 
-    // Re-align all siblings above parent for horizontal symmetry
-    parentData.children.forEach((cid, i) => {
-        const sibling = graph.getNodeById(cid);
-        if (sibling) {
-            sibling.pos = [startX + i * spacing, parentNode.pos[1] - 120];
-        }
-    });
+            // Position node neatly relative to parent (above parent so signal flows down into parent input)
+            const childCount = parentData.children.length + 1;
+            const spacing = 260;
+            const startX = parentNode.pos[0] - ((childCount - 1) * spacing) / 2;
 
-    if (openProperties) {
-        openParamWindow(childNode);
-    }
-    return childNode;
+            childNode.pos = [startX + (childCount - 1) * spacing, parentNode.pos[1] - 120];
+
+            // Find first free input slot on parent
+            let targetSlot = 0;
+            if (parentNode.inputs) {
+                for (let i = 0; i < parentNode.inputs.length; i++) {
+                    if (parentNode.inputs[i].link == null) {
+                        targetSlot = i;
+                        break;
+                    }
+                }
+            }
+
+            // Connect link in LiteGraph: Child output (0) -> Parent free input
+            childNode.connect(0, parentNode, targetSlot);
+
+            // Update parent's children record
+            parentData.children.push(childNode.id);
+
+            // Register node data
+            trackNodes.set(childNode.id, {
+                id: childNode.id,
+                type: nodeType,
+                name: defaultName,
+                filepath: "",
+                original_bpm: 120,
+                start_beat: 0,
+                mix_mode: "sum",
+                sequence: nodeType === "sequence" ? [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0] : undefined,
+                step_length: nodeType === "sequence" ? 0.25 : undefined,
+                play_mode: nodeType === "sequence" ? "gate" : undefined,
+                release: nodeType === "sequence" ? 0 : undefined,
+                fade_ms: nodeType === "sequence" ? 0 : undefined,
+                bpm: nodeType === 'track' ? 'global' : undefined,
+                target_bpm: nodeType === 'track' ? globalParameters.bpm : undefined,
+                total_bars: nodeType === "arrangement" ? 4.0 : nodeType === 'track' ? 'global' : undefined,
+                section_points: nodeType === "arrangement" ? [] : undefined,
+                section_probability: nodeType === "arrangement" ? [1.0] : undefined,
+                section_quant: nodeType === "arrangement" ? ["auto"] : undefined,
+                section_quant_anchor: nodeType === "arrangement" ? ["start"] : undefined,
+                parentId: parentId,
+                children: []
+            });
+
+            // The connection is created before the data record exists, so run one
+            // explicit hierarchy pass now to inherit BPM and master length immediately.
+            syncGraphHierarchy(graph);
+
+            // Re-align all siblings above parent for horizontal symmetry
+            parentData.children.forEach((cid, i) => {
+                const sibling = graph.getNodeById(cid);
+                if (sibling) {
+                    sibling.pos = [startX + i * spacing, parentNode.pos[1] - 120];
+                }
+            });
+
+            if (openProperties) {
+                openParamWindow(childNode);
+            }
+            return childNode;
+        },
+        graph
+    );
 }
 
 function deleteNode(nodeId: number) {
@@ -5305,44 +5398,50 @@ function insertNodeIntoLink(
     const linkId = targetLink.id;
     const leftPortBranchInput = targetLink[LEFT_PORT_BRANCH_INPUT];
 
-    // 1. Create the new node centered at the insertion position
-    const newNode = addRootNode(nodeType, canvasPos);
-    if (!newNode) return null;
+    return withHistoryTransactionSync(
+        { label: `Insert ${nodeType} into cable`, category: 'topology' },
+        () => {
+            // 1. Create the new node centered at the insertion position
+            const newNode = addRootNode(nodeType, canvasPos);
+            if (!newNode) return null;
 
-    const width = newNode.size?.[0] || 140;
-    const height = newNode.size?.[1] || 80;
-    newNode.pos = [canvasPos[0] - width / 2, canvasPos[1] - height / 2];
+            const width = newNode.size?.[0] || 140;
+            const height = newNode.size?.[1] || 80;
+            newNode.pos = [canvasPos[0] - width / 2, canvasPos[1] - height / 2];
 
-    // 2. Remove the original link to free the destination slot
-    graph.removeLink(linkId);
+            // 2. Remove the original link to free the destination slot
+            graph.removeLink(linkId);
 
-    // 3. Connect originNode -> newNode (input 0)
-    if (newNode.inputs && newNode.inputs.length > 0) {
-        originNode.connect(originSlot, newNode, 0);
-    }
+            // 3. Connect originNode -> newNode (input 0)
+            if (newNode.inputs && newNode.inputs.length > 0) {
+                originNode.connect(originSlot, newNode, 0);
+            }
 
-    // 4. Connect newNode (output 0) -> targetNode (targetSlot)
-    if (newNode.outputs && newNode.outputs.length > 0) {
-        const newLink = newNode.connect(0, targetNode, targetSlot);
-        if (Number.isInteger(leftPortBranchInput)) {
-            markLeftPortBranch(newLink, targetNode, leftPortBranchInput);
-        }
-    }
+            // 4. Connect newNode (output 0) -> targetNode (targetSlot)
+            if (newNode.outputs && newNode.outputs.length > 0) {
+                const newLink = newNode.connect(0, targetNode, targetSlot);
+                if (Number.isInteger(leftPortBranchInput)) {
+                    markLeftPortBranch(newLink, targetNode, leftPortBranchInput);
+                }
+            }
 
-    // 5. Select the newly inserted node and focus it
-    if (canvas && typeof (canvas as any).selectNode === 'function') {
-        (canvas as any).selectNode(newNode);
-    }
+            // 5. Select the newly inserted node and focus it
+            if (canvas && typeof (canvas as any).selectNode === 'function') {
+                (canvas as any).selectNode(newNode);
+            }
 
-    // 6. Synchronize hierarchy, audio inheritance, collapsing, and engine
-    syncGraphHierarchy(graph);
-    updateGraphNodeCollapsing();
-    window.dispatchEvent(new CustomEvent('graph-connections-changed'));
-    if (canvas) {
-        canvas.setDirty(true, true);
-    }
+            // 6. Synchronize hierarchy, audio inheritance, collapsing, and engine
+            syncGraphHierarchy(graph);
+            updateGraphNodeCollapsing();
+            window.dispatchEvent(new CustomEvent('graph-connections-changed'));
+            if (canvas) {
+                canvas.setDirty(true, true);
+            }
 
-    return newNode;
+            return newNode;
+        },
+        graph
+    );
 }
 (window as any).insertNodeIntoLink = insertNodeIntoLink;
 
@@ -5718,90 +5817,100 @@ async function attachLibrarySampleToSequence(sequenceNode: any, item: LibraryDra
 
 async function applyLibraryDropToNode(node: any, items: LibraryDragItem[]) {
     if (!node || items.length === 0) return false;
-    const nodeKind = node.getNodeType?.() || node.properties?.node_type;
+    const nodeName = String(node.properties?.node_name || node.title || 'node');
+    return await withHistoryTransactionAsync(
+        { label: `Drop ${items[0]?.name || 'asset'} onto ${nodeName}`, category: 'topology', nodeId: node.id, nodeName },
+        async () => {
+            const nodeKind = node.getNodeType?.() || node.properties?.node_type;
 
-    if (nodeKind === "sample") {
-        const audioItems = items.filter(item => !isSequenceSourceLibraryItem(item));
-        if (audioItems.length === 0) return false;
-        if (typeof node.loadDroppedItemsIntoSlots === 'function') {
-            await node.loadDroppedItemsIntoSlots(audioItems);
-            const graph = (window as any).editorGraph as LGraph;
-            if (graph && !isGraphEvaluating()) markNodeAndAncestorsInvalidated(graph, node.id);
-            node.setDirtyCanvas?.(true, true);
-            window.dispatchEvent(new CustomEvent('arrangement-source-changed', { detail: { nodeId: node.id } }));
-            window.dispatchEvent(new CustomEvent('node-properties-refreshed', { detail: { nodeId: node.id } }));
-            return true;
-        }
-        return await applyLibraryItemToSample(node, audioItems[0]);
-    }
-
-    if (nodeKind === "sequence") {
-        let applied = false;
-        const seqItems = items.filter(isSequenceSourceLibraryItem);
-        const audioItems = items.filter(item => !isSequenceSourceLibraryItem(item));
-        if (seqItems.length > 0) {
-            if (typeof node.loadDroppedItemsIntoSlots === 'function') {
-                await node.loadDroppedItemsIntoSlots(seqItems);
-                applied = true;
-            } else {
-                applied = await applyLibraryItemToSequence(node, seqItems[0]) || applied;
-            }
-        }
-        if (audioItems.length > 0) {
-            applied = await attachLibrarySampleToSequence(node, audioItems[0]) || applied;
-        }
-        return applied;
-    }
-
-    if (nodeKind === "asset_filter") {
-        return addLibraryItemsToPool(node, items);
-    }
-
-    // Track and arrangement nodes are containers: dropped assets become connected children.
-    let applied = false;
-    for (const item of items) {
-        if (isSequenceSourceLibraryItem(item)) {
-            const sequence = addChildNode(node.id, "sequence", false);
-            if (sequence) {
-                if (typeof (sequence as any).loadDroppedItemsIntoSlots === 'function') {
-                    await (sequence as any).loadDroppedItemsIntoSlots([item]);
-                } else {
-                    await applyLibraryItemToSequence(sequence, item);
+            if (nodeKind === "sample") {
+                const audioItems = items.filter(item => !isSequenceSourceLibraryItem(item));
+                if (audioItems.length === 0) return false;
+                if (typeof node.loadDroppedItemsIntoSlots === 'function') {
+                    await node.loadDroppedItemsIntoSlots(audioItems);
+                    const graph = (window as any).editorGraph as LGraph;
+                    if (graph && !isGraphEvaluating()) markNodeAndAncestorsInvalidated(graph, node.id);
+                    node.setDirtyCanvas?.(true, true);
+                    window.dispatchEvent(new CustomEvent('arrangement-source-changed', { detail: { nodeId: node.id } }));
+                    window.dispatchEvent(new CustomEvent('node-properties-refreshed', { detail: { nodeId: node.id } }));
+                    return true;
                 }
-                applied = true;
+                return await applyLibraryItemToSample(node, audioItems[0]);
             }
-        } else {
-            const sample = addChildNode(node.id, "sample", false);
-            if (sample) applied = await applyLibraryItemToSample(sample, item) || applied;
+
+            if (nodeKind === "sequence") {
+                let applied = false;
+                const seqItems = items.filter(isSequenceSourceLibraryItem);
+                const audioItems = items.filter(item => !isSequenceSourceLibraryItem(item));
+                if (seqItems.length > 0) {
+                    if (typeof node.loadDroppedItemsIntoSlots === 'function') {
+                        await node.loadDroppedItemsIntoSlots(seqItems);
+                        applied = true;
+                    } else {
+                        applied = await applyLibraryItemToSequence(node, seqItems[0]) || applied;
+                    }
+                }
+                if (audioItems.length > 0) {
+                    applied = await attachLibrarySampleToSequence(node, audioItems[0]) || applied;
+                }
+                return applied;
+            }
+
+            if (nodeKind === "asset_filter") {
+                return addLibraryItemsToPool(node, items);
+            }
+
+            // Track and arrangement nodes are containers: dropped assets become connected children.
+            let applied = false;
+            for (const item of items) {
+                if (isSequenceSourceLibraryItem(item)) {
+                    const sequence = addChildNode(node.id, "sequence", false);
+                    if (sequence) {
+                        if (typeof (sequence as any).loadDroppedItemsIntoSlots === 'function') {
+                            await (sequence as any).loadDroppedItemsIntoSlots([item]);
+                        } else {
+                            await applyLibraryItemToSequence(sequence, item);
+                        }
+                        applied = true;
+                    }
+                } else {
+                    const sample = addChildNode(node.id, "sample", false);
+                    if (sample) applied = await applyLibraryItemToSample(sample, item) || applied;
+                }
+            }
+            if (applied) {
+                syncGraphHierarchy();
+                updateGraphNodeCollapsing();
+            }
+            return applied;
         }
-    }
-    if (applied) {
-        syncGraphHierarchy();
-        updateGraphNodeCollapsing();
-    }
-    return applied;
+    );
 }
 
 async function addLibraryItemsToCanvas(items: LibraryDragItem[], canvasPos?: [number, number]) {
-    for (let index = 0; index < items.length; index++) {
-        const item = items[index];
-        const pos: [number, number] | undefined = canvasPos
-            ? [canvasPos[0] + index * 90, canvasPos[1]]
-            : undefined;
-        if (isSequenceSourceLibraryItem(item)) {
-            const sequence = addRootNode("sequence", pos, item.filepath, item.name, item.key || undefined, item.bpm || undefined);
-            if (sequence) {
-                if (typeof (sequence as any).loadDroppedItemsIntoSlots === 'function') {
-                    await (sequence as any).loadDroppedItemsIntoSlots([item]);
-                } else {
-                    await applyLibraryItemToSequence(sequence, item);
+    if (items.length === 0) return;
+    const summaryLabel = items.length === 1 ? `Add ${items[0].name}` : `Add ${items.length} items`;
+    await withHistoryTransactionAsync({ label: summaryLabel, category: 'topology' }, async () => {
+        for (let index = 0; index < items.length; index++) {
+            const item = items[index];
+            const pos: [number, number] | undefined = canvasPos
+                ? [canvasPos[0] + index * 90, canvasPos[1]]
+                : undefined;
+            if (isSequenceSourceLibraryItem(item)) {
+                const sequence = addRootNode("sequence", pos, item.filepath, item.name, item.key || undefined, item.bpm || undefined);
+                if (sequence) {
+                    if (typeof (sequence as any).loadDroppedItemsIntoSlots === 'function') {
+                        await (sequence as any).loadDroppedItemsIntoSlots([item]);
+                    } else {
+                        await applyLibraryItemToSequence(sequence, item);
+                    }
                 }
+            } else {
+                const sample = addRootNode("sample", pos, item.filepath, item.name, item.key || undefined, item.bpm || undefined);
+                if (sample) await applyLibraryItemToSample(sample, item);
             }
-        } else {
-            const sample = addRootNode("sample", pos, item.filepath, item.name, item.key || undefined, item.bpm || undefined);
-            if (sample) await applyLibraryItemToSample(sample, item);
         }
-    }
+    });
 }
 
 type StageSaveState = 'loading' | 'saved' | 'saving' | 'unsaved' | 'error';
@@ -5877,9 +5986,261 @@ document.addEventListener('visibilitychange', () => {
     }
 });
 
+const historyManager = new HistoryManager();
+(window as any).historyManager = historyManager;
+let historyTransactionDepth = 0;
+
+function captureEditorHistoryState(graph?: LGraph | null): HistoryStatePayload | null {
+    const targetGraph = graph || ((window as any).editorGraph as LGraph | undefined);
+    if (!targetGraph) return null;
+    return {
+        liteGraph: serializeWorkspaceGraph(targetGraph),
+        snapshotState: snapshotController.exportHistoryState(),
+    };
+}
+
+function resetEditorHistoryBaseline(
+    graph: LGraph,
+    persisted?: any,
+    baselineLabel: string = 'Session opened'
+): void {
+    const initialState = captureEditorHistoryState(graph);
+    if (!initialState) return;
+    historyManager.reset(initialState, persisted ?? null, baselineLabel);
+}
+
+function recordEditorHistoryEdit(meta: HistoryRecordMeta, graph?: LGraph | null): boolean {
+    if (!stageReady || stageHydrating || isGraphEvaluating() || snapshotController.isApplyingSnapshot() || historyManager.isApplying()) {
+        return false;
+    }
+    if (historyTransactionDepth > 0) {
+        return false;
+    }
+    const nextState = captureEditorHistoryState(graph);
+    if (!nextState) return false;
+    return historyManager.recordEdit(meta, nextState);
+}
+
+function withHistoryTransactionSync<T>(meta: HistoryRecordMeta, fn: () => T, graph?: LGraph | null): T {
+    historyTransactionDepth += 1;
+    try {
+        return fn();
+    } finally {
+        historyTransactionDepth = Math.max(0, historyTransactionDepth - 1);
+        if (historyTransactionDepth === 0) {
+            recordEditorHistoryEdit(meta, graph);
+        }
+    }
+}
+
+async function withHistoryTransactionAsync<T>(meta: HistoryRecordMeta, fn: () => Promise<T>, graph?: LGraph | null): Promise<T> {
+    historyTransactionDepth += 1;
+    try {
+        return await fn();
+    } finally {
+        historyTransactionDepth = Math.max(0, historyTransactionDepth - 1);
+        if (historyTransactionDepth === 0) {
+            recordEditorHistoryEdit(meta, graph);
+        }
+    }
+}
+
+function computeTopologySignature(graphLike: any): string {
+    if (!graphLike) return '';
+    const nodesArr: any[] = Array.isArray(graphLike._nodes)
+        ? graphLike._nodes
+        : (Array.isArray(graphLike.nodes) ? graphLike.nodes : []);
+    const nodeSig = nodesArr
+        .filter(Boolean)
+        .map((n: any) => `${n.id}:${n.type || ''}`)
+        .sort()
+        .join(',');
+
+    const linksRaw = graphLike.links;
+    const linksArr: any[] = Array.isArray(linksRaw)
+        ? linksRaw
+        : (linksRaw && typeof linksRaw === 'object' ? Object.values(linksRaw) : []);
+    const linkSig = linksArr
+        .filter(Boolean)
+        .map((l: any) => Array.isArray(l)
+            ? `${l[1]}:${l[2]}->${l[3]}:${l[4]}`
+            : `${l.origin_id}:${l.origin_slot}->${l.target_id}:${l.target_slot}`)
+        .sort()
+        .join(',');
+
+    return `${nodeSig}#${linkSig}`;
+}
+
+function applyHistoryStateToEditor(state: HistoryStatePayload): void {
+    const graph = (window as any).editorGraph as LGraph | undefined;
+    const canvas = (window as any).editorCanvas as LGraphCanvas | undefined;
+    if (!graph || !state?.liteGraph) return;
+
+    const prevHydrating = stageHydrating;
+    stageHydrating = true;
+    historyManager.withApplying(() => {
+        try {
+            const currentSig = computeTopologySignature(graph);
+            const targetSig = computeTopologySignature(state.liteGraph);
+            const sameTopology = currentSig === targetSig;
+
+            if (sameTopology) {
+                const targetNodesById = new Map<number, any>();
+                for (const sn of (state.liteGraph.nodes || [])) {
+                    if (sn && sn.id != null) targetNodesById.set(Number(sn.id), sn);
+                }
+
+                if (state.liteGraph.extra) {
+                    (graph as any).extra = JSON.parse(JSON.stringify(state.liteGraph.extra));
+                }
+
+                for (const ln of (((graph as any)._nodes || []) as any[])) {
+                    if (!ln) continue;
+                    const sn = targetNodesById.get(Number(ln.id));
+                    if (!sn) continue;
+                    if (Array.isArray(sn.pos) && sn.pos.length >= 2 && ln.pos) {
+                        ln.pos[0] = Number(sn.pos[0]);
+                        ln.pos[1] = Number(sn.pos[1]);
+                    }
+                    if (Array.isArray(sn.size) && sn.size.length >= 2 && ln.size) {
+                        ln.size[0] = Number(sn.size[0]);
+                        ln.size[1] = Number(sn.size[1]);
+                    }
+                    if (sn.title !== undefined) {
+                        ln.title = sn.title;
+                    }
+                    ln.properties = JSON.parse(JSON.stringify(sn.properties || {}));
+                    if (typeof ln.properties?.active_slot === 'number') {
+                        ln.activeSlotIndex = ln.properties.active_slot;
+                    }
+                    ln._cachedCompositedBuffer = null;
+                    ln._cachedMixedInput = null;
+                    ln._cachedGainedBuffer = null;
+                    ln._cachedSlotBuffersMap = null;
+                    ln._lastRenderedBuffer = null;
+                    delete ln.manifestStemBuffer;
+                    delete ln.realtimePeaks;
+                    ln.invalidateDownstreamVisualCaches?.();
+                    ln.isInvalidated = true;
+                    if (typeof ln.computeSize === 'function') {
+                        ln.size = ln.computeSize();
+                    }
+                    if ('isVisualizationActive' in ln) {
+                        ln.resizable = Boolean(ln.isVisualizationActive);
+                    }
+                    ln.updateButtonLayout?.();
+                    ln.setDirtyCanvas?.(true, true);
+                }
+
+                loadGlobalFreezeFromGraph(state.liteGraph, graph);
+                rebuildTrackNodesFromGraph(graph);
+                loadGlobalParametersFromGraph(graph);
+                updateGraphNodeCollapsing();
+                snapshotController.restoreHistoryState(state.snapshotState, graph, {
+                    applyToGraph: false,
+                    restoreLayout: false,
+                });
+                syncGraphHierarchy(graph);
+
+                for (const ln of (((graph as any)._nodes || []) as any[])) {
+                    if (ln?.id != null) {
+                        window.dispatchEvent(new CustomEvent('node-properties-refreshed', {
+                            detail: { nodeId: ln.id, fromHistory: true },
+                        }));
+                    }
+                }
+            } else {
+                const prevActiveId = activeParamNodeId;
+                closeAllParamWindows();
+                activeParamNodeId = null;
+                graph.configure(prepareWorkspaceGraph(state.liteGraph));
+                loadGlobalFreezeFromGraph(state.liteGraph, graph);
+                rebuildTrackNodesFromGraph(graph);
+                loadGlobalParametersFromGraph(graph);
+                updateGraphNodeCollapsing();
+                snapshotController.restoreHistoryState(state.snapshotState, graph, {
+                    applyToGraph: false,
+                    restoreLayout: false,
+                });
+                syncGraphHierarchy(graph);
+
+                if (prevActiveId != null) {
+                    const restoredNode = graph.getNodeById(prevActiveId);
+                    if (restoredNode) {
+                        openParamWindow(restoredNode);
+                    }
+                }
+            }
+
+            renderGlobalPathBar?.();
+            timelineViewInstance?.scheduleModelRefresh();
+            canvas?.setDirty(true, true);
+            updateWorkspaceContextIndicator();
+
+            fetch('/api/preview/invalidate', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ node_ids: [] }),
+            }).catch(() => { });
+            pendingGlobalParamInvalidation = true;
+            scheduleSettledParameterUpdate(80);
+        } finally {
+            stageHydrating = prevHydrating;
+        }
+    });
+    scheduleStageSave();
+}
+
+function performUndo(): boolean {
+    const result = historyManager.undo();
+    if (!result) return false;
+    applyHistoryStateToEditor(result.state);
+    runtimeLog(`Undo: ${result.undoneLabel}`, 'common');
+    return true;
+}
+
+function performRedo(): boolean {
+    const result = historyManager.redo();
+    if (!result) return false;
+    applyHistoryStateToEditor(result.state);
+    runtimeLog(`Redo: ${result.redoneLabel}`, 'common');
+    return true;
+}
+
+function jumpToHistoryStep(index: number): boolean {
+    const result = historyManager.jumpToStep(index);
+    if (!result) return false;
+    applyHistoryStateToEditor(result.state);
+    runtimeLog(`History jump: ${result.step.label}`, 'common');
+    return true;
+}
+
+const historyBadgeManager = headerHistorySlot
+    ? new HistoryBadgeManager(headerHistorySlot, historyManager, {
+        onUndo: () => { performUndo(); },
+        onRedo: () => { performRedo(); },
+        onJumpToStep: (idx) => { jumpToHistoryStep(idx); },
+    })
+    : null;
+(window as any).historyBadgeManager = historyBadgeManager;
+
+window.addEventListener('pointerup', () => {
+    historyManager.breakCoalesce();
+}, true);
+window.addEventListener('change', () => {
+    historyManager.breakCoalesce();
+}, true);
+
 const snapshotController = new SnapshotController({
     getGraph: () => (window as any).editorGraph ?? null,
     gaiaApiBase: GAIA_API_BASE,
+    getHistoryPayloadForSave: () => historyManager.exportPayloadForSave('sin'),
+    onSaveSuccess: (serverHistory) => {
+        historyManager.markSaved('sin', serverHistory ?? null);
+    },
+    onSnapshotMutated: ({ label, snapshotId }) => {
+        recordEditorHistoryEdit({ label, category: 'snapshot', snapshotId });
+    },
     onApplyEffectiveComplete: ({ resetTimelineZoom, snapshotChanged }) => {
         const graph = (window as any).editorGraph as LGraph | undefined;
         const canvas = (window as any).editorCanvas as LGraphCanvas | undefined;
@@ -6053,6 +6414,7 @@ function createCurrentStage(graph: LGraph) {
     const snapState = !snapshotController.isGaiaProject()
         ? snapshotController.exportStandaloneSnapshotState()
         : null;
+    const historyMeta = historyManager.exportPayloadForSave('autosave');
     return {
         fingerprint: JSON.stringify(graphData),
         stage: {
@@ -6060,6 +6422,7 @@ function createCurrentStage(graph: LGraph) {
             savedAt: new Date().toISOString(),
             frozen: Boolean(isGlobalFreezeActive),
             ...(snapState ? { snapshots_state: snapState } : {}),
+            history: historyMeta,
             graph: graphData
         }
     };
@@ -6150,6 +6513,7 @@ async function saveCurrentStage() {
             lastSavedStageFingerprint = current.fingerprint;
             lastStageSaveErrorAt = 0;
             lastStageSaveErrorMessage = null;
+            historyManager.markSaved('autosave');
             const latest = createCurrentStage(graph).fingerprint;
             setStageSaveState(latest === lastSavedStageFingerprint ? 'saved' : 'unsaved');
             runtimeLog(`Saving current stage complete (${Math.round(performance.now() - saveStartedAt)} ms)`, 'debug');
@@ -6423,6 +6787,7 @@ async function openGaiaProject(
         updateGraphNodeCollapsing();
 
         snapshotController.loadGaiaSession(gaiaSession, graph);
+        resetEditorHistoryBaseline(graph, gaiaSession.history ?? null, `Opened "${linkedGaiaProjectTitle}"`);
 
         const desiredSearch = `?gaia_project=${encodeURIComponent(String(linkedGaiaProjectId))}`;
         if (window.location.search !== desiredSearch) {
@@ -6481,6 +6846,7 @@ async function restoreCurrentStage(graph: LGraph, canvas: LGraphCanvas): Promise
         const response = await fetch('/api/stage');
         if (response.status === 404) {
             snapshotController.loadStandaloneStage(graph, 'Workspace', null);
+            resetEditorHistoryBaseline(graph, null, 'New workspace');
             lastSavedStageFingerprint = createCurrentStage(graph).fingerprint;
             setStageSaveState('saved', 'No saved work yet');
             updateWorkspaceContextIndicator();
@@ -6504,6 +6870,7 @@ async function restoreCurrentStage(graph: LGraph, canvas: LGraphCanvas): Promise
         loadGlobalParametersFromGraph(graph);
         updateGraphNodeCollapsing();
         snapshotController.loadStandaloneStage(graph, 'Workspace', stage.snapshots_state ?? null);
+        resetEditorHistoryBaseline(graph, stage.history ?? null, 'Restored stage');
         await withGraphEvaluationWindow(async () => {
             const libraryFiles = await syncGraphSampleMetadataFromLibrary(graph, true);
             await resolveAssignedAssetFilters(graph, undefined as any, {
@@ -6549,15 +6916,34 @@ function installStageAutosave(graph: LGraph, canvas: HTMLCanvasElement) {
         previousNodeAdded?.call(graph, node);
         if (stageReady && !stageHydrating && !snapshotController.isApplyingSnapshot()) {
             snapshotController.syncTopologyFromLiteGraph(graph);
+            const nodeName = String(node?.properties?.node_name || node?.title || node?.type || 'Node');
+            recordEditorHistoryEdit({ label: `Add ${nodeName}`, category: 'topology', nodeId: node?.id, nodeName }, graph);
         }
         scheduleStageSave();
     };
+
+    const previousGraphRemove = graphWithCallbacks.remove;
+    if (typeof previousGraphRemove === 'function') {
+        graphWithCallbacks.remove = function (node: any, ...rest: any[]) {
+            if (!stageReady || stageHydrating || snapshotController.isApplyingSnapshot() || historyManager.isApplying()) {
+                return previousGraphRemove.call(this, node, ...rest);
+            }
+            const nodeName = String(node?.properties?.node_name || node?.title || node?.type || 'Node');
+            return withHistoryTransactionSync(
+                { label: `Remove ${nodeName}`, category: 'topology', nodeId: node?.id, nodeName },
+                () => previousGraphRemove.call(this, node, ...rest),
+                this
+            );
+        };
+    }
 
     const previousNodeRemoved = graphWithCallbacks.onNodeRemoved;
     graphWithCallbacks.onNodeRemoved = (node: any) => {
         previousNodeRemoved?.call(graph, node);
         if (stageReady && !stageHydrating && !snapshotController.isApplyingSnapshot()) {
             snapshotController.syncTopologyFromLiteGraph(graph);
+            const nodeName = String(node?.properties?.node_name || node?.title || node?.type || 'Node');
+            recordEditorHistoryEdit({ label: `Remove ${nodeName}`, category: 'topology', nodeId: node?.id, nodeName }, graph);
         }
         scheduleStageSave();
     };
@@ -6566,7 +6952,10 @@ function installStageAutosave(graph: LGraph, canvas: HTMLCanvasElement) {
     // scheduleStageSave keeps ordinary clicks from producing network writes.
     canvas.addEventListener('mouseup', () => {
         if (stageReady && !stageHydrating && !isGraphEvaluating() && !snapshotController.isApplyingSnapshot()) {
-            snapshotController.syncLayoutFromLiteGraph(graph);
+            const moved = snapshotController.syncLayoutFromLiteGraph(graph);
+            if (moved) {
+                recordEditorHistoryEdit({ label: 'Update canvas layout', category: 'layout', coalesceKey: 'canvas:layout' }, graph);
+            }
         }
         scheduleStageSave();
     });
@@ -6579,6 +6968,16 @@ window.addEventListener('node-property-changed', (evt: Event) => {
         const node = graph?.getNodeById?.(detail.nodeId);
         if (node) {
             snapshotController.onLiteGraphNodePropertyChanged(node, String(detail.key));
+            const info = formatHistoryPropertyEditLabel(node, String(detail.key), detail.value);
+            recordEditorHistoryEdit({
+                label: info.label,
+                category: info.category,
+                nodeId: node.id,
+                nodeName: String(node.properties?.node_name || node.title || ''),
+                fieldKey: String(detail.key),
+                coalesceKey: info.coalesceKey,
+                snapshotId: snapshotController.getActiveSnapshotId(),
+            }, graph);
         }
     }
     scheduleStageSave();
@@ -6590,20 +6989,34 @@ window.addEventListener('node-property-changed', (evt: Event) => {
 window.addEventListener('node-visualization-toggled', () => {
     if (stageReady && !stageHydrating && !snapshotController.isApplyingSnapshot()) {
         const graph = (window as any).editorGraph as LGraph | undefined;
-        if (graph) snapshotController.syncLayoutFromLiteGraph(graph);
+        if (graph) {
+            snapshotController.syncLayoutFromLiteGraph(graph);
+            recordEditorHistoryEdit({ label: 'Toggle node visualizer', category: 'layout' }, graph);
+        }
     }
     scheduleStageSave();
 });
 window.addEventListener('graph-connections-changed', () => {
     if (stageReady && !stageHydrating && !snapshotController.isApplyingSnapshot()) {
         const graph = (window as any).editorGraph as LGraph | undefined;
-        if (graph) snapshotController.syncTopologyFromLiteGraph(graph);
+        if (graph) {
+            snapshotController.syncTopologyFromLiteGraph(graph);
+            recordEditorHistoryEdit({ label: 'Update connections', category: 'topology' }, graph);
+        }
     }
     scheduleStageSave();
     timelineViewInstance?.scheduleModelRefresh();
     renderGlobalPathBar?.();
 });
-window.addEventListener('global-parameters-changed', () => {
+window.addEventListener('global-parameters-changed', (evt: Event) => {
+    if (stageReady && !stageHydrating && !snapshotController.isApplyingSnapshot()) {
+        const gp = (evt as CustomEvent)?.detail || globalParameters;
+        recordEditorHistoryEdit({
+            label: `Track · ${gp.bpm ?? globalParameters.bpm} BPM`,
+            category: 'global',
+            coalesceKey: 'global:parameters',
+        });
+    }
     scheduleStageSave();
     timelineViewInstance?.scheduleModelRefresh();
     renderGlobalPathBar?.();
@@ -6611,7 +7024,10 @@ window.addEventListener('global-parameters-changed', () => {
 window.addEventListener('set-main-preview-node', () => {
     if (stageReady && !stageHydrating && !snapshotController.isApplyingSnapshot()) {
         const graph = (window as any).editorGraph as LGraph | undefined;
-        if (graph) snapshotController.syncTopologyFromLiteGraph(graph);
+        if (graph) {
+            snapshotController.syncTopologyFromLiteGraph(graph);
+            recordEditorHistoryEdit({ label: 'Set main preview node', category: 'topology' }, graph);
+        }
     }
     scheduleStageSave();
     timelineViewInstance?.scheduleModelRefresh();

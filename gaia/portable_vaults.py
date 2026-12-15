@@ -7,6 +7,7 @@ import json
 import mimetypes
 import os
 from pathlib import Path
+import threading
 from typing import Any
 import uuid
 
@@ -21,6 +22,17 @@ VAULT_MANIFEST_FORMAT = "gaia-portable-vault"
 VAULT_MANIFEST_VERSION = 1
 
 _SYNCABLE_AUDIO_TYPES = {"audio", "track", "sample"}
+_DISCOVERY_LOCK = threading.RLock()
+_MANIFEST_HEADER_CACHE: dict[str, tuple[int, int, dict[str, Any]]] = {}
+_SKIP_MOUNT_SCAN_DIRS = {
+    "System Volume Information",
+    "Windows",
+    "Program Files",
+    "Program Files (x86)",
+    "Users",
+    "ProgramData",
+    "Recovery",
+}
 
 
 class VaultOfflineError(ValueError):
@@ -166,9 +178,18 @@ def try_auto_relocate_vault(db: Session, vault: models.Vault) -> bool:
         getattr(vault, "custom_layout", "root"),
     )
     _rewrite_vault_store_paths(db, vault, old_store, candidate_store)
-    vault.custom_path = str(candidate_store.parent)
-    vault.custom_layout = "root"
-    vault.storage_key = candidate_store.name
+    key_conflict = (
+        db.query(models.Vault.id)
+        .filter(models.Vault.storage_key == candidate_store.name, models.Vault.id != vault.id)
+        .first()
+    )
+    if key_conflict:
+        vault.custom_path = str(candidate_store)
+        vault.custom_layout = "vault"
+    else:
+        vault.custom_path = str(candidate_store.parent)
+        vault.custom_layout = "root"
+        vault.storage_key = candidate_store.name
     vault.volume_rel_path = rel_path
     db.commit()
     return True
@@ -296,6 +317,8 @@ def export_portable_vault_manifest(
             "tags": sorted({t.name for t in (it.tags or [])}),
             "attributes": attrs,
         }
+        if crud.supports_rating(it) and getattr(it, "rating", None) is not None:
+            entry["rating"] = float(it.rating)
         if isinstance(it, models.FolderItem):
             entry["title"] = it.title
             entry["source_kind"] = it.source_kind
@@ -390,6 +413,7 @@ def export_portable_vault_manifest(
         "mirrors": serialized_mirrors,
     }
     _atomic_write_json(vault_manifest_path(store), doc)
+    _MANIFEST_HEADER_CACHE.pop(os.path.normcase(str(vault_manifest_path(store))), None)
     vault.portable_rev = new_rev
     vault.last_portable_sync_at = now
     db.commit()
@@ -476,6 +500,14 @@ def _create_item_from_entry(
         to_portable=False,
         volume_label_hint=vol_label,
     )
+    is_sample_pack = item_type in {"folder", "collection"} and attrs.get("profile_id") == "sample_pack"
+    raw_rating = entry.get("rating")
+    restored_rating = None
+    if raw_rating is not None and (crud.supports_rating(item_type) or is_sample_pack):
+        try:
+            restored_rating = crud.normalize_rating(raw_rating)
+        except ValueError:
+            restored_rating = None
     common = dict(
         absolute_path=str(abs_path),
         vault_id=vault_id,
@@ -485,6 +517,7 @@ def _create_item_from_entry(
         mime_type=entry.get("mime_type"),
         storage_mode=storage_mode,
         availability=availability,
+        rating=restored_rating,
         metadata_json=json.dumps(attrs),
     )
 
@@ -686,6 +719,21 @@ def sync_from_portable_manifest(
             enabled=bool(m.get("enabled", True)),
         )
         db.add(mirror)
+
+    doc_name = (doc.get("name") or "").strip()
+    if doc_name and doc_name != vault.name:
+        conflict = (
+            db.query(models.Vault.id)
+            .filter(models.Vault.name == doc_name, models.Vault.id != vault.id)
+            .first()
+        )
+        if not conflict:
+            vault.name = doc_name
+    if "description" in doc:
+        vault.description = doc.get("description")
+    doc_preview = (doc.get("preview") or "").strip().lower()
+    if doc_preview in {"quick", "lazy", "hidden"}:
+        vault.preview = doc_preview
 
     vault.is_portable = True
     vault.vault_uid = doc.get("vault_uid") or vault.vault_uid or str(uuid.uuid4())
@@ -1199,42 +1247,426 @@ def bootstrap_vault_from_disk(db: Session, vault: models.Vault) -> dict[str, Any
     }
 
 
-def startup_sync_portable_vaults(db: Session) -> dict[str, int]:
-    """Reconcile portable vaults (and auto-adopt custom vaults carrying ``.gaia/vault.json``)."""
-    stats = {"relocated": 0, "synced": 0, "adopted": 0}
-    all_vaults = db.query(models.Vault).order_by(models.Vault.id.asc()).all()
-    for vault in all_vaults:
+def _try_relocate_unmarked_portable_vault(db: Session, vault: models.Vault) -> bool:
+    """Locate a non-portable custom vault if its volume moved and now carries ``.gaia/vault.json``."""
+    if not vault.custom_path:
+        return False
+    old_store = _vault_store_from_fields(
+        vault.storage_key,
+        vault.custom_path,
+        getattr(vault, "custom_layout", "root"),
+    )
+    if old_store.is_dir():
+        return False
+
+    kind, scope, rel = portable_paths.parse_portable_uri(vault.custom_path)
+    volumes = portable_paths.list_mounted_volumes()
+    # Prioritize matching volume label if the legacy path carried one (e.g. /Volumes/<Label>/...).
+    ordered_vols = sorted(
+        volumes,
+        key=lambda v: 0 if (kind == "legacy_mac_volume" and v["label"].casefold() == scope.casefold()) else 1,
+    )
+    existing_stores = {
+        os.path.normcase(
+            str(
+                _vault_store_from_fields(
+                    other.storage_key,
+                    other.custom_path,
+                    getattr(other, "custom_layout", "root"),
+                ).resolve()
+            )
+        )
+        for other in db.query(models.Vault).filter(models.Vault.id != vault.id).all()
+    }
+
+    for vol in ordered_vols:
+        mount = Path(vol["mount"])
+        candidates: list[Path] = []
+        if rel:
+            rel_parts = [p for p in rel.split("/") if p]
+            if getattr(vault, "custom_layout", "root") == "vault":
+                candidates.append(mount / Path(*rel_parts))
+            else:
+                candidates.append(mount / Path(*rel_parts) / vault.storage_key)
+        candidates.append(mount / vault.storage_key)
+
+        for cand in candidates:
+            try:
+                cand_resolved = cand.resolve()
+            except OSError:
+                continue
+            if not cand_resolved.is_dir():
+                continue
+            if os.path.normcase(str(cand_resolved)) in existing_stores:
+                continue
+            doc = read_vault_manifest(cand_resolved)
+            if not doc:
+                continue
+            if doc.get("storage_key") and doc.get("storage_key") != vault.storage_key:
+                continue
+            if vault.vault_uid and doc.get("vault_uid") and doc.get("vault_uid") != vault.vault_uid:
+                continue
+
+            _rewrite_vault_store_paths(db, vault, old_store, cand_resolved)
+            vault.custom_path = str(cand_resolved.parent)
+            vault.custom_layout = "root"
+            vault.storage_key = cand_resolved.name
+            _lbl, _m, rel_posix = portable_paths.get_volume_for_path(cand_resolved)
+            vault.volume_label = _lbl or vol["label"]
+            vault.volume_rel_path = rel_posix or cand_resolved.name
+            db.commit()
+            return True
+    return False
+
+
+def reconcile_portable_vault(
+    db: Session,
+    vault: models.Vault,
+    *,
+    refresh_volumes: bool = True,
+    force_manifest_sync: bool = False,
+) -> dict[str, Any]:
+    """Auto-recognize ``.gaia/vault.json``, relocate mounted drives, and pull newer portable revisions."""
+    if refresh_volumes:
+        portable_paths.invalidate_volume_cache()
+
+    if not getattr(vault, "is_portable", False):
         store = _vault_store_from_fields(
             vault.storage_key,
             vault.custom_path,
             getattr(vault, "custom_layout", "root"),
-        )
-        if not getattr(vault, "is_portable", False):
-            # Auto-adopt a custom-path vault (e.g. Mac's existing live-recordings vault)
-            # when the SSD sidecar .gaia/vault.json is present.
-            if vault.custom_path and store.is_dir():
-                doc = read_vault_manifest(store)
-                if doc:
-                    vault.is_portable = True
-                    sync_from_portable_manifest(db, vault, reset_local=True)
-                    stats["adopted"] += 1
-            continue
-
-        if try_auto_relocate_vault(db, vault):
-            stats["relocated"] += 1
-            store = _vault_store_from_fields(
-                vault.storage_key,
-                vault.custom_path,
-                getattr(vault, "custom_layout", "root"),
-            )
-
-        if is_vault_online(vault):
+        ).resolve()
+        relocated = False
+        if not store.is_dir() and vault.custom_path:
+            relocated = _try_relocate_unmarked_portable_vault(db, vault)
+            if relocated:
+                store = _vault_store_from_fields(
+                    vault.storage_key,
+                    vault.custom_path,
+                    getattr(vault, "custom_layout", "root"),
+                ).resolve()
+        if store.is_dir():
             doc = read_vault_manifest(store)
             if doc:
-                disk_rev = int(doc.get("rev") or 0)
-                if disk_rev > int(vault.portable_rev or 0) or (
-                    doc.get("vault_uid") and vault.vault_uid and doc.get("vault_uid") != vault.vault_uid
-                ):
-                    sync_from_portable_manifest(db, vault, reset_local=True)
-                    stats["synced"] += 1
-    return stats
+                vault.is_portable = True
+                sync_from_portable_manifest(db, vault, reset_local=True)
+                return {
+                    "is_portable": True,
+                    "online": True,
+                    "adopted": True,
+                    "relocated": relocated,
+                    "synced": True,
+                }
+        return {
+            "is_portable": False,
+            "online": store.is_dir() if vault.custom_path else True,
+            "adopted": False,
+            "relocated": False,
+            "synced": False,
+        }
+
+    relocated = False
+    if not is_vault_online(vault):
+        relocated = try_auto_relocate_vault(db, vault)
+    if not is_vault_online(vault):
+        return {
+            "is_portable": True,
+            "online": False,
+            "adopted": False,
+            "relocated": relocated,
+            "synced": False,
+        }
+
+    store = _vault_store_from_fields(
+        vault.storage_key,
+        vault.custom_path,
+        getattr(vault, "custom_layout", "root"),
+    ).resolve()
+    doc = read_vault_manifest(store)
+    if doc:
+        disk_rev = int(doc.get("rev") or 0)
+        uid_changed = bool(doc.get("vault_uid") and vault.vault_uid and doc.get("vault_uid") != vault.vault_uid)
+        if force_manifest_sync or disk_rev > int(vault.portable_rev or 0) or uid_changed:
+            sync_from_portable_manifest(db, vault, reset_local=True)
+            return {
+                "is_portable": True,
+                "online": True,
+                "adopted": False,
+                "relocated": relocated,
+                "synced": True,
+            }
+
+    return {
+        "is_portable": True,
+        "online": True,
+        "adopted": False,
+        "relocated": relocated,
+        "synced": False,
+    }
+
+
+def _read_manifest_header_cached(store: Path) -> dict[str, Any] | None:
+    """Fast header-only manifest check keyed by (path, mtime_ns, size)."""
+    manifest = vault_manifest_path(store)
+    try:
+        st = manifest.stat()
+    except OSError:
+        return None
+    if not manifest.is_file():
+        return None
+    key = os.path.normcase(str(manifest))
+    cached = _MANIFEST_HEADER_CACHE.get(key)
+    if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+        return cached[2]
+    data = read_vault_manifest(store)
+    if not data:
+        return None
+    header = {
+        "format": data.get("format"),
+        "vault_uid": data.get("vault_uid"),
+        "name": data.get("name"),
+        "description": data.get("description"),
+        "storage_key": data.get("storage_key"),
+        "preview": data.get("preview"),
+        "rev": int(data.get("rev") or 0),
+    }
+    _MANIFEST_HEADER_CACHE[key] = (st.st_mtime_ns, st.st_size, header)
+    return header
+
+
+def _scan_mounted_portable_vaults() -> list[tuple[Path, str, str, dict[str, Any]]]:
+    """Scan mounted volumes (root and 1-level subfolders) for ``.gaia/vault.json``."""
+    found: list[tuple[Path, str, str, dict[str, Any]]] = []
+    seen_stores: set[str] = set()
+    for vol in portable_paths.list_mounted_volumes():
+        label = (vol.get("label") or "").strip() or "External Drive"
+        mount = Path(vol["mount"])
+        try:
+            mount_res = mount.resolve()
+        except OSError:
+            continue
+        if not mount_res.is_dir() or mount_res == Path("/"):
+            continue
+
+        # Check root of volume (<mount>/.gaia/vault.json)
+        root_header = _read_manifest_header_cached(mount_res)
+        if root_header:
+            k = os.path.normcase(str(mount_res))
+            if k not in seen_stores:
+                seen_stores.add(k)
+                found.append((mount_res, "vault", label, root_header))
+
+        # Check immediate subfolders (<mount>/<folder>/.gaia/vault.json)
+        try:
+            with os.scandir(mount_res) as it:
+                for entry in it:
+                    name = entry.name
+                    if not name or name.startswith((".", "$")) or name in _SKIP_MOUNT_SCAN_DIRS:
+                        continue
+                    try:
+                        if not entry.is_dir(follow_symlinks=False):
+                            continue
+                        sub_res = Path(entry.path).resolve()
+                    except OSError:
+                        continue
+                    sub_header = _read_manifest_header_cached(sub_res)
+                    if sub_header:
+                        k = os.path.normcase(str(sub_res))
+                        if k not in seen_stores:
+                            seen_stores.add(k)
+                            found.append((sub_res, "root", label, sub_header))
+        except OSError:
+            continue
+    return found
+
+
+def discover_ssd_portable_vaults(
+    db: Session,
+    *,
+    refresh_volumes: bool = False,
+) -> dict[str, Any]:
+    """Discover connected SSD portable vaults, sync revisions, and prune disconnected transient ones."""
+    with _DISCOVERY_LOCK:
+        if refresh_volumes:
+            portable_paths.invalidate_volume_cache()
+
+        stats: dict[str, Any] = {
+            "relocated": 0,
+            "synced": 0,
+            "adopted": 0,
+            "discovered": 0,
+            "pruned": 0,
+            "synced_vault_ids": set(),
+        }
+        all_vaults = db.query(models.Vault).order_by(models.Vault.id.asc()).all()
+        total_vaults = len(all_vaults)
+
+        for vault in all_vaults:
+            p_res = reconcile_portable_vault(db, vault, refresh_volumes=False)
+            if p_res["relocated"]:
+                stats["relocated"] += 1
+            if p_res["adopted"]:
+                stats["adopted"] += 1
+            elif p_res["synced"]:
+                stats["synced"] += 1
+            if p_res["synced"]:
+                stats["synced_vault_ids"].add(vault.id)
+
+            # Prune non-permanent (transient) portable vaults once their SSD is disconnected.
+            if (
+                p_res["is_portable"]
+                and not p_res["online"]
+                and not bool(getattr(vault, "is_permanent", True))
+                and total_vaults > 1
+            ):
+                _clear_vault_local_rows(db, vault.id)
+                db.delete(vault)
+                db.commit()
+                total_vaults -= 1
+                stats["pruned"] += 1
+
+        remaining_vaults = db.query(models.Vault).order_by(models.Vault.id.asc()).all()
+        by_uid = {v.vault_uid: v for v in remaining_vaults if getattr(v, "vault_uid", None)}
+        by_store = {
+            os.path.normcase(
+                str(
+                    _vault_store_from_fields(
+                        v.storage_key,
+                        v.custom_path,
+                        getattr(v, "custom_layout", "root"),
+                    ).resolve()
+                )
+            ): v
+            for v in remaining_vaults
+        }
+        used_names = {v.name for v in remaining_vaults}
+        used_keys = {v.storage_key for v in remaining_vaults}
+
+        for cand_store, cand_layout, vol_label, header in _scan_mounted_portable_vaults():
+            cand_uid = header.get("vault_uid")
+            cand_key_norm = os.path.normcase(str(cand_store))
+            if (cand_uid and cand_uid in by_uid) or (cand_key_norm in by_store):
+                continue
+
+            base_name = (header.get("name") or "").strip() or cand_store.name
+            resolved_name = base_name
+            if resolved_name in used_names:
+                resolved_name = f"{base_name} ({vol_label})"
+                idx = 2
+                while resolved_name in used_names:
+                    resolved_name = f"{base_name} ({vol_label} {idx})"
+                    idx += 1
+
+            raw_key = cand_store.name if cand_layout == "root" else ((header.get("storage_key") or "").strip() or cand_store.name)
+            if cand_layout == "root" and raw_key not in used_keys:
+                storage_key = raw_key
+                custom_path = str(cand_store.parent.resolve())
+                custom_layout = "root"
+            else:
+                uid_suffix = (cand_uid or uuid.uuid4().hex)[:8]
+                storage_key = f"{raw_key}-{uid_suffix}"
+                idx = 2
+                while storage_key in used_keys:
+                    storage_key = f"{raw_key}-{uid_suffix}-{idx}"
+                    idx += 1
+                custom_path = str(cand_store.resolve())
+                custom_layout = "vault"
+
+            preview = (header.get("preview") or "quick").strip().lower()
+            if preview not in {"quick", "lazy", "hidden"}:
+                preview = "quick"
+            _lbl, _m, rel_posix = portable_paths.get_volume_for_path(cand_store)
+            new_vault = models.Vault(
+                name=resolved_name,
+                description=header.get("description"),
+                storage_key=storage_key,
+                custom_path=custom_path,
+                custom_layout=custom_layout,
+                preview=preview,
+                is_portable=True,
+                is_permanent=False,
+                vault_uid=cand_uid or str(uuid.uuid4()),
+                volume_label=_lbl or vol_label,
+                volume_rel_path=rel_posix or cand_store.name,
+                portable_rev=0,
+            )
+            db.add(new_vault)
+            db.commit()
+            db.refresh(new_vault)
+            sync_from_portable_manifest(db, new_vault, reset_local=True)
+
+            used_names.add(new_vault.name)
+            used_keys.add(new_vault.storage_key)
+            if new_vault.vault_uid:
+                by_uid[new_vault.vault_uid] = new_vault
+            by_store[cand_key_norm] = new_vault
+            stats["discovered"] += 1
+            stats["synced_vault_ids"].add(new_vault.id)
+
+        return stats
+
+
+def set_portable_vault_permanent(
+    db: Session,
+    vault_id: int,
+    *,
+    permanent: bool,
+) -> dict[str, Any]:
+    """Save a connected portable vault as a permanent metadata image cache, or revert to SSD-only."""
+    from . import vaults as vaults_service
+
+    portable_paths.invalidate_volume_cache()
+    vault = db.query(models.Vault).filter(models.Vault.id == vault_id).first()
+    if not vault:
+        raise ValueError("Vault not found")
+
+    p_res = reconcile_portable_vault(db, vault, refresh_volumes=False)
+    if not p_res["is_portable"]:
+        raise ValueError("Only portable vaults can toggle permanent image caching")
+
+    if permanent:
+        vault.is_permanent = True
+        db.commit()
+        db.refresh(vault)
+        return {
+            "vault_id": vault.id,
+            "is_permanent": True,
+            "removed": False,
+            "vault": vaults_service._populate(vault),
+        }
+
+    # Unpin permanent cache: if offline, delete the cached DB rows; if online, keep while SSD is connected.
+    if not p_res["online"]:
+        if db.query(models.Vault).count() <= 1:
+            raise ValueError("The last vault cannot be removed")
+        _clear_vault_local_rows(db, vault.id)
+        db.delete(vault)
+        db.commit()
+        return {
+            "vault_id": vault_id,
+            "is_permanent": False,
+            "removed": True,
+            "vault": None,
+        }
+
+    vault.is_permanent = False
+    db.commit()
+    db.refresh(vault)
+    return {
+        "vault_id": vault.id,
+        "is_permanent": False,
+        "removed": False,
+        "vault": vaults_service._populate(vault),
+    }
+
+
+def startup_sync_portable_vaults(db: Session) -> dict[str, int]:
+    """Reconcile portable vaults, auto-discover connected SSD vaults, and prune offline transient ones."""
+    res = discover_ssd_portable_vaults(db, refresh_volumes=True)
+    return {
+        "relocated": int(res["relocated"]),
+        "synced": int(res["synced"]),
+        "adopted": int(res["adopted"]),
+        "discovered": int(res["discovered"]),
+        "pruned": int(res["pruned"]),
+    }

@@ -23,8 +23,9 @@
 
 ## For Developers
 
-Technical architecture, canonical schema, and repository setup live at the project root:
+Technical architecture, canonical schema, and repository setup live across the root and `docs/architecture/`:
 
 - [Project Setup & Run Guide](../README.md)
-- [SIN Architecture & Technical Documentation](../DOCS.md)
-- [Canonical Graph Schema (`sin-graph`)](../GRAPH_SCHEMA.md)
+- [SIN Architecture & Technical Documentation](./architecture/ARCHITECTURE.md)
+- [Canonical Graph Schema (`sin-graph`)](./architecture/GRAPH_SCHEMA.md)
+- [Node Editor Agent Notes (Archived)](./archive/NODE_EDITOR_AGENT_NOTES.md)

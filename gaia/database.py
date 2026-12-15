@@ -181,6 +181,10 @@ def migrate_portable_vaults() -> None:
             connection.execute(
                 text("ALTER TABLE vaults ADD COLUMN is_portable BOOLEAN NOT NULL DEFAULT 0")
             )
+        if "is_permanent" not in columns:
+            connection.execute(
+                text("ALTER TABLE vaults ADD COLUMN is_permanent BOOLEAN NOT NULL DEFAULT 1")
+            )
         if "vault_uid" not in columns:
             connection.execute(text("ALTER TABLE vaults ADD COLUMN vault_uid VARCHAR"))
         if "volume_label" not in columns:
@@ -321,9 +325,38 @@ def migrate_track_loudness(target_engine=None) -> None:
             if col_name not in columns:
                 connection.execute(text(f"ALTER TABLE track_items ADD COLUMN {col_name} {col_type}"))
 
+def _ensure_item_rating_raw(raw_conn) -> None:
+    """Idempotently add the normalized ``rating`` column to ``items`` on a raw sqlite3 connection."""
+    cur = raw_conn.cursor()
+    try:
+        tables = {
+            row[0]
+            for row in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        if "items" not in tables:
+            return
+        columns = {row[1] for row in cur.execute("PRAGMA table_info(items)").fetchall()}
+        if "rating" not in columns:
+            cur.execute("ALTER TABLE items ADD COLUMN rating FLOAT")
+    finally:
+        cur.close()
+
+
+def migrate_item_rating(target_engine=None) -> None:
+    """Add the normalized ``rating`` column to existing ``items`` tables."""
+    eng = target_engine or engine
+    if "items" not in set(inspect(eng).get_table_names()):
+        return
+    columns = {column["name"] for column in inspect(eng).get_columns("items")}
+    if "rating" not in columns:
+        with eng.begin() as connection:
+            connection.execute(text("ALTER TABLE items ADD COLUMN rating FLOAT"))
+
+
 def ensure_catalog_acceleration_raw(raw_conn) -> None:
     """Idempotently install revision tracking, changelog triggers, and FTS5 on a raw sqlite3 connection."""
     _ensure_track_loudness_raw(raw_conn)
+    _ensure_item_rating_raw(raw_conn)
     cur = raw_conn.cursor()
     try:
         tables = {

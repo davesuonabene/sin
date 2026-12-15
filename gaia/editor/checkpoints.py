@@ -114,10 +114,28 @@ def restore_checkpoint(db: Session, project_id: int, checkpoint_id: str) -> dict
     if session_doc.get("engine") != getattr(project, "editor_engine", "sin"):
         raise ValueError("Checkpoint engine does not match this project's engine")
 
-    project_manifest.write_project_session(db, project.id, session_doc)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    existing_history = project_manifest.read_project_history(project)
+    restored_history = project_manifest.merge_project_history_on_save(
+        existing_history,
+        {
+            "last_edited_at": now_iso,
+            "edits_since_last_save": 0,
+            "save_summary": f"Restored checkpoint: {entry.get('label') or checkpoint_id}",
+        },
+        saved_at=now_iso,
+        source="checkpoint",
+    )
+    project_manifest.sync_project_manifest(
+        db,
+        project.id,
+        editor_session=session_doc,
+        history=restored_history,
+    )
     return {
         "restored_checkpoint": entry,
         "session": session_doc,
+        "history": restored_history,
     }
 
 

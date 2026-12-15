@@ -337,6 +337,16 @@ def resolve_portable_path(
                 cand = (vmount / rel).resolve() if rel else vmount.resolve()
                 if cand.exists():
                     return cand
+        # Fallback when no volume hint is provided (e.g. SIN API resolving a legacy Windows path on macOS/Linux)
+        if rel:
+            for vol in list_mounted_volumes():
+                vmount = Path(vol["mount"])
+                try:
+                    cand = (vmount / rel).resolve()
+                    if cand.exists():
+                        return cand
+                except OSError:
+                    continue
         return literal if os.name == "nt" else None
 
     if kind == "absolute":

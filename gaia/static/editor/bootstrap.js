@@ -1,5 +1,5 @@
 import { fetchRegistry } from './engine-registry.js';
-import { createTransportController } from './transport.js?v=6';
+import { createTransportController } from './transport.js?v=7';
 import { createExportModal } from './export-modal.js?v=2';
 import { createEditorHost } from './editor-host.js?v=4';
 import { SinEngine } from './engines/sin-engine.js?v=8';

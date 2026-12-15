@@ -143,11 +143,11 @@ export class RealtimeAudioClient {
         peakColumns?: number;
         signal?: AbortSignal | null;
     }): Promise<RealtimePlanLoadedResult>;
-    previewItem(itemId: number, opts?: { play?: boolean; signal?: AbortSignal | null }): Promise<RealtimePlanLoadedResult & { load_ms?: number; is_playing?: boolean; playhead_sec?: number }>;
+    previewItem(itemId: number, opts?: { play?: boolean; seekSec?: number; signal?: AbortSignal | null }): Promise<RealtimePlanLoadedResult & { load_ms?: number; is_playing?: boolean; playhead_sec?: number; item_id?: number }>;
     previewFile(
         filepath: string,
-        opts?: { play?: boolean; computePeaks?: boolean; peakColumns?: number; signal?: AbortSignal | null }
-    ): Promise<RealtimePlanLoadedResult & { load_ms?: number; is_playing?: boolean; playhead_sec?: number }>;
+        opts?: { play?: boolean; seekSec?: number; computePeaks?: boolean; peakColumns?: number; signal?: AbortSignal | null }
+    ): Promise<RealtimePlanLoadedResult & { load_ms?: number; is_playing?: boolean; playhead_sec?: number; filepath?: string }>;
     setParam(nodeId: string | number, param: string, value: number, rampMs?: number): boolean;
     setStageParam(nodeId: string | number, stageIndex: number, paramIndex: number, value: number, rampMs?: number): boolean;
     setStageEnabled(nodeId: string | number, stageIndex: number, enabled: boolean): boolean;

@@ -411,6 +411,7 @@ class RealtimeAudioHost:
         *,
         expected_gen: Optional[int] = None,
         play: bool = True,
+        seek_sec: float = 0.0,
         compute_peaks: bool = False,
         peak_columns: int = 512,
     ) -> Dict[str, Any]:
@@ -451,7 +452,12 @@ class RealtimeAudioHost:
                 return {"ok": False, "error": "Failed to decode audio file in libsin_dsp"}
             self._active_plan = plan
             self._apply_active_probes_locked()
-            eng.set_transport(playing=bool(play), seek_sec=0.0, loop_enabled=False)
+            pre_tel = eng.read_telemetry(include_scope=False)
+            pre_dur = float(pre_tel.get("duration_sec") or 0.0)
+            req_seek = max(0.0, float(seek_sec or 0.0))
+            target_seek = min(pre_dur - 0.05, req_seek) if (pre_dur > 0.1 and req_seek > 0.0) else (0.0 if pre_dur <= 0.1 else req_seek)
+            target_seek = max(0.0, target_seek)
+            eng.set_transport(playing=bool(play), seek_sec=target_seek, loop_enabled=False)
             tel = eng.read_telemetry(include_scope=False)
 
         master_peaks: list[float] = []
@@ -462,6 +468,7 @@ class RealtimeAudioHost:
         elapsed_ms = round((perf_counter() - t0) * 1000.0, 2)
         result: Dict[str, Any] = {
             "ok": True,
+            "filepath": path_str,
             "duration_sec": tel["duration_sec"],
             "sample_rate": tel["sample_rate"],
             "is_playing": tel["is_playing"],
@@ -478,13 +485,17 @@ class RealtimeAudioHost:
         *,
         expected_gen: Optional[int] = None,
         play: bool = True,
+        seek_sec: float = 0.0,
     ) -> Dict[str, Any]:
         if self._item_path_resolver is None:
             return {"ok": False, "error": "Item preview resolver is not configured"}
         resolved = self._item_path_resolver(int(item_id))
         if not resolved:
             return {"ok": False, "error": "Audio item not found or unavailable"}
-        return self.preview_file(resolved, expected_gen=expected_gen, play=play)
+        res = self.preview_file(resolved, expected_gen=expected_gen, play=play, seek_sec=seek_sec)
+        if isinstance(res, dict):
+            res["item_id"] = int(item_id)
+        return res
 
     def _prepare_engine_sample_rate(self) -> Tuple[Optional[SinAudioEngine], int]:
         eng = self._ensure_engine()
@@ -1647,6 +1658,7 @@ class RealtimeAudioHost:
                             int(item_id_val),
                             expected_gen=g,
                             play=bool(m.get("play", True)),
+                            seek_sec=float(m.get("seek_sec", 0.0) or 0.0),
                         )
                         if not result.get("superseded"):
                             await _send_json({"type": "preview_loaded", "req_id": rid, **result})
@@ -1665,6 +1677,7 @@ class RealtimeAudioHost:
                             str(m.get("filepath") or ""),
                             expected_gen=g,
                             play=bool(m.get("play", True)),
+                            seek_sec=float(m.get("seek_sec", 0.0) or 0.0),
                             compute_peaks=bool(m.get("compute_peaks", False)),
                             peak_columns=int(m.get("peak_columns", 512)),
                         )

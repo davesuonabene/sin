@@ -961,6 +961,20 @@ struct SinEngine {
                         continue;
                     }
 
+                    // Unity fast path for offline disk-streaming sources (zero per-sample atomics/seeks)
+                    if (offline_mode && clip.is_streaming && clip.stream_reader && !clip.layered_tiles &&
+                        unity_rate && !wraps_in_block && !loop_src &&
+                        fade_in == 0 && fade_out == 0 && rel_len == 0) {
+                        const int64_t s_begin = std::max<int64_t>(0, clip_t0 - block_start_frame);
+                        const int64_t s_end   = std::min<int64_t>(active_n, std::min(clip_t1, clip_t0 + src_win_len) - block_start_frame);
+                        if (s_end > s_begin) {
+                            const int64_t src_idx = src_win_start + (block_start_frame + s_begin - clip_t0);
+                            clip.stream_reader->read_block_offline(
+                                src_idx, s_end - s_begin, dst_l + s_begin, dst_r + s_begin, clip_gain);
+                        }
+                        continue;
+                    }
+
                     bool hinted_raw_cursor_in_block = false;
                     int64_t tf = block_start_frame;
                     for (int64_t i = 0; i < active_n; ++i) {
@@ -1866,7 +1880,8 @@ SIN_API int32_t sin_engine_load_plan_with_chains(
 
             if (src->is_streaming) {
                 auto reader = std::make_unique<sin_dsp::DiskStreamReader>();
-                if (!reader->open(src->filepath, &engine->source_pool.vfs())) {
+                auto& stream_vfs = engine->offline_mode ? engine->source_pool.offline_vfs() : engine->source_pool.vfs();
+                if (!reader->open(src->filepath, &stream_vfs, engine->offline_mode)) {
                     if (!cs.layered_tiles) continue;
                     cs.is_streaming = false;
                 } else {
@@ -1901,7 +1916,9 @@ SIN_API int32_t sin_engine_load_plan_with_chains(
                             }
                         }
                     }
-                    reader->prewarm(init_frame);
+                    if (!engine->offline_mode) {
+                        reader->prewarm(init_frame);
+                    }
                     cs.stream_reader = std::move(reader);
                     plan->has_streaming_clips = true;
                 }

@@ -667,6 +667,66 @@ export class SimpleMediaEngine {
         };
     }
 
+    restoreHistorySnapshot(payload) {
+        const data = payload?.data || payload;
+        if (!data || typeof data !== 'object') return;
+        if (data.active_target_id) {
+            this.activeTargetId = data.active_target_id;
+        }
+        this.targetsState = structuredClone(data.targets || {});
+        const st = this.activeState();
+        this.selectedCutId = st?.view?.selected_cut_id || null;
+
+        if (this.container && st) {
+            const preGainInput = this.container.querySelector('#simple-pre-gain');
+            const preGainVal = this.container.querySelector('#simple-pre-gain-val');
+            if (preGainInput) {
+                preGainInput.value = String(Number(st.pre_gain_db || 0));
+                preGainInput.__sinSliderController?.sync?.();
+            }
+            if (preGainVal) preGainVal.textContent = formatDb(st.pre_gain_db || 0);
+
+            const volInput = this.container.querySelector('#simple-volume');
+            const volVal = this.container.querySelector('#simple-volume-val');
+            if (volInput) {
+                volInput.value = String(Number(st.volume ?? 1));
+                volInput.__sinSliderController?.sync?.();
+            }
+            if (volVal) volVal.textContent = `${Math.round(Number(st.volume ?? 1) * 100)}%`;
+
+            const normBtn = this.container.querySelector('#simple-normalize');
+            if (normBtn) {
+                normBtn.classList.toggle('active', Boolean(st.normalize));
+                normBtn.setAttribute('aria-pressed', String(Boolean(st.normalize)));
+            }
+
+            if (Array.isArray(st.layers)) {
+                for (const layer of st.layers) {
+                    const row = this.container.querySelector(`.simple-mt-layer-row[data-layer-id="${layer.item_id}"]`);
+                    if (!row) continue;
+                    const lPre = row.querySelector(`[data-layer-pre-gain="${layer.item_id}"]`);
+                    if (lPre) {
+                        lPre.value = String(Number(layer.pre_gain_db || 0));
+                        lPre.__sinSliderController?.sync?.();
+                    }
+                    const lVol = row.querySelector(`[data-layer-volume="${layer.item_id}"]`);
+                    if (lVol) {
+                        lVol.value = String(Number(layer.volume ?? 1));
+                        lVol.__sinSliderController?.sync?.();
+                    }
+                }
+            }
+        }
+
+        this.updateMultitrackLayerRowsUI();
+        this.updateCutButtonState();
+        this.renderRangeSummary();
+        this.renderCuts();
+        this.recomputeSummedWaveform();
+        this.pushRealtimeParams();
+        this.requestDraw(true);
+    }
+
     getProjectInitData() {
         const t = this.currentTarget();
         if (!t) return this.getSavePayload().data;

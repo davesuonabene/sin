@@ -7,10 +7,14 @@
  * + fast `/items/{id}/stream` HTMLAudioElement (long tracks or when native DLL is absent).
  */
 
-import { RealtimeAudioClient } from '/packages/media-client/src/realtime-client.js';
+import { RealtimeAudioClient } from '/packages/media-client/src/realtime-client.js?v=2';
 
 const MAX_WEBAUDIO_CACHE = 32;
 const MAX_WEBAUDIO_BYTES = 8 * 1024 * 1024; // 8 MB (~45s stereo 16-bit WAV)
+
+function _previewUtils() {
+    return window.GaiaPreviewVersionUtils || null;
+}
 
 class InstantAudioPreview {
     constructor({ wsPath = '/editor/realtime/ws' } = {}) {
@@ -25,6 +29,8 @@ class InstantAudioPreview {
         this._activeMode = null; // 'native' | 'webaudio' | 'html5' | null
         this._activeEntry = null;
         this._activeKey = null;
+        this._activeItemId = null;
+        this._activeStreamUrl = null;
         this._playToken = 0;
 
         // Track Web Audio playback timing for transport bar
@@ -54,6 +60,8 @@ class InstantAudioPreview {
             if (!footerSeeking && wasPlaying && !this._nativePlaying && this._nativeDuration > 0 && this._nativePlayhead >= this._nativeDuration - 0.05) {
                 this._activeMode = null;
                 this._activeKey = null;
+                this._activeItemId = null;
+                this._activeStreamUrl = null;
                 this._activeEntry = null;
                 window.gaiaTransport?.clearCustomDriver?.(this._transportDriver);
                 window.dispatchEvent(new CustomEvent('gaia:stop'));
@@ -62,6 +70,14 @@ class InstantAudioPreview {
 
         this._transportDriver = {
             getState: () => {
+                const targetInfo = this._activeEntry
+                    ? (window.gaiaLibraryPreviewTargets?.getTargetsForEntry?.(this._activeEntry) || null)
+                    : null;
+                const extraTargets = targetInfo ? {
+                    targets: targetInfo.targets || [],
+                    activeTargetId: targetInfo.activeTargetId || null,
+                    displayLabel: targetInfo.displayLabel || null,
+                } : {};
                 if (this._activeMode === 'native') {
                     return {
                         hasPlayback: Boolean(this._activeEntry),
@@ -69,6 +85,7 @@ class InstantAudioPreview {
                         currentTime: this._nativePlayhead,
                         duration: this._nativeDuration,
                         targetLabel: this._activeEntry?.title || 'Preview',
+                        ...extraTargets,
                     };
                 }
                 if (this._activeMode === 'webaudio') {
@@ -82,6 +99,7 @@ class InstantAudioPreview {
                         currentTime: nowPos,
                         duration: this._waDuration,
                         targetLabel: this._activeEntry?.title || 'Preview',
+                        ...extraTargets,
                     };
                 }
                 if (this._activeMode === 'html5' && this._activeAudioEl) {
@@ -92,9 +110,13 @@ class InstantAudioPreview {
                         currentTime: Number.isFinite(el.currentTime) ? el.currentTime : 0,
                         duration: Number.isFinite(el.duration) ? el.duration : 0,
                         targetLabel: this._activeEntry?.title || 'Preview',
+                        ...extraTargets,
                     };
                 }
                 return { hasPlayback: false, playing: false, currentTime: 0, duration: 0 };
+            },
+            selectTarget: (targetId) => {
+                window.gaiaLibraryPreviewTargets?.selectTarget?.(targetId, { fromTransport: true });
             },
             playPause: () => {
                 if (this._activeMode === 'native') {
@@ -173,14 +195,21 @@ class InstantAudioPreview {
                 }
             },
         };
-        // When stopped (not playing and at 0:00) and user selects another library item, release the stale
-        // stopped preview so the bottom transport bar transparently reflects the newly selected track.
+        // When stopped (not playing) and user selects another library item or switches file version,
+        // release the stale stopped preview so the transport bar reflects and plays the newly chosen source.
         window.addEventListener('gaia:selection', (event) => {
             if (window.gaiaEditorHost?.isOpen?.()) return;
-            const nextKey = event.detail?.entry?.id ?? null;
-            if (!this._activeKey || nextKey === this._activeKey) return;
+            const entry = event.detail?.entry || null;
+            const nextKey = entry?.id ?? null;
+            const nextItemId = _previewUtils()?.entryNumericId?.(entry)
+                ?? (Number(entry?.itemId ?? entry?.item?.id ?? entry?.content?.child_id) || null);
+            const sameSource = Boolean(
+                this._activeKey && nextKey === this._activeKey &&
+                (nextItemId ? this._activeItemId === nextItemId : true)
+            );
+            if (!this._activeKey || sameSource) return;
             const st = this._transportDriver.getState();
-            if (!st.playing && (st.currentTime || 0) <= 0.05) {
+            if (!st.playing) {
                 this.stop();
             }
         });
@@ -246,6 +275,8 @@ class InstantAudioPreview {
             this._activeSource = null;
             this._activeMode = null;
             this._activeKey = null;
+            this._activeItemId = null;
+            this._activeStreamUrl = null;
             this._activeEntry = null;
             window.gaiaTransport?.clearCustomDriver?.(this._transportDriver);
             window.dispatchEvent(new CustomEvent('gaia:stop'));
@@ -330,17 +361,45 @@ class InstantAudioPreview {
         }
         this._activeMode = null;
         this._activeKey = null;
+        this._activeItemId = null;
+        this._activeStreamUrl = null;
         this._activeEntry = null;
         window.dispatchEvent(new CustomEvent('gaia:stop'));
+    }
+
+    getActiveState() {
+        const st = this._transportDriver.getState();
+        return {
+            key: this._activeKey,
+            itemId: this._activeItemId,
+            streamUrl: this._activeStreamUrl,
+            entry: this._activeEntry,
+            playing: Boolean(st?.playing),
+            currentTime: Number(st?.currentTime) || 0,
+            duration: Number(st?.duration) || 0,
+        };
     }
 
     isPlayingKey(key) {
         return Boolean(this._activeKey && this._activeKey === key);
     }
 
-    async play(entry, { streamUrl, itemId = null, toggleIfSame = true } = {}) {
+    async play(entry, { streamUrl, itemId = null, toggleIfSame = true, seekSec = 0, autoPlay = true } = {}) {
         const key = entry?.id;
-        if (toggleIfSame && this._activeKey === key) {
+        const numericId = Number(itemId ?? entry?.itemId ?? entry?.item?.id ?? entry?.content?.child_id);
+        const utils = _previewUtils();
+        const sameLoadedSource = utils
+            ? utils.isSameLoadedPreviewSource(
+                { key: this._activeKey, itemId: this._activeItemId, streamUrl: this._activeStreamUrl },
+                { key, itemId: numericId, streamUrl }
+            )
+            : Boolean(
+                this._activeKey === key &&
+                ((Number.isFinite(numericId) && numericId > 0)
+                    ? this._activeItemId === numericId
+                    : (streamUrl && this._activeStreamUrl === streamUrl))
+            );
+        if (toggleIfSame && sameLoadedSource) {
             if (this._activeMode === 'native' || this._activeMode === 'webaudio' || this._activeMode === 'html5') {
                 this._transportDriver.playPause();
                 window.gaiaTransport?.render?.();
@@ -350,14 +409,17 @@ class InstantAudioPreview {
 
         this.stop();
         const token = ++this._playToken;
+        const startSec = Math.max(0, Number(seekSec) || 0);
+        const versionStamp = utils?.entryVersionStamp?.(entry) || '';
         this._activeKey = key;
+        this._activeItemId = (Number.isFinite(numericId) && numericId > 0) ? numericId : null;
+        this._activeStreamUrl = streamUrl || null;
         this._activeEntry = entry;
 
         // 1. Primary path: Existing native C++ libsin_dsp engine (< 5 ms from SSD / 0 ms C++ RAM LRU!)
-        const numericId = Number(itemId ?? entry?.itemId ?? entry?.item?.id ?? entry?.content?.child_id);
         const durSec = entry?.content?.duration_seconds ?? entry?.item?.duration_seconds ?? 0;
         if (Number.isFinite(numericId) && numericId > 0) {
-            void window.gaiaTransport?.loadWaveformForItem?.(numericId, durSec);
+            void window.gaiaTransport?.loadWaveformForItem?.(numericId, durSec, versionStamp);
         }
         const editorOpen = Boolean(window.gaiaEditorHost?.isOpen?.());
         if (!editorOpen && Number.isFinite(numericId) && numericId > 0) {
@@ -368,11 +430,14 @@ class InstantAudioPreview {
             }
             if (this._playToken !== token) return;
             if (this.realtime.connected && this.realtime.available) {
-                const res = await this.realtime.previewItem(numericId, { play: true });
+                const res = await this.realtime.previewItem(numericId, {
+                    play: Boolean(autoPlay),
+                    seekSec: startSec,
+                });
                 if (this._playToken !== token) return;
                 if (res && res.ok) {
                     this._activeMode = 'native';
-                    this._nativePlaying = true;
+                    this._nativePlaying = Boolean(autoPlay);
                     this._nativePlayhead = Number(res.playhead_sec) || 0;
                     this._nativeDuration = Number(res.duration_sec) || 0;
                     window.gaiaTransport?.setCustomDriver?.(this._transportDriver);
@@ -393,7 +458,19 @@ class InstantAudioPreview {
                 if (!Number.isFinite(numericId) || numericId <= 0) {
                     window.gaiaTransport?.setWaveformAudioBuffer?.(buffer, buffer.duration);
                 }
-                this._startWebAudioBuffer(buffer, 0);
+                const clampedOffset = buffer.duration > 0.05
+                    ? Math.min(Math.max(0, buffer.duration - 0.05), startSec)
+                    : 0;
+                if (autoPlay) {
+                    this._startWebAudioBuffer(buffer, clampedOffset);
+                } else {
+                    this._waBuffer = buffer;
+                    this._waDuration = buffer.duration;
+                    this._waOffset = clampedOffset;
+                    this._waPlaying = false;
+                    window.gaiaTransport?.setCustomDriver?.(this._transportDriver);
+                    window.gaiaTransport?.render?.();
+                }
                 return;
             }
         }
@@ -402,8 +479,17 @@ class InstantAudioPreview {
         const audio = new Audio(streamUrl);
         this._activeAudioEl = audio;
         this._activeMode = 'html5';
+        let appliedInitialSeek = false;
+        const applyInitialSeek = () => {
+            if (appliedInitialSeek || startSec <= 0) return;
+            if (Number.isFinite(audio.duration) && audio.duration > 0.05) {
+                appliedInitialSeek = true;
+                audio.currentTime = Math.min(Math.max(0, audio.duration - 0.05), startSec);
+            }
+        };
         const syncHtml5 = () => {
             if (this._playToken !== token || this._activeMode !== 'html5') return;
+            applyInitialSeek();
             window.gaiaTransport?.render?.();
         };
         for (const ev of ['loadedmetadata', 'timeupdate', 'play', 'pause', 'seeked']) {
@@ -415,21 +501,27 @@ class InstantAudioPreview {
             this._activeAudioEl = null;
             this._activeMode = null;
             this._activeKey = null;
+            this._activeItemId = null;
+            this._activeStreamUrl = null;
             this._activeEntry = null;
             window.gaiaTransport?.clearCustomDriver?.(this._transportDriver);
             window.dispatchEvent(new CustomEvent('gaia:stop'));
         };
         window.gaiaTransport?.setCustomDriver?.(this._transportDriver);
         window.gaiaTransport?.render?.();
-        audio.play().catch(() => {
-            if (this._playToken !== token) return;
-            this._activeAudioEl = null;
-            this._activeMode = null;
-            this._activeKey = null;
-            this._activeEntry = null;
-            window.gaiaTransport?.clearCustomDriver?.(this._transportDriver);
-            window.dispatchEvent(new CustomEvent('gaia:stop'));
-        });
+        if (autoPlay) {
+            audio.play().catch(() => {
+                if (this._playToken !== token) return;
+                this._activeAudioEl = null;
+                this._activeMode = null;
+                this._activeKey = null;
+                this._activeItemId = null;
+                this._activeStreamUrl = null;
+                this._activeEntry = null;
+                window.gaiaTransport?.clearCustomDriver?.(this._transportDriver);
+                window.dispatchEvent(new CustomEvent('gaia:stop'));
+            });
+        }
     }
 }
 

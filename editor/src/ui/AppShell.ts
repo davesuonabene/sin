@@ -81,11 +81,14 @@ export function createAppShell(appElement: HTMLElement) {
                     </details>
                 </div>
             </div>
-            <div id="sin-workspace-context" class="sin-workspace-context is-stage" aria-live="polite">
-                <span id="sin-workspace-context-badge" class="sin-workspace-context-badge">STAGE</span>
-                <span id="sin-workspace-context-title" class="sin-workspace-context-title">Standalone</span>
-                <span id="sin-workspace-context-dirty" class="sin-workspace-context-dirty" hidden title="Unsaved changes">●</span>
-                <button id="sin-workspace-context-close" class="sin-workspace-context-close" type="button" hidden title="Close GAIA project and unlock GAIA editor" aria-label="Close GAIA project">×</button>
+            <div class="header-menu-right">
+                <div id="sin-history-slot" class="sin-history-slot"></div>
+                <div id="sin-workspace-context" class="sin-workspace-context is-stage" aria-live="polite">
+                    <span id="sin-workspace-context-badge" class="sin-workspace-context-badge">STAGE</span>
+                    <span id="sin-workspace-context-title" class="sin-workspace-context-title">Standalone</span>
+                    <span id="sin-workspace-context-dirty" class="sin-workspace-context-dirty" hidden title="Unsaved changes">●</span>
+                    <button id="sin-workspace-context-close" class="sin-workspace-context-close" type="button" hidden title="Close GAIA project and unlock GAIA editor" aria-label="Close GAIA project">×</button>
+                </div>
             </div>
         </div>
         <div class="header-toolbar-row">
@@ -292,6 +295,7 @@ export function createAppShell(appElement: HTMLElement) {
         saveWorkspaceAsBtn: topHeader.querySelector('#save-workspace-as-btn') as HTMLButtonElement,
         saveWorkspaceBtn: topHeader.querySelector('#save-workspace-btn') as HTMLButtonElement,
         closeGaiaProjectBtn: topHeader.querySelector('#close-gaia-project-btn') as HTMLButtonElement,
+        headerHistorySlot: topHeader.querySelector('#sin-history-slot') as HTMLDivElement,
         workspaceContextEl: topHeader.querySelector('#sin-workspace-context') as HTMLDivElement,
         workspaceContextBadge: topHeader.querySelector('#sin-workspace-context-badge') as HTMLSpanElement,
         workspaceContextTitle: topHeader.querySelector('#sin-workspace-context-title') as HTMLSpanElement,

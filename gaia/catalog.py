@@ -45,6 +45,7 @@ SNAPSHOT_COLUMNS = (
     "tag_ids",
     "audio_meta",
     "extra",
+    "rating",
 )
 
 _AUDIO_META_KEYS = (
@@ -222,9 +223,11 @@ def _load_vaults_raw(raw_conn) -> list[dict[str, Any]]:
 
     cols = {r[1] for r in raw_conn.execute("PRAGMA table_info(vaults)").fetchall()}
     has_portable = {"is_portable", "vault_uid", "volume_label", "portable_rev", "last_portable_sync_at"}.issubset(cols)
+    has_is_permanent = "is_permanent" in cols
     select_cols = (
         "id, name, description, preset, storage_key, custom_path, custom_layout, preview, created_at, "
         "is_portable, vault_uid, volume_label, portable_rev, last_portable_sync_at"
+        + (", is_permanent" if has_is_permanent else "")
         if has_portable
         else "id, name, description, preset, storage_key, custom_path, custom_layout, preview, created_at"
     )
@@ -272,6 +275,7 @@ def _load_vaults_raw(raw_conn) -> list[dict[str, Any]]:
         volume_label = row[11] if has_portable else None
         portable_rev = int(row[12] or 0) if has_portable else 0
         last_portable_sync_at = row[13] if has_portable else None
+        is_permanent = bool(row[14]) if (has_portable and has_is_permanent) else True
         store_path, root_path = _vault_paths_from_row(row[4], row[5], row[6])
         online = portable_vaults.is_vault_online_raw(
             is_portable=is_portable,
@@ -293,6 +297,7 @@ def _load_vaults_raw(raw_conn) -> list[dict[str, Any]]:
                 "path": store_path,
                 "root_path": root_path,
                 "is_portable": is_portable,
+                "is_permanent": is_permanent,
                 "vault_uid": vault_uid,
                 "volume_label": volume_label,
                 "online": online,
@@ -364,7 +369,8 @@ def _pack_item_rows(
                t.lufs_short_term_max,
                t.lufs_momentary_max,
                t.lufs_median,
-               t.true_peak_dbtp
+               t.true_peak_dbtp,
+               i.rating
         FROM items i
         LEFT JOIN sample_items s ON s.id = i.id
         LEFT JOIN track_items t ON t.id = i.id
@@ -424,6 +430,7 @@ def _pack_item_rows(
             lufs_momentary_max,
             lufs_median,
             true_peak_dbtp,
+            rating,
         ) = row
 
         attrs: dict[str, Any] = {}
@@ -458,6 +465,8 @@ def _pack_item_rows(
 
         eff_source_path = col_source_path or import_meta.get("source_path")
         eff_avail = "ready" if availability in {"ready", "available", None, ""} else availability
+        is_plain_folder = itype in {"folder", "collection"} and attrs.get("profile_id") != "sample_pack"
+        eff_rating = None if is_plain_folder or rating is None else round(float(rating), 1)
 
         audio_meta: dict[str, Any] | None = None
         if audio_meta_raw:
@@ -522,6 +531,7 @@ def _pack_item_rows(
                 tags_by_item.get(int(item_id), []),
                 audio_meta,
                 extra or None,
+                eff_rating,
             ]
         )
 

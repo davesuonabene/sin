@@ -127,6 +127,14 @@ class GaiaTestCase(unittest.TestCase):
         database.SessionLocal = self.session_factory
         self.addCleanup(setattr, database, "SessionLocal", self.original_session_factory)
 
+        from core import portable_paths
+        from gaia import portable_vaults
+
+        self.original_list_mounted_volumes = portable_paths.list_mounted_volumes
+        portable_paths.list_mounted_volumes = lambda **_kw: []
+        self.addCleanup(setattr, portable_paths, "list_mounted_volumes", self.original_list_mounted_volumes)
+        portable_vaults._MANIFEST_HEADER_CACHE.clear()
+
         self.db = self.session_factory()
         self.addCleanup(self.db.close)
         self.vault = vaults.ensure_default_vault(self.db)

@@ -1459,6 +1459,74 @@ class TestGaiaEditorArchitecture(GaiaTestCase):
         refs = reference_service.list_references(self.db, new_proj["id"])
         self.assertTrue(any(r.to_item_id == audio_item.id and r.relation_kind == "use" for r in refs))
 
+    def test_project_session_persists_bounded_history_and_save_log(self):
+        from gaia.editor import checkpoints as editor_checkpoints
+
+        _, audio_item = self._register_external_audio("hist_src.wav", seconds=0.5)
+        created = projects_router.create_projects_from_items(
+            schemas.ProjectFromItemsRequest(
+                item_ids=[audio_item.id],
+                mode="single",
+                name="History Proj",
+                project_kind="audio",
+                editor_engine="sin",
+                vault_id=self.vault.id,
+            ),
+            self.db,
+        )
+        proj_id = created[0].id
+        initial = editor_router.open_editor_session(proj_id, db=self.db)
+        base_graph = dict(initial["session_data"]["graph"])
+
+        # Save 35 times with 60 distinct edits -> persisted caps (50 edits, 30 saves) must hold
+        for idx in range(35):
+            base_graph["settings"] = dict(base_graph.get("settings") or {}, bpm=100.0 + idx)
+            batch_edits = [
+                {
+                    "id": f"ed-{idx}-a",
+                    "at": f"2026-12-10T01:{idx:02d}:01+00:00",
+                    "label": f"Edit {idx}A",
+                    "category": "param",
+                },
+                {
+                    "id": f"ed-{idx}-b",
+                    "at": f"2026-12-10T01:{idx:02d}:02+00:00",
+                    "label": f"Edit {idx}B",
+                    "category": "fx",
+                },
+            ]
+            save_res = editor_router.save_project_editor_session(
+                proj_id,
+                schemas.ProjectSessionSaveRequest(
+                    engine="sin",
+                    data={"graph": base_graph, "snapshots": [], "active_snapshot_id": None, "workspace": None},
+                    history={
+                        "last_edited_at": f"2026-12-10T01:{idx:02d}:02+00:00",
+                        "edits_since_last_save": 2,
+                        "save_summary": f"Saved step {idx}",
+                        "recent_edits": batch_edits,
+                    },
+                ),
+                self.db,
+            )
+            self.assertEqual(save_res["status"], "saved")
+
+        reopened = editor_router.open_editor_session(proj_id, db=self.db)
+        hist = reopened["history"]
+        self.assertEqual(hist["last_edited_at"], "2026-12-10T01:34:02+00:00")
+        self.assertIsNotNone(hist["last_saved_at"])
+        self.assertEqual(len(hist["recent_edits"]), 50)
+        self.assertEqual(len(hist["save_log"]), 30)
+        self.assertEqual(hist["save_log"][-1]["source"], "sin")
+        self.assertEqual(hist["save_log"][-1]["summary"], "Saved step 34")
+
+        # Checkpoint creation + restore appends a checkpoint save_log entry and preserves recent_edits
+        cp = editor_checkpoints.create_checkpoint(self.db, proj_id, label="V1")
+        restore_res = editor_checkpoints.restore_checkpoint(self.db, proj_id, cp["id"])
+        self.assertEqual(len(restore_res["history"]["recent_edits"]), 50)
+        self.assertEqual(restore_res["history"]["save_log"][-1]["source"], "checkpoint")
+        self.assertIn("Restored checkpoint: V1", restore_res["history"]["save_log"][-1]["summary"])
+
 
 if __name__ == "__main__":
     unittest.main()

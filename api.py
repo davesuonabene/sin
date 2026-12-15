@@ -1196,18 +1196,24 @@ def _resolve_pool_asset_keys(selected_items: Optional[List[Dict[str, Any]]]) -> 
     """Resolve GAIA pool keys to the current exact asset records.
 
     Asset Pool membership is an ordered list, not a library query. A GAIA ID
-    is authoritative: if it cannot be found, fail instead of falling back to
-    a stale path, name, collection, or filter.
+    is authoritative within the same DB; when an ID is missing or collides
+    across portable vaults/machines, fall back to portable path resolution.
     """
+    from core import portable_paths
+
     raw_items = selected_items or []
     keyed_items = [
         item for item in raw_items
         if isinstance(item, dict)
-        and item.get("id") is not None
+        and (
+            item.get("id") is not None
+            or bool(item.get("absolute_path") or item.get("filepath") or item.get("path"))
+        )
         and not _is_external_pool_item(item)
         and not _is_inline_pool_item(item)
     ]
     by_id: dict[str, dict[str, Any]] = {}
+    by_path: dict[str, dict[str, Any]] = {}
 
     if keyed_items:
         library = get_library().get("files", [])
@@ -1218,6 +1224,12 @@ def _resolve_pool_asset_keys(selected_items: Optional[List[Dict[str, Any]]]) -> 
                     continue
                 if entry.get("id") is not None:
                     by_id[str(entry["id"])] = entry
+                entry_path = entry.get("absolute_path") or entry.get("filepath") or entry.get("path")
+                if entry_path:
+                    try:
+                        by_path[os.path.normcase(os.path.abspath(str(entry_path)))] = entry
+                    except (TypeError, ValueError):
+                        pass
                 contents = entry.get("contents")
                 if isinstance(contents, list):
                     visit(contents)
@@ -1274,33 +1286,55 @@ def _resolve_pool_asset_keys(selected_items: Optional[List[Dict[str, Any]]]) -> 
             continue
 
         item_id = raw_item.get("id")
-        if item_id is not None:
-            current = by_id.get(str(item_id))
+        raw_path = raw_item.get("absolute_path") or raw_item.get("filepath") or raw_item.get("path")
+        cand_path: str | None = None
+        if raw_path:
+            resolved_p = portable_paths.resolve_portable_path(str(raw_path))
+            cand_path = str(resolved_p) if resolved_p is not None else str(raw_path)
+
+        id_record = by_id.get(str(item_id)) if item_id is not None else None
+        path_record = None
+        if cand_path:
+            try:
+                path_record = by_path.get(os.path.normcase(os.path.abspath(cand_path)))
+            except (TypeError, ValueError):
+                path_record = None
+
+        current = id_record
+        if cand_path:
             if current is None:
-                missing.append(str(item_id))
-                continue
-            filepath = current.get("absolute_path") or current.get("filepath") or current.get("path")
-            if not filepath:
-                missing.append(str(item_id))
-                continue
-            resolved.append({
-                **raw_item,
-                "id": current.get("id", item_id),
-                "absolute_path": filepath,
-                "filepath": filepath,
-                "name": current.get("name") or current.get("filename") or raw_item.get("name"),
-                "type": current.get("type") or raw_item.get("type", "asset"),
-                "key": current.get("key", raw_item.get("key")),
-                "bpm": current.get("bpm", raw_item.get("bpm")),
-                "original_bpm": current.get("bpm", raw_item.get("original_bpm")),
-                "duration_seconds": current.get("duration_seconds", raw_item.get("duration_seconds")),
-                "vault_id": current.get("vault_id", raw_item.get("vault_id")),
-                "collection_id": current.get("collection_id", raw_item.get("collection_id")),
-                "content_index": current.get("content_index", raw_item.get("content_index")),
-            })
+                current = path_record
+            elif path_record is not None:
+                cur_fp = current.get("absolute_path") or current.get("filepath") or current.get("path") or ""
+                if os.path.basename(str(cur_fp)).casefold() != os.path.basename(cand_path).casefold():
+                    current = path_record
+
+        if current is None:
+            if item_id is not None or raw_path:
+                missing.append(str(item_id if item_id is not None else raw_path))
+            else:
+                missing.append("missing GAIA id")
             continue
 
-        missing.append("missing GAIA id")
+        filepath = current.get("absolute_path") or current.get("filepath") or current.get("path")
+        if not filepath:
+            missing.append(str(item_id if item_id is not None else raw_path))
+            continue
+        resolved.append({
+            **raw_item,
+            "id": current.get("id", item_id),
+            "absolute_path": filepath,
+            "filepath": filepath,
+            "name": current.get("name") or current.get("filename") or raw_item.get("name"),
+            "type": current.get("type") or raw_item.get("type", "asset"),
+            "key": current.get("key", raw_item.get("key")),
+            "bpm": current.get("bpm", raw_item.get("bpm")),
+            "original_bpm": current.get("bpm", raw_item.get("original_bpm")),
+            "duration_seconds": current.get("duration_seconds", raw_item.get("duration_seconds")),
+            "vault_id": current.get("vault_id", raw_item.get("vault_id")),
+            "collection_id": current.get("collection_id", raw_item.get("collection_id")),
+            "content_index": current.get("content_index", raw_item.get("content_index")),
+        })
 
     if missing:
         from fastapi import HTTPException

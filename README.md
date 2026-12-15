@@ -78,6 +78,8 @@ The `assets/`, `.gaia/`, and `gaia.db` paths are local library data and are inte
 
 - [Documentation Home](docs/README.md) — User guides and reference index for SIN and GAIA.
 - [Beginner First Start Guide](docs/start/README.md) — Step-by-step onboarding workshop and starter patches.
+- [Architecture & Schema](docs/architecture/ARCHITECTURE.md) — Technical architecture and [Canonical Graph Schema](docs/architecture/GRAPH_SCHEMA.md).
+- [Agent Knowledge Index](.agents/README.md) — Ordered index of rules, working memory, skills, and archives.
 
 ## Repository structure
 

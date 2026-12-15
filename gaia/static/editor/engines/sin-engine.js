@@ -948,6 +948,64 @@ export class SinEngine {
         };
     }
 
+    restoreHistorySnapshot(payload) {
+        const data = payload?.data || payload;
+        if (!data || typeof data !== 'object' || !this.session) return;
+        this.session.session_data = structuredClone(data);
+
+        const graphNodes = Array.isArray(data.graph?.nodes) ? data.graph.nodes : [];
+        const nodeById = new Map(graphNodes.map(n => [n?.id, n]));
+        for (const layer of this.layers) {
+            const src = nodeById.get(layer.src_node_id);
+            if (src?.properties) {
+                layer.crop_start = clamp(Number(src.properties.crop_start ?? 0), 0, 1);
+                layer.crop_end = clamp(Number(src.properties.crop_end ?? 1), 0, 1);
+                layer.muted = Boolean(src.properties.muted);
+            }
+            const ch = nodeById.get(layer.ch_node_id);
+            if (ch?.properties) {
+                const chChain = Array.isArray(ch.properties.chain) ? ch.properties.chain : [];
+                let preDb = 0;
+                let vol = 1;
+                let muted = Boolean(ch.properties.muted || layer.muted);
+                for (const m of chChain) {
+                    if (!m) continue;
+                    if (m.id === 'mute') {
+                        if (m.enabled) muted = true;
+                        continue;
+                    }
+                    if (m.enabled === false || m.type !== 'gain') continue;
+                    if (m.id === 'pre' || String(m.id).startsWith('pre_gain')) {
+                        preDb += Number(m.params?.gain_db ?? 0);
+                    } else if (m.id === 'fader' || m.id === 'post' || String(m.id).startsWith('post_gain')) {
+                        vol *= Number(m.params?.gain ?? 1);
+                    }
+                }
+                layer.pre_gain_db = Math.round(preDb * 100) / 100;
+                layer.volume = clamp(vol, 0, 4);
+                layer.muted = muted;
+            }
+
+            if (this.realtime) {
+                const targetId = layer.ch_node_id || layer.src_node_id;
+                this.realtime.setParam(targetId, 'pre_gain_db', layer.pre_gain_db, 5);
+                this.realtime.setParam(targetId, 'volume', layer.volume, 5);
+                this.realtime.setParam(targetId, 'mute', layer.muted ? 1 : 0, 5);
+                this.realtime.setParam(targetId, 'crop_start', layer.crop_start, 0);
+                this.realtime.setParam(targetId, 'crop_end', layer.crop_end, 0);
+            }
+        }
+
+        this.renderSnapshotsSelect();
+        this.renderMixerRail();
+        this.syncMixerRowStates();
+        this.renderCuts();
+        this.invalidatePreview();
+        this.syncTransportWaveform({ fetchHiRes: false });
+        this.requestDraw(true);
+        window.gaiaTransport?.render?.();
+    }
+
     handleTargetSelect(targetId) {
         if (!targetId) return;
         const parsed = Number(String(targetId).replace(/^item:/, ''));

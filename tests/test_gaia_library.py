@@ -2253,6 +2253,163 @@ class TestGaiaLibrary(GaiaTestCase):
         self.assertEqual(reverted.type, "folder")
         self.assertEqual(reverted.storage_mode, "external_reference")
 
+    def test_item_rating_normalized_steps_and_folder_exclusion(self):
+        """All non-folder item types support 10-step normalized [0, 1] ratings; plain folders reject them."""
+        from gaia import project_service
+
+        store = vaults.vault_store(self.vault)
+        audio_path = self.write_audio(store / "raw", "take.wav")
+        sample_path = self.write_audio(store / "samples", "kick.wav")
+        track_path = self.write_audio(store / "tracks", "song.wav")
+        midi_path = store / "midi" / "melody.mid"
+        midi_path.parent.mkdir(parents=True, exist_ok=True)
+        midi_path.write_bytes(b"MThd\x00\x00\x00\x06\x00\x01\x00\x01\x01\xe0")
+        seq_path = store / "sequences" / "pattern.seq"
+        seq_path.parent.mkdir(parents=True, exist_ok=True)
+        seq_path.write_text('{"format": "sin-sequence", "version": 1, "name": "pattern", "channels": []}', encoding="utf-8")
+        video_path = store / "videos" / "clip.mp4"
+        video_path.parent.mkdir(parents=True, exist_ok=True)
+        video_path.write_bytes(b"")
+        generic_path = store / "misc" / "notes.txt"
+        generic_path.parent.mkdir(parents=True, exist_ok=True)
+        generic_path.write_text("notes", encoding="utf-8")
+
+        audio_item = crud.create_item(self.db, schemas.AudioItemCreate(absolute_path=str(audio_path.resolve()), vault_id=self.vault.id, type="audio"))
+        sample_item = crud.create_item(self.db, schemas.SampleItemCreate(absolute_path=str(sample_path.resolve()), vault_id=self.vault.id, type="sample"))
+        track_item = crud.create_item(self.db, schemas.TrackItemCreate(absolute_path=str(track_path.resolve()), vault_id=self.vault.id, type="track"))
+        midi_item = crud.create_item(self.db, schemas.MidiItemCreate(absolute_path=str(midi_path.resolve()), vault_id=self.vault.id, type="midi"))
+        seq_item = crud.create_item(self.db, schemas.ItemCreate(absolute_path=str(seq_path.resolve()), vault_id=self.vault.id, type="sequence"))
+        video_item = crud.create_item(self.db, schemas.VideoItemCreate(absolute_path=str(video_path.resolve()), vault_id=self.vault.id, type="video"))
+        generic_item = crud.create_item(self.db, schemas.ItemCreate(absolute_path=str(generic_path.resolve()), vault_id=self.vault.id, type="item"))
+
+        mt_dir = store / "Take_MT"
+        self.write_audio(mt_dir, "01_Kick.wav")
+        self.write_audio(mt_dir, "02_Snare.wav")
+        mt_item = crud.create_item(
+            self.db,
+            schemas.MultitrackItemCreate(absolute_path=str(mt_dir.resolve()), vault_id=self.vault.id, title="Take_MT", source_kind="managed", type="multitrack"),
+        )
+        project_item = project_service.create_project(self.db, "RatedProject", "project", self.vault.id)
+
+        pack_dir = store / "PackRated"
+        pack_dir.mkdir(parents=True, exist_ok=True)
+        pack_item = crud.create_item(
+            self.db,
+            schemas.FolderItemCreate(
+                absolute_path=str(pack_dir.resolve()),
+                vault_id=self.vault.id,
+                title="PackRated",
+                source_kind="managed",
+                type="folder",
+                attributes={"profile_id": "sample_pack", "profile_label": "Sample pack"},
+            ),
+        )
+
+        folder_dir = store / "PlainFolder"
+        folder_dir.mkdir(parents=True, exist_ok=True)
+        folder_item = crud.create_item(
+            self.db,
+            schemas.FolderItemCreate(
+                absolute_path=str(folder_dir.resolve()),
+                vault_id=self.vault.id,
+                title="PlainFolder",
+                source_kind="managed",
+                type="folder",
+                attributes={"is_folder": True, "profile_id": "folder", "profile_label": "Folder"},
+            ),
+        )
+
+        # Verify all 10 half-star steps (0.0 .. 1.0) plus None on non-folder types
+        for idx, target in enumerate(
+            (audio_item, sample_item, track_item, midi_item, seq_item, video_item, generic_item, mt_item, project_item, pack_item)
+        ):
+            step = round(((idx % 10) + 1) / 10.0, 1)
+            updated = items_router.update_item(target.id, schemas.ItemUpdate(rating=step), self.db)
+            self.assertEqual(updated.rating, step)
+            summary = crud.item_summary(updated)
+            self.assertEqual(summary["rating"], step)
+
+        # 0.0 (0 stars) and None (unrated) are both preserved distinctly
+        zeroed = items_router.update_item(sample_item.id, schemas.ItemUpdate(rating=0.0), self.db)
+        self.assertEqual(zeroed.rating, 0.0)
+        cleared = items_router.update_item(sample_item.id, schemas.ItemUpdate(rating=None), self.db)
+        self.assertIsNone(cleared.rating)
+
+        # Quantizes intermediate floats onto 0.1 steps (e.g. 0.7/2 = 0.35 -> 0.4, 3.5/5 = 0.7 -> 0.7)
+        half_star = items_router.update_item(track_item.id, schemas.ItemUpdate(rating=3.5 / 5.0), self.db)
+        self.assertEqual(half_star.rating, 0.7)
+
+        # Rejects out-of-range values
+        for bad_val in (-0.1, 1.1, float("nan"), float("inf")):
+            with self.assertRaises(HTTPException) as err:
+                items_router.update_item(track_item.id, schemas.ItemUpdate(rating=bad_val), self.db)
+            self.assertEqual(err.exception.status_code, 400)
+
+        # Folders reject ratings and expose None in summaries
+        with self.assertRaises(HTTPException) as folder_err:
+            items_router.update_item(folder_item.id, schemas.ItemUpdate(rating=0.8), self.db)
+        self.assertEqual(folder_err.exception.status_code, 400)
+        self.assertIsNone(crud.item_summary(folder_item)["rating"])
+
+        # Reclassifying a rated sample_pack back to folder clears its rating
+        items_router.update_item(pack_item.id, schemas.ItemUpdate(rating=0.9), self.db)
+        reverted_pack = items_router.update_item(pack_item.id, schemas.ItemUpdate(type="folder"), self.db)
+        self.assertIsNone(reverted_pack.rating)
+
+    def test_collection_content_rating_update_and_migration(self):
+        """Collection content PATCH updates child rating and migrate_item_rating adds rating column idempotently."""
+        pack_dir = vaults.vault_store(self.vault) / "RatedPack"
+        wav_path = self.write_audio(pack_dir, "Snare.wav")
+        pack = crud.create_item(
+            self.db,
+            schemas.FolderItemCreate(
+                absolute_path=str(pack_dir.resolve()),
+                vault_id=self.vault.id,
+                title="RatedPack",
+                source_kind="managed",
+                type="folder",
+                attributes={"profile_id": "sample_pack", "profile_label": "Sample pack"},
+            ),
+        )
+        child = crud.create_item(
+            self.db,
+            schemas.SampleItemCreate(
+                absolute_path=str(wav_path.resolve()),
+                vault_id=self.vault.id,
+                parent_id=pack.id,
+                type="sample",
+            ),
+        )
+        updated_content = items_router.update_collection_content(
+            pack.id,
+            0,
+            schemas.CollectionContentUpdate(rating=0.7),
+            self.db,
+        )
+        self.assertEqual(updated_content["rating"], 0.7)
+        refreshed_child = crud.get_item(self.db, child.id)
+        self.assertEqual(refreshed_child.rating, 0.7)
+
+        # Idempotent migration on legacy engine without rating column
+        import sqlite3
+        from sqlalchemy import create_engine, inspect
+        from gaia import database
+
+        legacy_db_path = self.temp_path / "legacy.db"
+        conn = sqlite3.connect(legacy_db_path)
+        conn.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, absolute_path TEXT, vault_id INTEGER, type TEXT)")
+        conn.commit()
+        conn.close()
+
+        legacy_engine = create_engine(f"sqlite:///{legacy_db_path}")
+        try:
+            database.migrate_item_rating(legacy_engine)
+            database.migrate_item_rating(legacy_engine)  # idempotent second call
+            cols = {c["name"] for c in inspect(legacy_engine).get_columns("items")}
+            self.assertIn("rating", cols)
+        finally:
+            legacy_engine.dispose()
+
 
 if __name__ == "__main__":
     unittest.main()

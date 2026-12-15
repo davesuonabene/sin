@@ -549,6 +549,14 @@ def _apply_item_update(db_item, req: schemas.ItemUpdate, db: Session, *, commit:
             raise HTTPException(status_code=400, detail="Only samples store loop metadata")
         db_item.is_loop = bool(req.is_loop)
 
+    if "rating" in fields:
+        if not crud.supports_rating(db_item):
+            raise HTTPException(status_code=400, detail="Folders do not store a rating")
+        try:
+            db_item.rating = crud.normalize_rating(req.rating)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     if "attributes" in fields:
         attributes = dict(req.attributes or {})
         existing_attributes = dict(db_item.attributes or {})
@@ -595,7 +603,7 @@ def _apply_item_update(db_item, req: schemas.ItemUpdate, db: Session, *, commit:
                     setattr(db_item, field, val)
             loudness_updated = True
 
-    if loudness_updated or fields.intersection({"title", "bpm", "key", "is_loop", "attributes"} | metadata_fields):
+    if loudness_updated or fields.intersection({"title", "bpm", "key", "is_loop", "rating", "attributes"} | metadata_fields):
         if commit:
             db.commit()
             db.refresh(db_item)
@@ -1385,6 +1393,16 @@ def update_collection_content(item_id: int, content_index: int, req: schemas.Col
         raise HTTPException(status_code=400, detail="The selected type is not valid for this file")
     if "bpm" in fields and req.bpm is not None and not 20 <= req.bpm <= 400:
         raise HTTPException(status_code=400, detail="BPM must be between 20 and 400")
+    normalized_rating = None
+    if "rating" in fields:
+        content_type = req.type if "type" in fields else content.get("type")
+        is_sample_pack = (content.get("attributes") or {}).get("profile_id") == "sample_pack"
+        if not crud.supports_rating(content_type) and not is_sample_pack:
+            raise HTTPException(status_code=400, detail="Folders do not store a rating")
+        try:
+            normalized_rating = crud.normalize_rating(req.rating)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     child_id = content.get("child_id")
     if child_id:
@@ -1399,6 +1417,8 @@ def update_collection_content(item_id: int, content_index: int, req: schemas.Col
                 update_kwargs["key"] = req.key
             if "is_loop" in fields:
                 update_kwargs["is_loop"] = req.is_loop
+            if "rating" in fields:
+                update_kwargs["rating"] = normalized_rating
             for field in fields.intersection(set(crud.TRACK_METADATA_FIELDS)):
                 update_kwargs[field] = getattr(req, field)
             if "tags" in fields:
@@ -1419,6 +1439,8 @@ def update_collection_content(item_id: int, content_index: int, req: schemas.Col
             content[field] = _clean_tags(req.tags)
         elif field == "title":
             content[field] = (req.title or "").strip() or text_analyzer.clean_title(content["filename"])
+        elif field == "rating":
+            content[field] = normalized_rating
         elif field in {"type", "bpm", "key", "is_loop", *crud.TRACK_METADATA_FIELDS}:
             value = getattr(req, field)
             content[field] = value.strip() or None if isinstance(value, str) else value
@@ -1541,5 +1563,5 @@ def stream_item(item_id: int, db: Session = Depends(database.get_db)):
     return FileResponse(
         path=target_path,
         media_type=mime,
-        headers={"Cache-Control": "private, max-age=3600"},
+        headers={"Cache-Control": "no-cache"},
     )

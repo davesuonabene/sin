@@ -1,4 +1,5 @@
 #include "../include/sin_dsp.h"
+#include "../src/source_pool.hpp"
 
 #include <atomic>
 #include <cmath>
@@ -1473,6 +1474,103 @@ static int test_convolver_zero_latency_and_zero_alloc() {
     return 0;
 }
 
+static int test_offline_stream_parity_and_sequential_reads() {
+    namespace fs = std::filesystem;
+    fs::path tmp_dir = fs::temp_directory_path() / "sin_dsp_test_offline_parity";
+    fs::create_directories(tmp_dir);
+    fs::path wav_path = tmp_dir / "parity_35s.wav";
+    fs::remove(wav_path);
+
+    // 35s @ 8kHz mono (280,000 frames > kRamResidentMaxSeconds=30s and > 262,144 ring cap!)
+    const uint32_t sr = 8000;
+    const uint32_t frames = sr * 35;
+    std::vector<float> samples(frames);
+    for (uint32_t i = 0; i < frames; ++i) {
+        samples[i] = 0.4f * std::sin(2.0f * 3.14159265f * 137.0f * i / static_cast<float>(sr))
+                   + 0.2f * std::cos(2.0f * 3.14159265f * 311.0f * i / static_cast<float>(sr));
+    }
+    CHECK(write_wav_pcm16(wav_path, samples, sr), "write parity wav failed");
+
+    // 1. Direct DiskStreamReader check: full sequential read across ring wrap + EOF must do <= 1 seek
+    {
+        sin_dsp::ShareSafeVfs offline_vfs(true);
+        sin_dsp::DiskStreamReader reader;
+        CHECK(reader.open(wav_path.string(), &offline_vfs, true), "open offline reader failed");
+        CHECK(static_cast<uint32_t>(reader.total_frames()) == frames, "reader frame count mismatch");
+
+        std::vector<float> dl(4096), dr(4096);
+        uint32_t off = 0;
+        float max_err = 0.0f;
+        while (off < frames) {
+            const uint32_t n = std::min<uint32_t>(4096, frames - off);
+            std::fill(dl.begin(), dl.begin() + n, 0.0f);
+            std::fill(dr.begin(), dr.begin() + n, 0.0f);
+            reader.read_block_offline(static_cast<int64_t>(off), static_cast<int64_t>(n), dl.data(), dr.data(), 1.0f);
+            for (uint32_t i = 0; i < n; ++i) {
+                max_err = std::max(max_err, std::abs(dl[i] - samples[off + i]));
+            }
+            off += n;
+        }
+        CHECK(max_err < 1e-3f, "read_block_offline PCM mismatch");
+        CHECK(reader.seek_count() <= 1, "sequential offline streaming must perform at most 1 seek (no backward seek thrashing)");
+    }
+
+    // 2. Full engine RAM vs Streaming parity: full [0.0, 1.0] @ 1.0x and mid-crop [0.2, 0.7] @ 1.05x
+    auto render_full = [&](int force_ram, double c0, double c1, float rate, std::vector<float>& out_l, std::vector<float>& out_r) -> int {
+        SinEngineConfig cfg{sr, 4096, 1};
+        SinEngine* eng = sin_engine_create(&cfg);
+        CHECK(eng != nullptr, "parity engine create");
+        CHECK(sin_engine_register_file_source(eng, 1, wav_path.string().c_str(), force_ram) == 0, "reg wav");
+        SinSourceInfo info{};
+        CHECK(sin_engine_get_source_info(eng, 1, &info) == 0, "src info");
+        CHECK(info.is_streaming == (force_ram ? 0u : 1u), "streaming flag mismatch");
+
+        SinBusDesc master{1, 0, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0, 0, {0, 0}};
+        SinClipDesc clip{1, 1, 1, 0, 0, c0, c1, 1.0f, rate, 0, 0, 0, 0};
+        CHECK(sin_engine_load_plan(eng, &master, 1, &clip, 1, 0.0, 120.0) == 0, "load parity plan");
+
+        const uint32_t total = static_cast<uint32_t>(
+            std::ceil(((c1 - c0) * static_cast<double>(frames)) / static_cast<double>(rate))
+        );
+        out_l.assign(total, 0.0f);
+        out_r.assign(total, 0.0f);
+        uint32_t pos = 0;
+        while (pos < total) {
+            const uint32_t n = std::min<uint32_t>(4096, total - pos);
+            sin_engine_process(eng, out_l.data() + pos, out_r.data() + pos, n);
+            pos += n;
+        }
+        sin_engine_destroy(eng);
+        return 0;
+    };
+
+    std::vector<float> ram_l, ram_r, str_l, str_r;
+    if (render_full(1, 0.0, 1.0, 1.0f, ram_l, ram_r) != 0) return 1;
+    if (render_full(0, 0.0, 1.0, 1.0f, str_l, str_r) != 0) return 1;
+    CHECK(ram_l.size() == str_l.size() && !ram_l.empty(), "unity parity size mismatch");
+    float max_unity_diff = 0.0f;
+    for (size_t i = 0; i < ram_l.size(); ++i) {
+        max_unity_diff = std::max(max_unity_diff, std::abs(ram_l[i] - str_l[i]));
+        max_unity_diff = std::max(max_unity_diff, std::abs(ram_r[i] - str_r[i]));
+    }
+    CHECK(max_unity_diff < 1e-6f, "RAM vs offline streaming unity parity mismatch");
+
+    if (render_full(1, 0.2, 0.7, 1.05f, ram_l, ram_r) != 0) return 1;
+    if (render_full(0, 0.2, 0.7, 1.05f, str_l, str_r) != 0) return 1;
+    CHECK(ram_l.size() == str_l.size() && !ram_l.empty(), "resampled parity size mismatch");
+    float max_rs_diff = 0.0f;
+    for (size_t i = 0; i < ram_l.size(); ++i) {
+        max_rs_diff = std::max(max_rs_diff, std::abs(ram_l[i] - str_l[i]));
+        max_rs_diff = std::max(max_rs_diff, std::abs(ram_r[i] - str_r[i]));
+    }
+    CHECK(max_rs_diff < 1e-5f, "RAM vs offline streaming resampled parity mismatch");
+
+    std::error_code ec;
+    fs::remove(wav_path, ec);
+    fs::remove(tmp_dir, ec);
+    return 0;
+}
+
 int main() {
     if (test_default_sr_and_unity_passthrough() != 0) return 1;
     if (test_resampling_and_bus_solo_mute() != 0) return 1;
@@ -1490,6 +1588,7 @@ int main() {
     if (test_live_probes_and_render_bus_peaks() != 0) return 1;
     if (test_noise_gate() != 0) return 1;
     if (test_convolver_zero_latency_and_zero_alloc() != 0) return 1;
+    if (test_offline_stream_parity_and_sequential_reads() != 0) return 1;
     std::printf("ALL sin_dsp C++ TESTS PASSED!\n");
     return 0;
 }

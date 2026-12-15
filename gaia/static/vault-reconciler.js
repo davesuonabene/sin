@@ -27,6 +27,8 @@
         const syncMissingSection = document.getElementById('sync-missing-section');
         const syncMissingCount = document.getElementById('sync-missing-count');
         const syncMissingList = document.getElementById('sync-missing-list');
+        const syncPortableCacheSection = document.getElementById('sync-portable-cache-section');
+        const syncPortableCacheList = document.getElementById('sync-portable-cache-list');
 
         function escapeHtml(text) {
             return String(text ?? '')
@@ -132,6 +134,9 @@
                 if (syncCheckController !== controller) return;
                 state.vaultSyncStatus = status;
                 renderSyncPill(status);
+                if (status.portable_synced) {
+                    await loadLibrary({ force: true, resetNested: true });
+                }
             } catch (err) {
                 if (err?.name === 'AbortError') return;
                 renderSyncPill({ error: true });
@@ -171,13 +176,78 @@
                 state.vaultSyncStatus = status;
                 renderSyncDialogContent(status);
                 renderSyncPill(status);
+                if (status.portable_synced) {
+                    await loadLibrary({ force: true, resetNested: true });
+                }
             } catch (err) {
                 if (vaultSyncSummaryText) vaultSyncSummaryText.textContent = err.message || 'Scan failed';
             }
         }
 
+        function renderPortableCacheSection(status) {
+            if (!syncPortableCacheSection || !syncPortableCacheList) return;
+            const isAllVaults = !status.vault_id || Number(status.vault_id) <= 0;
+            const entries = [];
+            if (isAllVaults) {
+                (state.vaults || []).forEach(v => {
+                    if (v && v.is_portable) {
+                        entries.push({
+                            vaultId: v.id,
+                            vaultName: v.name,
+                            volumeLabel: v.volume_label || 'External Drive',
+                            isPermanent: v.is_permanent !== false,
+                            isOffline: v.online === false,
+                        });
+                    }
+                });
+            } else if (status.is_portable) {
+                entries.push({
+                    vaultId: status.vault_id,
+                    vaultName: status.vault_name,
+                    volumeLabel: status.volume_label || 'External Drive',
+                    isPermanent: status.is_permanent !== false,
+                    isOffline: Boolean(status.offline),
+                });
+            }
+
+            if (!entries.length) {
+                syncPortableCacheSection.classList.add('hidden');
+                syncPortableCacheList.innerHTML = '';
+                return;
+            }
+
+            syncPortableCacheSection.classList.remove('hidden');
+            syncPortableCacheList.innerHTML = '';
+            entries.forEach(entry => {
+                const row = document.createElement('div');
+                row.className = 'sync-item-row';
+                const stateLabel = entry.isPermanent
+                    ? (entry.isOffline ? 'Permanent image cache (Offline)' : 'Permanent image cache')
+                    : `Temporary SSD view (${entry.volumeLabel})`;
+                const detailText = entry.isPermanent
+                    ? `Metadata stays cached locally when "${entry.volumeLabel}" is disconnected (no files copied).`
+                    : `Visible while "${entry.volumeLabel}" is connected. Save as permanent image cache to browse metadata offline (no files copied).`;
+                const nextPermanent = !entry.isPermanent;
+                const btnLabel = entry.isPermanent
+                    ? (entry.isOffline ? 'Remove Cached Image' : 'Use SSD-Only (No Permanent Cache)')
+                    : 'Save as Permanent Image Cache';
+                const btnClass = entry.isPermanent ? 'sync-action-btn' : 'sync-action-btn primary-action';
+                row.innerHTML = `
+                    <div class="sync-item-info">
+                        <span class="sync-item-name">${escapeHtml(entry.vaultName)} <small>(${escapeHtml(stateLabel)})</small></span>
+                        <span class="sync-item-detail">${escapeHtml(detailText)}</span>
+                    </div>
+                    <div class="sync-item-actions">
+                        <button type="button" class="${btnClass}" data-portable-cache-vault="${entry.vaultId}" data-permanent="${nextPermanent}">${btnLabel}</button>
+                    </div>
+                `;
+                syncPortableCacheList.appendChild(row);
+            });
+        }
+
         function renderSyncDialogContent(status) {
             if (!status) return;
+            renderPortableCacheSection(status);
             if (status.offline) {
                 if (vaultSyncSummaryBanner) vaultSyncSummaryBanner.className = 'vault-sync-summary-banner is-offline';
                 if (vaultSyncSummaryText) {
@@ -396,9 +466,58 @@
             });
         });
 
+        async function togglePortablePermanentCache(vaultId, permanent) {
+            if (!vaultId) return;
+            if (vaultSyncDialogResult) {
+                vaultSyncDialogResult.classList.remove('hidden');
+                vaultSyncDialogResult.textContent = permanent
+                    ? 'Saving permanent metadata image cache…'
+                    : 'Updating portable cache mode…';
+            }
+            try {
+                const response = await fetch(`/vaults/${vaultId}/portable-cache`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ permanent: Boolean(permanent) }),
+                });
+                const res = await response.json().catch(() => ({}));
+                if (!response.ok) throw new Error(res.detail || 'Could not update portable cache mode');
+
+                if (res.removed && Number(state.selectedVaultId) === Number(vaultId)) {
+                    state.selectedVaultId = null;
+                }
+                if (vaultSyncDialogResult) {
+                    vaultSyncDialogResult.textContent = res.removed
+                        ? 'Removed offline permanent cache.'
+                        : (res.is_permanent
+                            ? 'Saved as permanent image cache (metadata only, no files copied).'
+                            : 'Switched to temporary SSD view (will clear when drive disconnects).');
+                }
+                await loadLibrary({ force: true, resetNested: true });
+                await checkVaultSync(state.selectedVaultId);
+                if (state.vaultSyncStatus) {
+                    renderSyncDialogContent(state.vaultSyncStatus);
+                }
+            } catch (err) {
+                if (vaultSyncDialogResult) {
+                    vaultSyncDialogResult.textContent = err.message || 'Failed to update portable cache mode';
+                }
+            }
+        }
+
         vaultSyncDialog?.addEventListener('click', async event => {
             const target = event.target;
             if (!(target instanceof HTMLElement)) return;
+
+            const portableCacheBtn = target.closest('[data-portable-cache-vault]');
+            if (portableCacheBtn) {
+                const vaultId = Number(portableCacheBtn.dataset.portableCacheVault || portableCacheBtn.getAttribute('data-portable-cache-vault'));
+                const permanent = String(portableCacheBtn.dataset.permanent || portableCacheBtn.getAttribute('data-permanent')) === 'true';
+                if (vaultId) {
+                    await togglePortablePermanentCache(vaultId, permanent);
+                }
+                return;
+            }
 
             const syncMirrorBtn = target.closest('[data-sync-mirror]');
             if (syncMirrorBtn) {
