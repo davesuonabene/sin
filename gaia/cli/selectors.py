@@ -81,6 +81,80 @@ def _norm_abs(path_str: str | None) -> str:
         return str(path_str).replace("\\", "/").casefold()
 
 
+_CONTAINER_TYPES = {"folder", "collection", "multitrack", "zoom_h4", "project"}
+UNFILTERED_FALLBACK_MAX_PAGES = 50
+
+
+def _mark_resolve_unavailable(client: GaiaClient) -> None:
+    try:
+        setattr(client, "_resolve_endpoint_unavailable", True)
+    except Exception:
+        pass
+
+
+def resolve_path_exact(
+    client: GaiaClient,
+    path_str: str,
+    *,
+    vault_id: int | None = None,
+) -> dict[str, Any] | None:
+    """Resolve an exact absolute path or vault:/relative path via GET /items/resolve."""
+    if getattr(client, "_resolve_endpoint_unavailable", False):
+        return None
+    params: dict[str, Any] = {"path": path_str}
+    if vault_id is not None:
+        params["vault_id"] = int(vault_id)
+    try:
+        resp = client.request("GET", "/items/resolve", params=params)
+    except GaiaCliError as exc:
+        status = getattr(exc, "status_code", None)
+        if status in (405, 422) or (
+            status is None and (exc.exit_code == EXIT_VALIDATION or "405" in str(exc.message))
+        ):
+            _mark_resolve_unavailable(client)
+            return None
+        if status == 404 or exc.exit_code == EXIT_NOT_FOUND:
+            return None
+        raise
+    if not isinstance(resp, dict) or resp.get("id") is None:
+        _mark_resolve_unavailable(client)
+        return None
+    return resp
+
+
+def _query_catalog_paged(
+    client: GaiaClient,
+    base_params: dict[str, Any],
+    *,
+    page_size: int = 1000,
+    max_pages: int = 500,
+    cap_error_context: str | None = None,
+) -> list[dict[str, Any]]:
+    """Page through /catalog/query beyond the 1000-item per-request cap."""
+    out: list[dict[str, Any]] = []
+    offset = 0
+    for _ in range(max_pages):
+        page_params = dict(base_params)
+        page_params["limit"] = page_size
+        page_params["offset"] = offset
+        res = client.request("GET", "/catalog/query", params=page_params)
+        items = list(res.get("items") or [])
+        out.extend(items)
+        total = res.get("total")
+        if len(items) < page_size:
+            return out
+        if total is not None and offset + len(items) >= int(total):
+            return out
+        offset += len(items)
+    if cap_error_context is not None:
+        raise GaiaCliError(
+            f"Could not resolve '{cap_error_context}' within {max_pages} pages "
+            f"({max_pages * page_size} items) of unfiltered catalog search; pass the numeric item ID instead.",
+            EXIT_VALIDATION,
+        )
+    return out
+
+
 def resolve_item(
     client: GaiaClient,
     ref: str | int,
@@ -94,7 +168,7 @@ def resolve_item(
 
     if ref_str.isdigit():
         item = client.request("GET", f"/items/{int(ref_str)}")
-        if folders_only and item.get("type") not in {"folder", "collection", "multitrack", "zoom_h4", "project"}:
+        if folders_only and item.get("type") not in _CONTAINER_TYPES:
             raise GaiaCliError(f"Item #{ref_str} is '{item.get('type')}', expected a folder", EXIT_VALIDATION)
         return item
 
@@ -108,23 +182,36 @@ def resolve_item(
 
     norm_target_rel = _norm_rel(sub_ref)
     is_abs = os.path.isabs(sub_ref) or (len(sub_ref) >= 2 and sub_ref[1] == ":" and sub_ref[0].isalpha())
+    if is_abs or v_prefix is not None or "/" in sub_ref or "\\" in sub_ref:
+        exact_path_arg = sub_ref if (v_prefix and v_prefix.isdigit()) else ref_str
+        exact_hit = resolve_path_exact(client, exact_path_arg, vault_id=eff_vault_id)
+        if exact_hit is not None:
+            if folders_only and exact_hit.get("type") not in _CONTAINER_TYPES:
+                raise GaiaCliError(
+                    f"Item '{ref_str}' is '{exact_hit.get('type')}', expected a folder",
+                    EXIT_VALIDATION,
+                )
+            return exact_hit
+
     basename = Path(sub_ref.rstrip("/\\")).name
 
     params: dict[str, Any] = {
         "vault_id": eff_vault_id,
         "q": basename,
-        "limit": 500,
     }
     if folders_only:
         params["type"] = "folder,collection,multitrack,zoom_h4,project"
 
-    res = client.request("GET", "/catalog/query", params=params)
-    candidates = list(res.get("items") or [])
+    candidates = _query_catalog_paged(client, params)
     if not candidates:
         # Retry without FTS filter (e.g., special characters in path)
         params.pop("q", None)
-        params["limit"] = 1000
-        candidates = list((client.request("GET", "/catalog/query", params=params)).get("items") or [])
+        candidates = _query_catalog_paged(
+            client,
+            params,
+            max_pages=UNFILTERED_FALLBACK_MAX_PAGES,
+            cap_error_context=ref_str,
+        )
 
     if is_abs:
         target_abs = _norm_abs(sub_ref)

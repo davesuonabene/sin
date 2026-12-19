@@ -7,8 +7,8 @@ from fastapi.responses import FileResponse, JSONResponse
 import os
 
 from core.env_config import load_sin_env
-from . import catalog, import_jobs, models, database, portable_vaults, profiles, vaults, project_manifest
-from .routers import catalog as catalog_router, history, items, media_edits, tags, trash, projects, sin_proposals, vaults as vault_router, playlists, editor, preamp_profiles, irs
+from . import catalog, disk_guard, import_jobs, models, database, portable_vaults, profiles, vaults, project_manifest
+from .routers import catalog as catalog_router, history, items, links, media_edits, tags, trash, projects, sin_proposals, vaults as vault_router, playlists, editor, preamp_profiles, irs
 from core.ir_library import ensure_default_irs
 
 load_sin_env()
@@ -23,7 +23,9 @@ database.migrate_item_residency()
 database.migrate_project_engines()
 database.migrate_track_loudness()
 database.migrate_item_rating()
+database.migrate_item_color()
 database.migrate_folder_aliases()
+database.migrate_unified_links()
 database.migrate_items_absolute_path_unique()
 database.migrate_performance_indexes()
 database.migrate_catalog_acceleration()
@@ -59,6 +61,11 @@ app = FastAPI(
 async def _handle_vault_offline(_request: Request, exc: portable_vaults.VaultOfflineError):
     return JSONResponse(status_code=409, content={"detail": str(exc), "code": "vault_offline"})
 
+
+@app.exception_handler(disk_guard.MirrorWriteError)
+async def _handle_mirror_write_error(_request: Request, exc: disk_guard.MirrorWriteError):
+    return JSONResponse(status_code=409, content={"detail": str(exc), "code": "mirror_write_forbidden"})
+
 # Fast response compression (skipping already-compressed payloads & SSE streams)
 app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=1)
 
@@ -73,6 +80,7 @@ app.add_middleware(
 
 # Include routers
 app.include_router(catalog_router.router)
+app.include_router(links.router)
 app.include_router(items.router)
 app.include_router(media_edits.router)
 app.include_router(tags.router)

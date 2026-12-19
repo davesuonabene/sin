@@ -25,7 +25,9 @@ from core.processors.tile_cache import GLOBAL_PEAK_PYRAMID_CACHE
 from . import (
     collection_importer,
     crud,
+    disk_guard,
     integrity,
+    link_kinds,
     models,
     project_manifest,
     project_service,
@@ -925,14 +927,30 @@ def _register_project_artifact(
             if hasattr(artifact, field) and hasattr(schema, field):
                 setattr(artifact, field, getattr(schema, field))
         crud.set_item_tags(db, artifact.id, tags, commit=False)
+        canonical_kind, visible, ref_attrs = link_kinds.normalize_kind_and_defaults(
+            relation_kind,
+            attributes={"stage": stage, "tags": []},
+            default_kind=link_kinds.KIND_LINK,
+        )
         reference = (
             db.query(models.ItemReference)
             .filter(
                 models.ItemReference.context_id == project.id,
+                models.ItemReference.from_item_id == source.id,
                 models.ItemReference.to_item_id == artifact.id,
+                models.ItemReference.relation_kind == canonical_kind,
             )
             .first()
         )
+        if reference is None:
+            reference = (
+                db.query(models.ItemReference)
+                .filter(
+                    models.ItemReference.context_id == project.id,
+                    models.ItemReference.to_item_id == artifact.id,
+                )
+                .first()
+            )
         if reference:
             if is_master:
                 db.query(models.ItemReference).filter(
@@ -940,10 +958,11 @@ def _register_project_artifact(
                     models.ItemReference.is_master.is_(True),
                 ).update({models.ItemReference.is_master: False}, synchronize_session=False)
             reference.from_item_id = source.id
-            reference.relation_kind = relation_kind
+            reference.relation_kind = canonical_kind
+            reference.visible_in_folder = visible
             reference.revision_label = revision_label
             reference.is_master = is_master
-            reference.attributes = {"stage": stage, "tags": []}
+            reference.attributes = ref_attrs
             db.flush()
         else:
             reference = reference_service.create_reference(
@@ -951,15 +970,21 @@ def _register_project_artifact(
                 schemas.ProjectReferenceCreate(
                     from_item_id=source.id,
                     to_item_id=artifact.id,
-                    relation_kind=relation_kind,
+                    relation_kind=canonical_kind,
+                    visible_in_folder=visible,
                     revision_label=revision_label,
                     is_master=is_master,
-                    attributes={"stage": stage},
+                    attributes=ref_attrs,
                 ),
                 context_id=project.id,
                 commit=False,
             )
     else:
+        canonical_kind, visible, ref_attrs = link_kinds.normalize_kind_and_defaults(
+            relation_kind,
+            attributes={"stage": stage},
+            default_kind=link_kinds.KIND_LINK,
+        )
         artifact = crud.create_item(db, schema, commit=False)
         if tags:
             crud.set_item_tags(db, artifact.id, tags, commit=False)
@@ -968,10 +993,11 @@ def _register_project_artifact(
             schemas.ProjectReferenceCreate(
                 from_item_id=source.id,
                 to_item_id=artifact.id,
-                relation_kind=relation_kind,
+                relation_kind=canonical_kind,
+                visible_in_folder=visible,
                 revision_label=revision_label,
                 is_master=is_master,
-                attributes={"stage": stage},
+                attributes=ref_attrs,
             ),
             context_id=project.id,
             commit=False,
@@ -1089,7 +1115,7 @@ def _ensure_project_source_link(db: Session, project: models.ProjectItem, source
             schemas.ProjectReferenceCreate(
                 from_item_id=project.id,
                 to_item_id=source.id,
-                relation_kind="use",
+                relation_kind=link_kinds.KIND_USE,
             ),
             context_id=project.id,
             commit=False,
@@ -1129,6 +1155,7 @@ def _render_project(db: Session, request: schemas.MediaEditRequest, validated: d
                 except OSError:
                     shutil.copy2(path, backup)
                 backups[path] = backup
+            disk_guard.assert_disk_write_allowed(db, path, reason="media_render")
             path = _render_output(
                 validated["layers"],
                 plan["segment"],
@@ -1144,7 +1171,7 @@ def _render_project(db: Session, request: schemas.MediaEditRequest, validated: d
                 source,
                 path,
                 output_type,
-                "derived",
+                link_kinds.ROLE_DERIVED,
                 stage,
                 "CUT",
                 bool(request.destination.set_master and index == 1),

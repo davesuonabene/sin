@@ -450,11 +450,13 @@ class TestGaiaProjects(GaiaTestCase):
         self.assertTrue(artifact_path.is_file())
         self.assertTrue(artifact_path.is_relative_to(Path(project.absolute_path) / "files" / "edit"))
         self.assertTrue(external_result.exists())
-        self.assertEqual((reference.relation_kind, reference.revision_label, reference.is_master), ("derived", "02", True))
+        self.assertEqual((reference.relation_kind, reference.visible_in_folder, reference.revision_label, reference.is_master), ("link", False, "02", True))
+        self.assertEqual(reference.attributes.get("role"), "derived")
         self.assertEqual(reference_service.resolve_master(self.db, project.id)["resolved_item_id"], artifact.id)
         _, manifest = self.project_manifest(project)
         entry = next(entry for entry in manifest["references"] if entry["reference_id"] == reference.id)
-        self.assertEqual((entry["relation_kind"], entry["revision_label"], entry["is_master"]), ("derived", "02", True))
+        self.assertEqual((entry["relation_kind"], entry["revision_label"], entry["is_master"]), ("link", "02", True))
+        self.assertEqual((entry.get("attributes") or {}).get("role"), "derived")
         self.assertFalse((Path(project.absolute_path) / "stages").exists())
 
     def test_manifest_migrates_generated_markdown_without_touching_user_notes(self):
@@ -877,7 +879,7 @@ class TestGaiaProjects(GaiaTestCase):
             schemas.ProjectReferenceCreate(
                 from_item_id=project1.id,
                 to_item_id=cut_item.id,
-                relation_kind="derived",
+                relation_kind="use",
             ),
             context_id=project1.id,
         )

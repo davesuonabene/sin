@@ -170,7 +170,11 @@ class TestDeleteVaultWithDependents(GaiaTestCase):
         self.assertGreaterEqual(
             self.db.query(models.VaultImportLog).filter(models.VaultImportLog.item_id.in_(doomed_ids)).count(), 1
         )
-        alias_filter = (models.ItemReference.relation_kind == "alias", models.ItemReference.to_item_id == bounce.id)
+        alias_filter = (
+            models.ItemReference.relation_kind == "link",
+            models.ItemReference.visible_in_folder.is_(True),
+            models.ItemReference.to_item_id == bounce.id,
+        )
         self.assertEqual(self.db.query(models.ItemReference).filter(*alias_filter).count(), 2)
 
         vaults.delete_vault(self.db, doomed.id, delete_contents=True)
@@ -402,7 +406,8 @@ class TestTrashRestoreAliasDedup(GaiaTestCase):
             return self.db.query(models.ItemReference).filter(
                 models.ItemReference.context_id == demos.id,
                 models.ItemReference.to_item_id == item.id,
-                models.ItemReference.relation_kind == "alias",
+                models.ItemReference.relation_kind == "link",
+                models.ItemReference.visible_in_folder.is_(True),
             )
 
         self.assertEqual(alias_query().count(), 1)
@@ -446,7 +451,8 @@ class TestTrashRestoreAliasDedup(GaiaTestCase):
             .filter(
                 models.ItemReference.context_id == demos.id,
                 models.ItemReference.to_item_id == restored_id,
-                models.ItemReference.relation_kind == "alias",
+                models.ItemReference.relation_kind == "link",
+                models.ItemReference.visible_in_folder.is_(True),
             )
             .all()
         )

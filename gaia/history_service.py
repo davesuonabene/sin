@@ -11,9 +11,21 @@ from typing import Any
 from fastapi import Request
 from sqlalchemy.orm import Session
 
-from . import catalog, models, vaults
+from . import catalog, disk_guard, link_kinds, models, vaults
 
-REVERSIBLE_OPS = {"mkdir", "move", "rename", "tag", "patch", "trash", "batch", "reference", "unreference"}
+REVERSIBLE_OPS = {
+    "mkdir",
+    "move",
+    "rename",
+    "tag",
+    "patch",
+    "trash",
+    "batch",
+    "reference",
+    "unreference",
+    "link",
+    "unlink",
+}
 
 
 def actor_from_request(request: Request | None, fallback: str = "ui") -> str:
@@ -49,8 +61,9 @@ def _append_history_jsonl(db: Session, vault_id: int | None, entry: dict[str, An
         if not store.is_dir():
             return
         gaia_dir = store / ".gaia"
-        gaia_dir.mkdir(parents=True, exist_ok=True)
         log_path = gaia_dir / "history.jsonl"
+        disk_guard.assert_disk_write_allowed(db, log_path, reason="history_jsonl")
+        gaia_dir.mkdir(parents=True, exist_ok=True)
         line = json.dumps(entry, ensure_ascii=False, separators=(",", ":"), default=str) + "\n"
         with open(log_path, "a", encoding="utf-8") as fh:
             fh.write(line)
@@ -237,38 +250,57 @@ def _undo_single_step(db: Session, op: str, before: dict[str, Any], after: dict[
         return {"removed_folder_id": folder_id}
 
     if op == "reference":
+        has_created_list = "created_reference_ids" in after or "updated_reference_ids" in after
         created_ref_ids = [int(r) for r in (after.get("created_reference_ids") or [])]
+        updated_before = list(before.get("updated") or [])
         created_item_ids = [int(i) for i in (after.get("created_item_ids") or [])]
         target_folder_id = after.get("target_folder_id")
         removed_ref_ids: list[int] = []
+        reverted_ref_ids: list[int] = []
         removed_item_ids: list[int] = []
 
-        if created_ref_ids:
-            refs = (
-                db.query(models.ItemReference)
-                .filter(models.ItemReference.id.in_(created_ref_ids))
-                .all()
-            )
+        if has_created_list:
             affected_contexts: set[int] = set()
-            for ref in refs:
+            if created_ref_ids:
+                refs = (
+                    db.query(models.ItemReference)
+                    .filter(models.ItemReference.id.in_(created_ref_ids))
+                    .all()
+                )
+                for ref in refs:
+                    affected_contexts.add(int(ref.context_id))
+                    removed_ref_ids.append(int(ref.id))
+                    db.delete(ref)
+            for prev in updated_before:
+                ref_id = prev.get("id")
+                if ref_id is None:
+                    continue
+                ref = db.query(models.ItemReference).filter(models.ItemReference.id == int(ref_id)).first()
+                if ref is None:
+                    continue
+                ref.visible_in_folder = bool(prev.get("visible_in_folder", False))
+                if "attributes" in prev:
+                    ref.attributes = dict(prev.get("attributes") or {})
+                if "revision_label" in prev:
+                    ref.revision_label = prev.get("revision_label")
                 affected_contexts.add(int(ref.context_id))
-                removed_ref_ids.append(int(ref.id))
-                db.delete(ref)
-            db.flush()
-            for ctx_id in affected_contexts:
-                folder = db.query(models.FolderItem).filter(models.FolderItem.id == ctx_id).first()
-                if folder is not None:
-                    ctx_proj = project_service._find_owning_project(db, folder)
-                    flabel = project_service._folder_label(folder, ctx_proj)
-                    folder.content_count = project_service._count_folder_contents(
-                        db, folder.id, ctx_proj.id if ctx_proj else None, flabel
-                    )
-                    if ctx_proj is not None:
-                        try:
-                            project_service.sync_project_manifest(db, ctx_proj.id)
-                        except Exception:
-                            pass
-            db.commit()
+                reverted_ref_ids.append(int(ref.id))
+            if created_ref_ids or updated_before:
+                db.flush()
+                for ctx_id in affected_contexts:
+                    folder = db.query(models.FolderItem).filter(models.FolderItem.id == ctx_id).first()
+                    if folder is not None:
+                        ctx_proj = project_service._find_owning_project(db, folder)
+                        flabel = project_service._folder_label(folder, ctx_proj)
+                        folder.content_count = project_service._count_folder_contents(
+                            db, folder.id, ctx_proj.id if ctx_proj else None, flabel
+                        )
+                        if ctx_proj is not None and ctx_proj.storage_mode == "managed":
+                            try:
+                                project_service.sync_project_manifest(db, ctx_proj.id, commit=False)
+                            except Exception:
+                                pass
+                db.commit()
         elif target_folder_id is not None and after.get("item_ids"):
             res = project_service.unreference_items(
                 db, int(target_folder_id), [int(i) for i in after["item_ids"]]
@@ -286,10 +318,131 @@ def _undo_single_step(db: Session, op: str, before: dict[str, Any], after: dict[
 
         return {
             "removed_reference_ids": removed_ref_ids,
+            "reverted_reference_ids": reverted_ref_ids,
             "removed_item_ids": removed_item_ids,
         }
 
-    if op == "unreference":
+    if op == "link":
+        created_ref_ids = [int(r) for r in (after.get("created_reference_ids") or [])]
+        updated_before = list(before.get("updated") or [])
+        removed_ref_ids: list[int] = []
+        reverted_ref_ids: list[int] = []
+        affected_contexts: set[int] = set()
+
+        if created_ref_ids:
+            refs = (
+                db.query(models.ItemReference)
+                .filter(models.ItemReference.id.in_(created_ref_ids))
+                .all()
+            )
+            for ref in refs:
+                affected_contexts.add(int(ref.context_id))
+                removed_ref_ids.append(int(ref.id))
+                db.delete(ref)
+
+        for prev in updated_before:
+            ref_id = prev.get("id")
+            if ref_id is None:
+                continue
+            ref = db.query(models.ItemReference).filter(models.ItemReference.id == int(ref_id)).first()
+            if ref is None:
+                continue
+            ref.visible_in_folder = bool(prev.get("visible_in_folder", False))
+            if "attributes" in prev:
+                ref.attributes = dict(prev.get("attributes") or {})
+            if "revision_label" in prev:
+                ref.revision_label = prev.get("revision_label")
+            affected_contexts.add(int(ref.context_id))
+            reverted_ref_ids.append(int(ref.id))
+
+        db.flush()
+        for ctx_id in affected_contexts:
+            folder = db.query(models.FolderItem).filter(models.FolderItem.id == ctx_id).first()
+            if folder is not None:
+                ctx_proj = project_service._find_owning_project(db, folder)
+                flabel = project_service._folder_label(folder, ctx_proj)
+                folder.content_count = project_service._count_folder_contents(
+                    db, folder.id, ctx_proj.id if ctx_proj else None, flabel
+                )
+                if ctx_proj is not None and ctx_proj.storage_mode == "managed":
+                    try:
+                        project_service.sync_project_manifest(db, ctx_proj.id, commit=False)
+                    except Exception:
+                        pass
+        db.commit()
+        return {
+            "removed_reference_ids": removed_ref_ids,
+            "reverted_reference_ids": reverted_ref_ids,
+        }
+
+    if op in {"unlink", "unreference"}:
+        snapshots = list(before.get("references") or [])
+        if snapshots:
+            restored_ids: list[int] = []
+            affected_contexts: set[int] = set()
+            for snap in snapshots:
+                ctx_id = snap.get("context_id")
+                from_id = snap.get("from_item_id")
+                to_id = snap.get("to_item_id")
+                if ctx_id is None or from_id is None or to_id is None:
+                    continue
+                ctx_obj = db.query(models.FolderItem).filter(models.FolderItem.id == int(ctx_id)).first()
+                from_obj = db.query(models.Item.id).filter(models.Item.id == int(from_id)).first()
+                to_obj = db.query(models.Item.id).filter(models.Item.id == int(to_id)).first()
+                if not (ctx_obj and from_obj and to_obj):
+                    continue
+                canonical_kind, visible, attrs = link_kinds.normalize_kind_and_defaults(
+                    snap.get("relation_kind") or link_kinds.KIND_LINK,
+                    visible_in_folder=snap.get("visible_in_folder"),
+                    attributes=snap.get("attributes") or {},
+                    default_kind=link_kinds.KIND_LINK,
+                )
+                existing = (
+                    db.query(models.ItemReference)
+                    .filter(
+                        models.ItemReference.context_id == int(ctx_id),
+                        models.ItemReference.from_item_id == int(from_id),
+                        models.ItemReference.to_item_id == int(to_id),
+                        models.ItemReference.relation_kind == canonical_kind,
+                    )
+                    .first()
+                )
+                if existing is not None:
+                    restored_ids.append(int(existing.id))
+                    continue
+                restored = models.ItemReference(
+                    context_id=int(ctx_id),
+                    from_item_id=int(from_id),
+                    to_item_id=int(to_id),
+                    relation_kind=canonical_kind,
+                    visible_in_folder=visible,
+                    stage_name=snap.get("stage_name"),
+                    revision_label=snap.get("revision_label"),
+                    is_master=bool(snap.get("is_master", False)),
+                    attributes=attrs,
+                )
+                db.add(restored)
+                db.flush()
+                restored_ids.append(int(restored.id))
+                affected_contexts.add(int(ctx_id))
+            for ctx_id in affected_contexts:
+                folder = db.query(models.FolderItem).filter(models.FolderItem.id == ctx_id).first()
+                if folder is not None:
+                    ctx_proj = project_service._find_owning_project(db, folder)
+                    flabel = project_service._folder_label(folder, ctx_proj)
+                    folder.content_count = project_service._count_folder_contents(
+                        db, folder.id, ctx_proj.id if ctx_proj else None, flabel
+                    )
+                    if ctx_proj is not None and ctx_proj.storage_mode == "managed":
+                        try:
+                            project_service.sync_project_manifest(db, ctx_proj.id, commit=False)
+                        except Exception:
+                            pass
+            db.commit()
+            return {"restored_reference_ids": restored_ids}
+
+        if op == "unlink":
+            return {"restored_reference_ids": []}
         target_folder_id = before.get("target_folder_id")
         removed_item_ids = [int(i) for i in (before.get("removed_item_ids") or [])]
         if target_folder_id is None or not removed_item_ids:

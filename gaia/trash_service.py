@@ -9,9 +9,10 @@ from pathlib import Path
 from typing import Any
 import uuid
 
+from sqlalchemy import or_
 from sqlalchemy.orm import Session, selectin_polymorphic, selectinload
 
-from . import crud, history_service, models, paths, portable_vaults, project_service, vaults
+from . import crud, history_service, link_kinds, models, paths, portable_vaults, project_service, vaults
 
 
 def _trash_root(vault: models.Vault) -> Path:
@@ -155,28 +156,45 @@ def _serialize_item_subtree(db: Session, root_item: models.Item, store: Path) ->
         playlist_map.setdefault(int(iid), []).append((int(pid), int(pos)))
 
     incoming_aliases: dict[int, list[int]] = {}
-    for ctx_id, to_id in (
-        db.query(models.ItemReference.context_id, models.ItemReference.to_item_id)
-        .filter(
-            models.ItemReference.to_item_id.in_(ordered_ids),
-            models.ItemReference.from_item_id == models.ItemReference.context_id,
-            models.ItemReference.relation_kind == "alias",
-        )
-        .all()
-    ):
-        incoming_aliases.setdefault(int(to_id), []).append(int(ctx_id))
-
     outgoing_aliases: dict[int, list[int]] = {}
-    for ctx_id, to_id in (
-        db.query(models.ItemReference.context_id, models.ItemReference.to_item_id)
-        .filter(
-            models.ItemReference.context_id.in_(ordered_ids),
-            models.ItemReference.from_item_id == models.ItemReference.context_id,
-            models.ItemReference.relation_kind == "alias",
-        )
-        .all()
-    ):
-        outgoing_aliases.setdefault(int(ctx_id), []).append(int(to_id))
+    link_snapshots: list[dict[str, Any]] = []
+    seen_ref_ids: set[int] = set()
+    for start in range(0, len(ordered_ids), 450):
+        batch_ids = ordered_ids[start : start + 450]
+        for ref in (
+            db.query(models.ItemReference)
+            .filter(
+                link_kinds.non_blocking_kind_orm_clause(models.ItemReference),
+                or_(
+                    models.ItemReference.context_id.in_(batch_ids),
+                    models.ItemReference.from_item_id.in_(batch_ids),
+                    models.ItemReference.to_item_id.in_(batch_ids),
+                ),
+            )
+            .order_by(models.ItemReference.id.asc())
+            .all()
+        ):
+            if int(ref.id) in seen_ref_ids:
+                continue
+            seen_ref_ids.add(int(ref.id))
+            link_snapshots.append(
+                {
+                    "context_id": int(ref.context_id),
+                    "from_item_id": int(ref.from_item_id),
+                    "to_item_id": int(ref.to_item_id),
+                    "relation_kind": ref.relation_kind,
+                    "visible_in_folder": bool(getattr(ref, "visible_in_folder", False)),
+                    "stage_name": ref.stage_name,
+                    "revision_label": ref.revision_label,
+                    "is_master": bool(ref.is_master),
+                    "attributes": dict(ref.attributes or {}),
+                }
+            )
+            if link_kinds.is_visible_membership(ref):
+                if int(ref.to_item_id) in by_id:
+                    incoming_aliases.setdefault(int(ref.to_item_id), []).append(int(ref.context_id))
+                if int(ref.context_id) in by_id:
+                    outgoing_aliases.setdefault(int(ref.context_id), []).append(int(ref.to_item_id))
 
     nodes = [
         _serialize_node(
@@ -189,7 +207,7 @@ def _serialize_item_subtree(db: Session, root_item: models.Item, store: Path) ->
         for iid in ordered_ids
         if iid in by_id
     ]
-    return {"root_old_id": root_item.id, "items": nodes}
+    return {"root_old_id": root_item.id, "items": nodes, "links": link_snapshots}
 
 
 def _display_title(item: models.Item) -> str:
@@ -270,7 +288,7 @@ def trash_items(
                     (models.ItemReference.from_item_id == item.id)
                     | (models.ItemReference.to_item_id == item.id)
                 )
-                .filter(models.ItemReference.relation_kind != "alias")
+                .filter(link_kinds.blocking_kind_orm_clause(models.ItemReference))
                 .filter(~models.ItemReference.context_id.in_({item.id} | owner_context_ids))
                 .count()
             )
@@ -495,7 +513,7 @@ def _restore_alias_link(
     item_id: int,
     restored_pairs: set[tuple[int, int]],
 ) -> bool:
-    """Re-create one folder alias during restore unless it is pending or already in the DB."""
+    """Re-create one visible folder link during restore unless pending or already in DB."""
     pair = (int(folder_id), int(item_id))
     if pair in restored_pairs:
         return False
@@ -506,7 +524,7 @@ def _restore_alias_link(
             models.ItemReference.context_id == pair[0],
             models.ItemReference.from_item_id == pair[0],
             models.ItemReference.to_item_id == pair[1],
-            models.ItemReference.relation_kind == "alias",
+            models.ItemReference.relation_kind == link_kinds.KIND_LINK,
         )
         .first()
     )
@@ -517,11 +535,81 @@ def _restore_alias_link(
             context_id=pair[0],
             from_item_id=pair[0],
             to_item_id=pair[1],
-            relation_kind="alias",
+            relation_kind=link_kinds.KIND_LINK,
+            visible_in_folder=True,
             metadata_json="{}",
         )
     )
     return True
+
+
+def _restore_link_payload(
+    db: Session,
+    payload: dict[str, Any],
+    old_to_new_id: dict[int, int],
+    restored_keys: set[tuple[int, int, int, str]],
+    restored_alias_pairs: set[tuple[int, int]],
+) -> int | None:
+    """Restore one full link payload with ID remapping and deduplication. Returns context_id if visible membership."""
+    raw_ctx = payload.get("context_id")
+    raw_from = payload.get("from_item_id")
+    raw_to = payload.get("to_item_id")
+    if raw_ctx is None or raw_from is None or raw_to is None:
+        return None
+    ctx_id = old_to_new_id.get(int(raw_ctx), int(raw_ctx))
+    from_id = old_to_new_id.get(int(raw_from), int(raw_from))
+    to_id = old_to_new_id.get(int(raw_to), int(raw_to))
+    if from_id == to_id:
+        return None
+
+    canonical_kind, visible, attrs = link_kinds.normalize_kind_and_defaults(
+        payload.get("relation_kind") or link_kinds.KIND_LINK,
+        visible_in_folder=payload.get("visible_in_folder"),
+        attributes=payload.get("attributes") or {},
+        default_kind=link_kinds.KIND_LINK,
+    )
+    key = (ctx_id, from_id, to_id, canonical_kind)
+    if key in restored_keys:
+        return None
+
+    if not db.query(models.FolderItem.id).filter(models.FolderItem.id == ctx_id).first():
+        return None
+    if not db.query(models.Item.id).filter(models.Item.id == from_id).first():
+        return None
+    if not db.query(models.Item.id).filter(models.Item.id == to_id).first():
+        return None
+
+    restored_keys.add(key)
+    if canonical_kind == link_kinds.KIND_LINK and visible and from_id == ctx_id:
+        restored_alias_pairs.add((ctx_id, to_id))
+
+    existing = (
+        db.query(models.ItemReference.id)
+        .filter(
+            models.ItemReference.context_id == ctx_id,
+            models.ItemReference.from_item_id == from_id,
+            models.ItemReference.to_item_id == to_id,
+            models.ItemReference.relation_kind == canonical_kind,
+        )
+        .first()
+    )
+    if existing is not None:
+        return None
+
+    db.add(
+        models.ItemReference(
+            context_id=ctx_id,
+            from_item_id=from_id,
+            to_item_id=to_id,
+            relation_kind=canonical_kind,
+            visible_in_folder=visible,
+            stage_name=payload.get("stage_name"),
+            revision_label=payload.get("revision_label"),
+            is_master=bool(payload.get("is_master", False)),
+            metadata_json=json.dumps(attrs),
+        )
+    )
+    return ctx_id if (canonical_kind == link_kinds.KIND_LINK and visible and from_id == ctx_id) else None
 
 
 def restore_trash_entry(
@@ -621,8 +709,19 @@ def restore_trash_entry(
         if tag_assignments:
             crud.set_items_tags(db, tag_assignments, flush=True)
 
-        # Restore folder alias memberships if the target folder/item still exists
+        # Restore full link snapshots first, then legacy alias_folder_ids / outgoing_alias_item_ids
         restored_alias_pairs: set[tuple[int, int]] = set()
+        restored_keys: set[tuple[int, int, int, str]] = set()
+        affected_link_folders: set[int] = set()
+        for link_payload in snapshot.get("links") or []:
+            if isinstance(link_payload, dict):
+                ctx_hit = _restore_link_payload(
+                    db, link_payload, old_to_new_id, restored_keys, restored_alias_pairs
+                )
+                if ctx_hit is not None:
+                    affected_link_folders.add(ctx_hit)
+        db.flush()
+
         for node in nodes:
             new_id = old_to_new_id.get(int(node["old_id"]))
             if not new_id:
@@ -632,13 +731,21 @@ def restore_trash_entry(
                 if folder_id == new_id or (folder_id, new_id) in restored_alias_pairs:
                     continue
                 if db.query(models.FolderItem.id).filter(models.FolderItem.id == folder_id).first():
-                    _restore_alias_link(db, folder_id, new_id, restored_alias_pairs)
+                    if _restore_alias_link(db, folder_id, new_id, restored_alias_pairs):
+                        affected_link_folders.add(folder_id)
             for target_old_id in node.get("outgoing_alias_item_ids") or []:
                 target_id = old_to_new_id.get(int(target_old_id), int(target_old_id))
                 if target_id == new_id or (new_id, target_id) in restored_alias_pairs:
                     continue
                 if db.query(models.Item.id).filter(models.Item.id == target_id).first():
-                    _restore_alias_link(db, new_id, target_id, restored_alias_pairs)
+                    if _restore_alias_link(db, new_id, target_id, restored_alias_pairs):
+                        affected_link_folders.add(new_id)
+
+        db.flush()
+        for fid in affected_link_folders:
+            folder_obj = db.query(models.FolderItem).filter(models.FolderItem.id == fid).first()
+            if folder_obj is not None and not isinstance(folder_obj, models.ProjectItem):
+                folder_obj.content_count = project_service._count_folder_contents(db, fid, None, None)
 
         db.delete(entry)
         db.commit()

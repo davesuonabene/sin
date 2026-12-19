@@ -294,6 +294,9 @@ class TestGaiaPortableVaults(GaiaTestCase):
                 .one()
             )
             crud.set_item_tags(self.db, drum_item.id, ["live", "drums"])
+            proj.color = "orange"
+            drum_item.color = "green"
+            self.db.commit()
             portable_vaults.export_portable_vault_manifest(self.db, attached.id, bump_rev=True)
 
         # Simulate moving the SSD to a second machine (different mount path) with a fresh local DB
@@ -346,6 +349,9 @@ class TestGaiaPortableVaults(GaiaTestCase):
                 (fake_ssd_mac / "live-recordings" / "Event A" / "Proj A" / "files" / "Drum.wav").resolve(),
             )
             self.assertEqual({t.name for t in mac_drum.tags}, {"live", "drums"})
+            self.assertEqual(mac_drum.color, "green")
+            mac_proj = db2.query(models.ProjectItem).filter(models.ProjectItem.vault_id == old_mac_vault.id).one()
+            self.assertEqual(mac_proj.color, "orange")
 
     def test_offline_portable_vault_protection_relocate_and_detach(self):
         ssd_root = self.temp_path / "SSD1"

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 from pathlib import Path
 import sys
@@ -304,8 +305,14 @@ def _cmd_mv(client: GaiaClient, args: argparse.Namespace) -> None:
     elif not args.quiet:
         if mode == "reference" and "created_reference_ids" in res:
             created_n = len(res.get("created_reference_ids") or [])
+            updated_n = len(res.get("updated_reference_ids") or [])
             skipped_n = len(res.get("skipped_item_ids") or [])
-            suffix = f" ({skipped_n} already present)" if skipped_n else ""
+            notes: list[str] = []
+            if updated_n:
+                notes.append(f"{updated_n} made visible")
+            if skipped_n:
+                notes.append(f"{skipped_n} already present")
+            suffix = f" ({', '.join(notes)})" if notes else ""
             print(f"reference: aliased {created_n} item(s) -> {args.dest}{suffix}")
         else:
             print(f"{mode}: placed {len(item_ids)} item(s) -> {args.dest}")
@@ -908,6 +915,247 @@ def _cmd_batch(client: GaiaClient, args: argparse.Namespace) -> None:
         print(f"Executed {len(res.get('results') or [])} batch step(s) (rev={res.get('rev')}, history_op_id={res.get('history_op_id')})")
 
 
+def _cmd_link(client: GaiaClient, args: argparse.Namespace) -> None:
+    from_item = resolve_item(client, args.from_ref)
+    to_item = resolve_item(client, args.to_ref)
+    context_id = None
+    if args.context:
+        ctx_folder = resolve_item(client, args.context, folders_only=True)
+        context_id = int(ctx_folder["id"])
+    spec: dict[str, Any] = {
+        "from_item_id": int(from_item["id"]),
+        "to_item_id": int(to_item["id"]),
+        "kind": args.kind,
+    }
+    if args.hidden:
+        spec["visible_in_folder"] = False
+    if args.label:
+        spec["role"] = args.label
+    if args.revision:
+        spec["revision_label"] = args.revision
+    if context_id is not None:
+        spec["context_id"] = context_id
+
+    res = client.request("POST", "/links", body={"links": [spec]})
+    if args.json:
+        print_json(res)
+        return
+    if args.ids:
+        for rid in (
+            list(res.get("created_reference_ids") or [])
+            + list(res.get("updated_reference_ids") or [])
+            + list(res.get("existing_reference_ids") or [])
+        ):
+            print(rid)
+        return
+    if not args.quiet:
+        created_n = len(res.get("created_reference_ids") or [])
+        updated_n = len(res.get("updated_reference_ids") or [])
+        existing_n = len(res.get("existing_reference_ids") or [])
+        print(
+            f"link ({args.kind}): {from_item['id']} -> {to_item['id']} "
+            f"(created={created_n}, updated={updated_n}, existing={existing_n})"
+        )
+
+
+def _cmd_unlink(client: GaiaClient, args: argparse.Namespace) -> None:
+    targets = list(args.targets or [])
+    if not targets:
+        raise GaiaCliError("Provide reference ID(s) or <from> <to>", EXIT_VALIDATION)
+
+    ref_ids: list[int] = []
+    if args.kind is None and all(t.isdigit() for t in targets):
+        ref_ids = [int(t) for t in targets]
+    elif len(targets) == 2:
+        from_item = resolve_item(client, targets[0])
+        to_item = resolve_item(client, targets[1])
+        links_data = client.request("GET", f"/items/{int(from_item['id'])}/links")
+        kind_filter = (args.kind or "").strip().lower()
+        kind_aliases = {"alias": "link", "derived": "link"}
+        kind_filter = kind_aliases.get(kind_filter, kind_filter)
+        for entry in links_data.get("outgoing") or []:
+            if int(entry["item"]["id"]) != int(to_item["id"]):
+                continue
+            if kind_filter and str(entry.get("kind") or "").lower() != kind_filter:
+                continue
+            ref_ids.append(int(entry["reference_id"]))
+        if not ref_ids:
+            raise GaiaCliError(
+                f"No matching link found from #{from_item['id']} to #{to_item['id']}",
+                EXIT_NOT_FOUND,
+            )
+    else:
+        raise GaiaCliError(
+            "Usage: gaia unlink <reference_id...> | gaia unlink <from> <to> [--kind K]",
+            EXIT_VALIDATION,
+        )
+
+    res = client.request("POST", "/links/delete", body={"reference_ids": ref_ids})
+    if args.json:
+        print_json(res)
+        return
+    if not args.quiet:
+        print(f"unlink: removed {res.get('removed_count', 0)} link(s)")
+
+
+def _cmd_links(client: GaiaClient, args: argparse.Namespace) -> None:
+    item = resolve_item(client, args.item)
+    data = client.request("GET", f"/items/{int(item['id'])}/links")
+    if args.json:
+        print_json(data)
+        return
+    if args.ids:
+        for entry in list(data.get("outgoing") or []) + list(data.get("incoming") or []):
+            print(entry["reference_id"])
+        return
+    outgoing = list(data.get("outgoing") or [])
+    incoming = list(data.get("incoming") or [])
+    if not outgoing and not incoming:
+        print(f"(no links for #{item['id']})")
+        return
+    for label, rows in (("Outgoing", outgoing), ("Incoming", incoming)):
+        if not rows:
+            continue
+        print(f"{label} ({len(rows)}):")
+        print_tsv(
+            ["REF_ID", "KIND", "VIS", "ROLE", "REV", "ITEM", "CONTEXT"],
+            [
+                [
+                    entry["reference_id"],
+                    entry["kind"],
+                    "vis" if entry.get("visible_in_folder") else "hid",
+                    entry.get("role") or "-",
+                    entry.get("revision_label") or "-",
+                    f"[{entry['item']['id']}] {entry['item']['title']}",
+                    f"[{entry['context']['id']}] {entry['context']['title']}",
+                ]
+                for entry in rows
+            ],
+        )
+
+
+def _cmd_link_exports(client: GaiaClient, args: argparse.Namespace) -> None:
+    exports_folder = resolve_item(client, args.exports_folder, folders_only=True)
+    scope_folder_id = None
+    scope_vault_id = None
+    if args.scope:
+        v_prefix, sub_ref = split_vault_prefix(args.scope)
+        if v_prefix is not None and not sub_ref:
+            scope_vault_id = int(resolve_vault(client, v_prefix)["id"])
+        else:
+            scope_folder = resolve_item(client, args.scope, folders_only=True)
+            scope_folder_id = int(scope_folder["id"])
+
+    proposal_res = client.request(
+        "POST",
+        "/links/propose-exports",
+        body={
+            "exports_folder_id": int(exports_folder["id"]),
+            "scope_folder_id": scope_folder_id,
+            "vault_id": scope_vault_id,
+        },
+    )
+    proposals = list(proposal_res.get("proposals") or [])
+
+    if args.csv:
+        with open(args.csv, "w", newline="", encoding="utf-8") as fh:
+            writer = csv.writer(fh)
+            writer.writerow([
+                "status",
+                "export_id",
+                "export_path",
+                "source_folder_id",
+                "source_folder_path",
+                "rule",
+                "role",
+                "revision_label",
+                "confidence",
+                "reason",
+            ])
+            for p in proposals:
+                writer.writerow([
+                    p.get("status"),
+                    p.get("export_id"),
+                    p.get("export_path"),
+                    p.get("source_folder_id") or "",
+                    p.get("source_folder_path") or "",
+                    p.get("rule") or "",
+                    p.get("role") or "",
+                    p.get("revision_label") or "",
+                    p.get("confidence") or 0.0,
+                    p.get("reason") or "",
+                ])
+
+    applied_batches: list[dict[str, Any]] = []
+    created_count = 0
+    if args.apply:
+        unique_props = [p for p in proposals if p.get("status") == "unique" and p.get("source_folder_id")]
+        batch_size = max(1, int(args.batch_size))
+        for start in range(0, len(unique_props), batch_size):
+            chunk = unique_props[start : start + batch_size]
+            specs = []
+            for p in chunk:
+                attrs = {"stem_role": p["role"]} if p.get("role") else {}
+                specs.append(
+                    {
+                        "from_item_id": int(p["source_folder_id"]),
+                        "to_item_id": int(p["export_id"]),
+                        "kind": "link",
+                        "visible_in_folder": True,
+                        "role": "export",
+                        "revision_label": p.get("revision_label"),
+                        "attributes": attrs,
+                    }
+                )
+            res = client.request("POST", "/links", body={"links": specs})
+            created_count += len(res.get("created_reference_ids") or [])
+            applied_batches.append(res)
+
+    payload = {
+        **proposal_res,
+        "dry_run": not bool(args.apply),
+        "applied_created_count": created_count,
+        "batches": len(applied_batches),
+    }
+    if args.json:
+        print_json(payload)
+        return
+    if args.ids:
+        for p in proposals:
+            if p.get("status") == "unique":
+                print(p["export_id"])
+        return
+    counts = proposal_res.get("counts") or {}
+    mode_tag = "applied" if args.apply else "dry-run"
+    print(
+        f"link-exports [{mode_tag}] exports={proposal_res.get('total_exports', 0)} "
+        f"unique={counts.get('unique', 0)} needs_review={counts.get('needs_review', 0)} "
+        f"ambiguous={counts.get('ambiguous', 0)} "
+        f"unmatched={counts.get('unmatched', 0)} already_linked={counts.get('already_linked', 0)}"
+        + (f" created={created_count}" if args.apply else "")
+    )
+    if not args.quiet:
+        shown = [p for p in proposals if p.get("status") in {"unique", "needs_review", "ambiguous"}]
+        if shown:
+            print_tsv(
+                ["STATUS", "EXPORT_ID", "EXPORT", "FOLDER_ID", "SOURCE_FOLDER", "RULE", "ROLE", "REV", "REASON"],
+                [
+                    [
+                        p["status"],
+                        p["export_id"],
+                        p.get("export_title") or "",
+                        p.get("source_folder_id") or "-",
+                        p.get("source_folder_title") or f"({len(p.get('candidates') or [])} candidates)",
+                        p.get("rule") or "-",
+                        p.get("role") or "-",
+                        p.get("revision_label") or "-",
+                        p.get("reason") or "-",
+                    ]
+                    for p in shown
+                ],
+            )
+
+
 def build_parser() -> argparse.ArgumentParser:
     common = _make_common_parser()
     parser = argparse.ArgumentParser(
@@ -1177,6 +1425,40 @@ def build_parser() -> argparse.ArgumentParser:
     p_batch.add_argument("source", help="Path to JSON batch file or '-' for stdin")
     p_batch.add_argument("--dry-run", action="store_true")
 
+    p_link = sub.add_parser("link", parents=[common], help="Create a DB-only directional link between two items")
+    p_link.add_argument("from_ref", metavar="from", help="Origin item/folder ID or path")
+    p_link.add_argument("to_ref", metavar="to", help="Target item ID or path")
+    p_link.add_argument(
+        "--kind",
+        default="link",
+        choices=["link", "version", "use", "component", "source", "supersedes"],
+        help="Canonical relation kind (default: link)",
+    )
+    p_link.add_argument("--hidden", action="store_true", help="Keep link hidden from folder listings")
+    p_link.add_argument("--label", help="Optional role label (stored in attributes.role)")
+    p_link.add_argument("--revision", help="Optional revision_label (e.g. '2')")
+    p_link.add_argument("--context", help="Explicit context folder ID or path")
+
+    p_unlink = sub.add_parser("unlink", parents=[common], help="Remove links by reference ID(s) or <from> <to>")
+    p_unlink.add_argument("targets", nargs="+", help="<reference_id...> or <from> <to>")
+    p_unlink.add_argument("--kind", help="Optional relation kind filter when specifying <from> <to>")
+
+    p_links = sub.add_parser("links", parents=[common], help="Show outgoing and incoming links for an item")
+    p_links.add_argument("item", help="Item ID or path")
+
+    p_lexp = sub.add_parser(
+        "link-exports",
+        parents=[common],
+        help="Match export files to Ableton project folders and optionally link them",
+    )
+    p_lexp.add_argument("exports_folder", help="Exports folder ID or path")
+    p_lexp.add_argument("--scope", help="Candidate scope folder or vault:/")
+    lexp_mode = p_lexp.add_mutually_exclusive_group()
+    lexp_mode.add_argument("--dry-run", action="store_true", help="Preview proposals without writing (default)")
+    lexp_mode.add_argument("--apply", action="store_true", help="Create visible link rows for unique matches")
+    p_lexp.add_argument("--batch-size", type=int, default=100, help="Batch size for --apply (default: 100)")
+    p_lexp.add_argument("--csv", help="Write full proposals CSV to FILE")
+
     return parser
 
 
@@ -1234,6 +1516,10 @@ def main(argv: list[str] | None = None) -> int:
             "playlist": _cmd_playlist,
             "proposals": _cmd_proposals,
             "batch": _cmd_batch,
+            "link": _cmd_link,
+            "unlink": _cmd_unlink,
+            "links": _cmd_links,
+            "link-exports": _cmd_link_exports,
         }
         handler = dispatch[args.cmd]
         handler(client, args)

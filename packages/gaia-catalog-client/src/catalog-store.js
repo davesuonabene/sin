@@ -11,7 +11,7 @@
 const IDB_NAME = 'gaia_catalog_cache_v1';
 const IDB_STORE = 'snapshots';
 const SCHEMA_VERSION = 'gaia-catalog-v2';
-const CACHE_FORMAT_VERSION = 6;
+const CACHE_FORMAT_VERSION = 7;
 const CONTAINER_TYPES = new Set(['folder', 'collection', 'multitrack', 'zoom_h4', 'project']);
 
 function effectiveCatalogType(item) {
@@ -136,6 +136,7 @@ function unpackRow(row, tagsMap) {
     const audioMeta = row[21] && typeof row[21] === 'object' ? row[21] : null;
     const extra = row[22] && typeof row[22] === 'object' ? row[22] : null;
     const rating = row[23] === null || row[23] === undefined ? null : Number(row[23]);
+    const color = row[24] ? String(row[24]) : null;
 
     const tags = tagIds.length
         ? tagIds.map((tid) => tagsMap[String(tid)]).filter(Boolean)
@@ -176,6 +177,9 @@ function unpackRow(row, tagsMap) {
         is_loop: isLoop,
         duration_seconds: durationSeconds,
         rating: Number.isFinite(rating) ? rating : null,
+        color,
+        effective_color: null,
+        inherited_color: null,
         source_kind: sourceKind,
         source_path: sourcePath,
         project_kind: projectKind,
@@ -194,6 +198,7 @@ function unpackRow(row, tagsMap) {
         attributes,
         content_types: [],
         content_tags: [],
+        content_colors: [],
         stems: extra?.stems || undefined,
         is_valid_length: extra?.is_valid_length,
         length_variance: extra?.length_variance,
@@ -292,6 +297,7 @@ export class GaiaCatalogStore {
             && cached.cacheFormat === CACHE_FORMAT_VERSION
             && Array.isArray(cached.columns)
             && cached.columns.includes('rating')
+            && cached.columns.includes('color')
             && Array.isArray(cached.rows)
         ) {
             this._loadSnapshotData(cached, { persist: false });
@@ -542,6 +548,9 @@ export class GaiaCatalogStore {
         const nextProfile = item.attributes?.profile_id || null;
         if (updates.tags !== undefined || item.type !== prevType || nextProfile !== prevProfile) {
             this._rebuildIndexes();
+        } else if (updates.color !== undefined) {
+            this._computeEffectiveColors();
+            this._computeDescendantFacets();
         }
     }
 
@@ -598,7 +607,31 @@ export class GaiaCatalogStore {
         for (const list of this.rootsByVault.values()) list.sort(sortByTitle);
         for (const kids of this.childrenByParent.values()) kids.sort(sortFolderFirst);
 
+        this._computeEffectiveColors();
         this._computeDescendantFacets();
+    }
+
+    _computeEffectiveColors() {
+        const resolved = new Map();
+        const visiting = new Set();
+        const resolve = (itemId) => {
+            if (resolved.has(itemId)) return resolved.get(itemId);
+            const item = this.itemsById.get(itemId);
+            if (!item || visiting.has(itemId)) return null;
+            visiting.add(itemId);
+            const parentEff = (item.parent_id !== null && this.itemsById.has(item.parent_id))
+                ? resolve(item.parent_id)
+                : null;
+            visiting.delete(itemId);
+            item.inherited_color = parentEff;
+            const eff = item.color === 'none' ? null : (item.color || parentEff || null);
+            item.effective_color = eff;
+            resolved.set(itemId, eff);
+            return eff;
+        };
+        for (const item of this.itemsById.values()) {
+            resolve(item.id);
+        }
     }
 
     _computeDescendantFacets() {
@@ -608,6 +641,7 @@ export class GaiaCatalogStore {
             if (computed.has(folderId)) return computed.get(folderId);
             const types = new Set();
             const tags = new Map();
+            const colors = new Set();
             let leafCount = 0;
             const kids = this.childrenByParent.get(folderId) || [];
             for (let i = 0; i < kids.length; i++) {
@@ -621,10 +655,14 @@ export class GaiaCatalogStore {
                     const sub = visit(child.id);
                     for (const t of sub.types) types.add(t);
                     for (const [k, v] of sub.tags) if (!tags.has(k)) tags.set(k, v);
+                    for (const c of sub.colors) colors.add(c);
                     leafCount += sub.leafCount;
                 } else {
                     leafCount += 1;
                     if (childEffectiveType) types.add(childEffectiveType);
+                }
+                if (child.effective_color) {
+                    colors.add(child.effective_color);
                 }
                 if (child.tags?.length) {
                     for (let j = 0; j < child.tags.length; j++) {
@@ -634,12 +672,13 @@ export class GaiaCatalogStore {
                     }
                 }
             }
-            const res = { types, tags, leafCount };
+            const res = { types, tags, colors, leafCount };
             computed.set(folderId, res);
             const folderItem = this.itemsById.get(folderId);
             if (folderItem) {
                 folderItem.content_types = Array.from(types).sort();
                 folderItem.content_tags = Array.from(tags.values()).sort(naturalCompare);
+                folderItem.content_colors = Array.from(colors).sort();
                 if (leafCount > 0 || folderItem.content_count == null) {
                     folderItem.content_count = leafCount;
                 }
@@ -762,11 +801,12 @@ export class GaiaCatalogStore {
      * Returns `{ matchingItemIds: Set<number>, matchingBranchIds: Set<number> }`
      * where `matchingBranchIds` includes every ancestor container leading to a match.
      */
-    computeFilterMatches({ roots, query = '', selectedTypes = null, selectedTags = null }) {
+    computeFilterMatches({ roots, query = '', selectedTypes = null, selectedTags = null, selectedColors = null }) {
         const cleanQuery = String(query || '').trim().toLowerCase();
         const tokens = cleanQuery ? cleanQuery.split(/\s+/).filter(Boolean) : [];
         const hasTypes = Boolean(selectedTypes && selectedTypes.size > 0);
         const hasTags = Boolean(selectedTags && selectedTags.size > 0);
+        const hasColors = Boolean(selectedColors && selectedColors.size > 0);
         const normTags = hasTags ? Array.from(selectedTags).map((t) => String(t).toLowerCase()) : null;
 
         const matchingItemIds = new Set();
@@ -778,6 +818,11 @@ export class GaiaCatalogStore {
                 if (effType === 'sample_pack') {
                     if (!selectedTypes.has('sample_pack')) return false;
                 } else if (!selectedTypes.has(effType) && !selectedTypes.has(item.type)) {
+                    return false;
+                }
+            }
+            if (hasColors) {
+                if (!item.effective_color || !selectedColors.has(item.effective_color)) {
                     return false;
                 }
             }

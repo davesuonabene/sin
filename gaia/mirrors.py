@@ -17,6 +17,7 @@ from . import (
     collection_importer,
     crud,
     integrity,
+    link_kinds,
     midi_parser,
     models,
     reconciler,
@@ -383,8 +384,7 @@ def _refresh_folder_counts(db: Session, vault_id: int) -> None:
         db.query(models.ItemReference.context_id, models.ItemReference.to_item_id)
         .filter(
             models.ItemReference.context_id.in_(list(folder_by_id.keys())),
-            models.ItemReference.from_item_id == models.ItemReference.context_id,
-            models.ItemReference.relation_kind == "alias",
+            *link_kinds.visible_membership_orm_clauses(models.ItemReference),
         )
         .all()
     ):

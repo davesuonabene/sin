@@ -715,6 +715,7 @@ class TestGaiaAgentApi(GaiaTestCase):
             )
 
         database.migrate_folder_aliases(self.engine)
+        database.migrate_unified_links(self.engine)
 
         # The UNIQUE index on items.absolute_path must survive the alias migration
         with self.engine.connect() as conn:
@@ -723,7 +724,7 @@ class TestGaiaAgentApi(GaiaTestCase):
             self.assertEqual(len(abs_idx), 1)
             self.assertEqual(int(abs_idx[0][2]), 1)
 
-        # Verify hidden folder link was upgraded to 'alias' and is visible in ls
+        # Verify hidden folder link was upgraded to canonical visible 'link' and is visible in ls
         self.db.expire_all()
         ref = (
             self.db.query(models.ItemReference)
@@ -733,7 +734,8 @@ class TestGaiaAgentApi(GaiaTestCase):
             )
             .one()
         )
-        self.assertEqual(ref.relation_kind, "alias")
+        self.assertEqual(ref.relation_kind, "link")
+        self.assertTrue(ref.visible_in_folder)
         ls_res = self.client.get("/catalog/query", params={"parent_id": demos["id"]}).json()
         self.assertEqual(ls_res["total"], 1)
         self.assertEqual(ls_res["items"][0]["id"], item.id)

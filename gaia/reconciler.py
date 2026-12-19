@@ -11,7 +11,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from . import collection_importer, crud, models, project_service, reference_service, schemas, vaults
+from . import collection_importer, crud, link_kinds, models, project_service, reference_service, schemas, vaults
 
 
 IGNORE_EXTENSIONS = {
@@ -182,12 +182,19 @@ def _establish_project_reference(
         if folder_label:
             ref_attrs["folder"] = folder_label
 
+        canonical_kind, visible, ref_attrs = link_kinds.normalize_kind_and_defaults(
+            matching_ref.relation_kind or link_kinds.KIND_USE,
+            visible_in_folder=getattr(matching_ref, "visible_in_folder", None),
+            attributes=ref_attrs,
+            default_kind=link_kinds.KIND_USE,
+        )
         ref = reference_service.create_reference(
             db,
             schemas.ProjectReferenceCreate(
                 from_item_id=owning_project.id,
                 to_item_id=item.id,
-                relation_kind=matching_ref.relation_kind or "use",
+                relation_kind=canonical_kind,
+                visible_in_folder=visible,
                 stage_name=matching_ref.stage_name,
                 revision_label=matching_ref.revision_label,
                 tags=reference_service.relation_tags(matching_ref),
@@ -212,7 +219,7 @@ def _establish_project_reference(
             schemas.ProjectReferenceCreate(
                 from_item_id=owning_project.id,
                 to_item_id=item.id,
-                relation_kind="use",
+                relation_kind=link_kinds.KIND_USE,
                 stage_name=stage_name,
                 attributes=ref_attrs,
             ),

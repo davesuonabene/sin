@@ -104,21 +104,24 @@ class TestGaiaCatalogAcceleration(GaiaTestCase):
         self.assertEqual(delta_empty["upserted"], [])
         self.assertEqual(delta_empty["deleted_ids"], [])
 
-        # 3. Mutate metadata (subtype bpm + rating + tags) -> triggers bump rev & record delta
+        # 3. Mutate metadata (subtype bpm + rating + color + tags) -> triggers bump rev & record delta
         items_router.update_item(
             kick.id,
-            schemas.ItemUpdate(bpm=128, rating=0.7, tags=["Kick", "Analog"]),
+            schemas.ItemUpdate(bpm=128, rating=0.7, color="blue", tags=["Kick", "Analog"]),
             db=self.db,
         )
         delta1 = catalog_router.read_catalog_delta(since_rev=rev0, db=self.db)
         self.assertFalse(delta1["full_reload"])
         self.assertGreater(delta1["rev"], rev0)
         self.assertIn("rating", delta1["columns"])
+        self.assertIn("color", delta1["columns"])
         rating_idx = delta1["columns"].index("rating")
+        color_idx = delta1["columns"].index("color")
         upserted_map = {r[0]: r for r in delta1["upserted"]}
         self.assertIn(kick.id, upserted_map)
         self.assertEqual(upserted_map[kick.id][11], 128)
         self.assertEqual(upserted_map[kick.id][rating_idx], 0.7)
+        self.assertEqual(upserted_map[kick.id][color_idx], "blue")
         new_tags = {delta1["tags"][str(tid)] for tid in upserted_map[kick.id][20]}
         self.assertEqual(new_tags, {"Kick", "Analog"})
 

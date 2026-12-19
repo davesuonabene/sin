@@ -9,7 +9,7 @@
     <link rel="stylesheet" href="/packages/ui/src/controls.css">
     <link rel="stylesheet" href="/packages/ui/src/menu.css">
     <link rel="stylesheet" href="/packages/ui/src/transport.css">
-    <link rel="stylesheet" href="/static/styles.css?v=75">
+    <link rel="stylesheet" href="/static/styles.css?v=83">
     <link rel="stylesheet" href="/static/menu-system.css?v=2">
 </head>
 
@@ -292,13 +292,30 @@
                     <section class="asset-panel" aria-label="Assets">
                         <div class="asset-list-toolbar">
                             <span id="library-summary" class="summary" aria-live="polite">Loading assets…</span>
-                            <button id="toggle-filters" class="secondary toolbar-icon-button" type="button"
-                                title="Show filters" aria-label="Show filters" aria-controls="filter-controls"
-                                aria-expanded="false">
-                                <svg class="toolbar-filter-icon" viewBox="0 0 24 24" aria-hidden="true">
-                                    <path d="M4 6h16l-6.2 7v4.7l-3.6 1.8V13z"></path>
-                                </svg>
-                            </button>
+                            <div class="asset-list-toolbar-actions">
+                                <button id="toggle-filters" class="secondary toolbar-icon-button" type="button"
+                                    title="Show filters" aria-label="Show filters" aria-controls="filter-controls"
+                                    aria-expanded="false">
+                                    <svg class="toolbar-filter-icon" viewBox="0 0 24 24" aria-hidden="true">
+                                        <path d="M4 6h16l-6.2 7v4.7l-3.6 1.8V13z"></path>
+                                    </svg>
+                                </button>
+                                <button id="toggle-color-overlay" class="secondary toolbar-icon-button is-active"
+                                    type="button" title="Hide color overlay" aria-label="Hide color overlay"
+                                    aria-controls="asset-list" aria-pressed="true">
+                                    <svg class="toolbar-color-overlay-icon" viewBox="0 0 24 24" aria-hidden="true">
+                                        <path d="M12 3.5C12 3.5 6 10 6 14.5a6 6 0 0 0 12 0C18 10 12 3.5 12 3.5z"></path>
+                                    </svg>
+                                </button>
+                                <button id="toggle-info-panel" class="secondary toolbar-icon-button" type="button"
+                                    title="Show info panel" aria-label="Show info panel" aria-controls="item-links-panel"
+                                    aria-expanded="false">
+                                    <svg class="toolbar-info-icon" viewBox="0 0 24 24" aria-hidden="true">
+                                        <rect x="3" y="4" width="18" height="16" rx="2" ry="2"></rect>
+                                        <line x1="15" y1="4" x2="15" y2="20"></line>
+                                    </svg>
+                                </button>
+                            </div>
                         </div>
                         <div id="library-filters" class="filter-bar" aria-label="Library filters">
                             <div id="filter-controls" class="filter-controls hidden">
@@ -317,6 +334,10 @@
                                     <span class="filter-row-label">Tags</span>
                                     <div id="tag-chips" class="filter-chips" aria-label="Filter by tag"></div>
                                 </div>
+                                <div class="filter-row">
+                                    <span class="filter-row-label">Colors</span>
+                                    <div id="color-chips" class="filter-chips" aria-label="Filter by color"></div>
+                                </div>
                             </div>
                             <div id="filter-status" class="filter-status" aria-live="polite">
                                 <div id="list-header" class="row-header main-row-header" aria-label="Asset columns">
@@ -330,35 +351,62 @@
                                 <button id="vault-offline-relocate" class="secondary micro-btn" type="button">Relocate…</button>
                             </div>
                         </div>
-                        <div id="asset-list" class="asset-list" role="list"></div>
-                        <aside id="track-inspector-panel" class="track-inspector-panel hidden" aria-label="Track loudness analysis">
-                            <div class="track-inspector-header">
-                                <span id="track-inspector-title" class="track-inspector-title">Track Loudness</span>
-                                <button id="track-inspector-analyze" class="secondary micro-btn" type="button">Analyze</button>
+                        <div id="asset-workspace" class="asset-workspace">
+                            <div class="asset-main-pane">
+                                <div id="asset-list" class="asset-list" role="list"></div>
+                                <aside id="track-inspector-panel" class="track-inspector-panel hidden" aria-label="Track loudness analysis">
+                                    <div class="track-inspector-header">
+                                        <span id="track-inspector-title" class="track-inspector-title">Track Loudness</span>
+                                        <button id="track-inspector-analyze" class="secondary micro-btn" type="button">Analyze</button>
+                                    </div>
+                                    <div class="track-inspector-metrics">
+                                        <div class="track-inspector-metric">
+                                            <span class="track-inspector-metric-label">Integrated</span>
+                                            <span id="track-metric-integrated" class="track-inspector-metric-value numeric-metric">—</span>
+                                        </div>
+                                        <div class="track-inspector-metric">
+                                            <span class="track-inspector-metric-label">Max Short-Term (3s)</span>
+                                            <span id="track-metric-short-term-max" class="track-inspector-metric-value numeric-metric">—</span>
+                                        </div>
+                                        <div class="track-inspector-metric">
+                                            <span class="track-inspector-metric-label">Max Momentary (400ms)</span>
+                                            <span id="track-metric-momentary-max" class="track-inspector-metric-value numeric-metric">—</span>
+                                        </div>
+                                        <div class="track-inspector-metric">
+                                            <span class="track-inspector-metric-label">Median (3s)</span>
+                                            <span id="track-metric-median" class="track-inspector-metric-value numeric-metric">—</span>
+                                        </div>
+                                        <div class="track-inspector-metric">
+                                            <span class="track-inspector-metric-label">True Peak</span>
+                                            <span id="track-metric-true-peak" class="track-inspector-metric-value numeric-metric">—</span>
+                                        </div>
+                                    </div>
+                                </aside>
                             </div>
-                            <div class="track-inspector-metrics">
-                                <div class="track-inspector-metric">
-                                    <span class="track-inspector-metric-label">Integrated</span>
-                                    <span id="track-metric-integrated" class="track-inspector-metric-value numeric-metric">—</span>
+                            <aside id="item-links-panel" class="item-links-panel info-panel hidden" aria-label="Item info">
+                                <div id="info-panel-resizer" class="info-panel-resizer" role="separator"
+                                    aria-orientation="vertical" aria-label="Resize info panel" tabindex="0"></div>
+                                <div class="info-panel-header item-links-header">
+                                    <span id="item-links-title" class="info-panel-title item-links-title">Info</span>
                                 </div>
-                                <div class="track-inspector-metric">
-                                    <span class="track-inspector-metric-label">Max Short-Term (3s)</span>
-                                    <span id="track-metric-short-term-max" class="track-inspector-metric-value numeric-metric">—</span>
+                                <div id="info-panel-body" class="info-panel-body">
+                                    <div id="info-panel-empty" class="info-section-empty hidden"></div>
+                                    <section id="info-section-links" class="info-section" data-section="links" aria-label="Links">
+                                        <div class="info-section-header">
+                                            <span class="info-section-title">Links</span>
+                                            <span id="item-links-count" class="item-links-count"></span>
+                                        </div>
+                                        <div id="item-links-groups" class="item-links-groups"></div>
+                                    </section>
+                                    <section id="info-section-details" class="info-section" data-section="details" aria-label="Details">
+                                        <div class="info-section-header">
+                                            <span class="info-section-title">Details</span>
+                                        </div>
+                                        <dl id="info-details-list" class="info-details-list"></dl>
+                                    </section>
                                 </div>
-                                <div class="track-inspector-metric">
-                                    <span class="track-inspector-metric-label">Max Momentary (400ms)</span>
-                                    <span id="track-metric-momentary-max" class="track-inspector-metric-value numeric-metric">—</span>
-                                </div>
-                                <div class="track-inspector-metric">
-                                    <span class="track-inspector-metric-label">Median (3s)</span>
-                                    <span id="track-metric-median" class="track-inspector-metric-value numeric-metric">—</span>
-                                </div>
-                                <div class="track-inspector-metric">
-                                    <span class="track-inspector-metric-label">True Peak</span>
-                                    <span id="track-metric-true-peak" class="track-inspector-metric-value numeric-metric">—</span>
-                                </div>
-                            </div>
-                        </aside>
+                            </aside>
+                        </div>
                         <div id="asset-drop-overlay" class="asset-drop-overlay hidden" aria-hidden="true">
                             <div class="asset-drop-overlay-box">
                                 <span class="asset-drop-overlay-icon" aria-hidden="true">⇩</span>
@@ -626,6 +674,8 @@
         <button id="context-dissolve-folder" class="sin-menu-item hidden" type="button" role="menuitem">Dissolve
             folder</button>
         <div class="context-divider"></div>
+        <div id="context-color-section" class="context-color-section hidden" role="group" aria-label="Assign color"></div>
+        <div id="context-color-divider" class="context-divider hidden"></div>
         <button id="analyze-entry" class="sin-menu-item" type="button" role="menuitem">Analyze metadata</button>
         <button id="delete-entry-menu" type="button" role="menuitem" class="danger-menu-item sin-menu-item">Delete
             selected</button>
@@ -1123,7 +1173,7 @@
 
     <div id="gaia-activity-toast" class="gaia-activity-toast hidden" role="status" aria-live="polite"></div>
 
-    <script type="module" src="/packages/gaia-catalog-client/src/catalog-store.js?v=4"></script>
+    <script type="module" src="/packages/gaia-catalog-client/src/catalog-store.js?v=7"></script>
     <script src="/static/preview-version-utils.js?v=1"></script>
     <script type="module" src="/static/audio-preview.js?v=5"></script>
     <script type="module" src="/static/editor/bootstrap.js?v=11"></script>
@@ -1131,7 +1181,7 @@
     <script src="/static/vault-reconciler.js?v=6"></script>
     <script src="/static/import-wizard.js?v=6"></script>
     <script src="/static/table-columns.js?v=1"></script>
-    <script src="/static/app.js?v=104"></script>
+    <script src="/static/app.js?v=113"></script>
 </body>
 
 </html>

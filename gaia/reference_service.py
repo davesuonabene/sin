@@ -7,10 +7,10 @@ import re
 
 from sqlalchemy.orm import Session
 
-from . import integrity, models, profiles, schemas
+from . import integrity, link_kinds, models, profiles, schemas
 
 
-RELATION_KINDS = frozenset({"component", "use", "derived", "supersedes", "alias"})
+RELATION_KINDS = link_kinds.LINK_KINDS
 
 _VERSION_SUFFIX_RE = re.compile(r"^(?P<base>.+)\.(?P<revision>\d+)(?P<extension>\.[^.]+)$", re.IGNORECASE)
 
@@ -85,12 +85,17 @@ def file_version_info(path_or_name: str | Path) -> dict[str, str | None]:
 
 
 def _reference_payload(reference: models.ItemReference) -> dict:
+    try:
+        canonical_kind = link_kinds.normalize_relation_kind(reference.relation_kind)
+    except ValueError:
+        canonical_kind = reference.relation_kind
     return {
         "id": reference.id,
         "context_id": reference.context_id,
         "from_item_id": reference.from_item_id,
         "to_item_id": reference.to_item_id,
-        "relation_kind": reference.relation_kind,
+        "relation_kind": canonical_kind,
+        "visible_in_folder": bool(getattr(reference, "visible_in_folder", False)),
         "stage_name": reference.stage_name,
         "revision_label": reference.revision_label,
         "is_master": bool(reference.is_master),
@@ -148,8 +153,15 @@ def create_reference(
     _folder_context(db, project_id)
     _item(db, data.from_item_id)
     _item(db, data.to_item_id)
-    if data.relation_kind not in RELATION_KINDS:
-        raise ReferenceError("Unknown relationship kind")
+    try:
+        canonical_kind, visible_in_folder, attributes = link_kinds.normalize_kind_and_defaults(
+            data.relation_kind,
+            visible_in_folder=getattr(data, "visible_in_folder", None),
+            attributes=getattr(data, "attributes", {}) or {},
+            default_kind=link_kinds.KIND_USE,
+        )
+    except ValueError as exc:
+        raise ReferenceError("Unknown relationship kind") from exc
     if data.from_item_id == data.to_item_id:
         raise ReferenceError("A relationship cannot point to the same item")
 
@@ -158,7 +170,6 @@ def create_reference(
     stage_tag = _clean_optional_label(data.stage_name, "Stage name")
     stage_name = None
     revision_label = _clean_optional_label(data.revision_label, "Revision label")
-    attributes = dict(getattr(data, "attributes", {}) or {})
     explicit_tags = getattr(data, "tags", None) or []
     stored_tags = attributes.get("tags", [])
     if isinstance(stored_tags, str):
@@ -172,11 +183,44 @@ def create_reference(
             raise ReferenceError("Master assignment would create a project cycle")
         _clear_master(db, project_id)
 
+    existing = (
+        db.query(models.ItemReference)
+        .filter(
+            models.ItemReference.context_id == project_id,
+            models.ItemReference.from_item_id == data.from_item_id,
+            models.ItemReference.to_item_id == data.to_item_id,
+            models.ItemReference.relation_kind == canonical_kind,
+        )
+        .first()
+    )
+    if existing is not None:
+        merged_attrs = dict(existing.attributes or {})
+        for k, v in attributes.items():
+            if k != "tags":
+                merged_attrs[k] = v
+        merged_tags = _clean_tags([*relation_tags(existing), *attributes.get("tags", [])])
+        if merged_tags or "tags" in merged_attrs or "tags" in attributes:
+            merged_attrs["tags"] = merged_tags
+        existing.attributes = merged_attrs
+        if canonical_kind == link_kinds.KIND_LINK and visible_in_folder and not existing.visible_in_folder:
+            existing.visible_in_folder = True
+        if revision_label is not None:
+            existing.revision_label = revision_label
+        if data.is_master:
+            existing.is_master = True
+        if commit:
+            db.commit()
+            db.refresh(existing)
+        else:
+            db.flush()
+        return existing
+
     reference = models.ItemReference(
         context_id=project_id,
         from_item_id=data.from_item_id,
         to_item_id=data.to_item_id,
-        relation_kind=data.relation_kind,
+        relation_kind=canonical_kind,
+        visible_in_folder=visible_in_folder,
         stage_name=stage_name,
         revision_label=revision_label,
         is_master=bool(data.is_master),
@@ -205,7 +249,7 @@ def create_source_reference(
         schemas.ProjectReferenceCreate(
             from_item_id=project_id,
             to_item_id=source_item_id,
-            relation_kind="use",
+            relation_kind=link_kinds.KIND_USE,
         ),
         context_id=project_id,
         commit=commit,
@@ -374,8 +418,9 @@ def project_table(db: Session, project_id: int) -> list[dict]:
                     commit=False,
                 )
                 referenced_map[sibling.id] = sib_ref
-                seen_ref_ids.add(sib_ref.id)
-                expanded_refs.append(sib_ref)
+                if sib_ref.id not in seen_ref_ids:
+                    seen_ref_ids.add(sib_ref.id)
+                    expanded_refs.append(sib_ref)
                 new_refs_created = True
 
     if new_refs_created:
@@ -453,6 +498,8 @@ def update_reference(
     context_id: int,
     reference_id: int,
     data: schemas.ProjectReferenceUpdate,
+    *,
+    commit: bool = True,
 ) -> models.ItemReference:
     _folder_context(db, context_id)
     reference = (
@@ -470,8 +517,11 @@ def update_reference(
         attributes = dict(reference.attributes)
         attributes["tags"] = _clean_tags(data.tags)
         reference.attributes = attributes
-    db.commit()
-    db.refresh(reference)
+    if commit:
+        db.commit()
+        db.refresh(reference)
+    else:
+        db.flush()
     return reference
 
 
@@ -490,7 +540,13 @@ def delete_reference(db: Session, project_id: int, reference_id: int) -> None:
     db.commit()
 
 
-def set_master(db: Session, project_id: int, reference_id: int) -> models.ItemReference:
+def set_master(
+    db: Session,
+    project_id: int,
+    reference_id: int,
+    *,
+    commit: bool = True,
+) -> models.ItemReference:
     reference = (
         db.query(models.ItemReference)
         .filter(
@@ -505,8 +561,11 @@ def set_master(db: Session, project_id: int, reference_id: int) -> models.ItemRe
         raise ReferenceError("Master assignment would create a project cycle")
     _clear_master(db, project_id)
     reference.is_master = True
-    db.commit()
-    db.refresh(reference)
+    if commit:
+        db.commit()
+        db.refresh(reference)
+    else:
+        db.flush()
     return reference
 
 
@@ -536,7 +595,7 @@ def _profile_component_suggestions(
                 bundle_id=profile.bundle_id,
                 relative_path=relative_path,
                 label="mixdown",
-                relation_kind="component",
+                relation_kind=link_kinds.KIND_COMPONENT,
                 stage_name="mixdown",
                 suggested_master=True,
             )
@@ -701,7 +760,7 @@ def apply_profile(
             models.ItemReference.context_id == project_id,
             models.ItemReference.from_item_id == project_id,
             models.ItemReference.to_item_id == source_item_id,
-            models.ItemReference.relation_kind == "use",
+            models.ItemReference.relation_kind == link_kinds.KIND_USE,
         )
         .first()
     )
@@ -733,14 +792,17 @@ def apply_profile(
         child = child_by_relative.get(suggestion.relative_path)
         if not child:
             continue
+        try:
+            canon_kind = link_kinds.normalize_relation_kind(suggestion.relation_kind)
+        except ValueError:
+            canon_kind = suggestion.relation_kind
         existing = (
             db.query(models.ItemReference)
             .filter(
                 models.ItemReference.context_id == project_id,
                 models.ItemReference.from_item_id == source.id,
                 models.ItemReference.to_item_id == child.id,
-                models.ItemReference.relation_kind == suggestion.relation_kind,
-                models.ItemReference.stage_name == suggestion.stage_name,
+                models.ItemReference.relation_kind == canon_kind,
             )
             .first()
         )

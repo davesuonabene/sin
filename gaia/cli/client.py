@@ -18,11 +18,19 @@ EXIT_SERVER_OFFLINE = 5
 
 
 class GaiaCliError(Exception):
-    def __init__(self, message: str, exit_code: int = EXIT_ERROR, detail: Any = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        exit_code: int = EXIT_ERROR,
+        detail: Any = None,
+        *,
+        status_code: int | None = None,
+    ) -> None:
         super().__init__(message)
         self.message = message
         self.exit_code = exit_code
         self.detail = detail
+        self.status_code = status_code
 
 
 class GaiaClient:
@@ -37,6 +45,7 @@ class GaiaClient:
         self.actor = (actor or os.environ.get("GAIA_ACTOR") or "cli").strip() or "cli"
         self.timeout = timeout
         self._vaults_cache: list[dict[str, Any]] | None = None
+        self._resolve_endpoint_unavailable: bool = False
 
     def request(
         self,
@@ -89,12 +98,12 @@ class GaiaClient:
                 if raw_err.strip():
                     msg = raw_err.strip()
             if exc.code in (400, 422):
-                raise GaiaCliError(msg, EXIT_VALIDATION, detail=detail) from exc
+                raise GaiaCliError(msg, EXIT_VALIDATION, detail=detail, status_code=exc.code) from exc
             if exc.code == 404:
-                raise GaiaCliError(msg, EXIT_NOT_FOUND, detail=detail) from exc
+                raise GaiaCliError(msg, EXIT_NOT_FOUND, detail=detail, status_code=exc.code) from exc
             if exc.code == 409:
-                raise GaiaCliError(msg, EXIT_CONFLICT, detail=detail) from exc
-            raise GaiaCliError(msg, EXIT_ERROR, detail=detail) from exc
+                raise GaiaCliError(msg, EXIT_CONFLICT, detail=detail, status_code=exc.code) from exc
+            raise GaiaCliError(msg, EXIT_ERROR, detail=detail, status_code=exc.code) from exc
         except (urllib.error.URLError, OSError) as exc:
             raise GaiaCliError(
                 f"GAIA server offline or unreachable at {self.base_url} ({exc})",

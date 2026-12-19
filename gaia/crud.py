@@ -8,7 +8,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from sqlalchemy import delete, func, insert, or_, update
 from sqlalchemy.orm import Session, aliased, selectin_polymorphic, selectinload
-from . import models, schemas, type_registry
+from . import link_kinds, models, schemas, type_registry
 
 
 class ConflictError(ValueError):
@@ -103,7 +103,7 @@ def cleanup_item_dependents(
                 int(row[0])
                 for row in db.query(models.ItemReference.context_id)
                 .filter(
-                    models.ItemReference.relation_kind == "alias",
+                    *link_kinds.visible_membership_orm_clauses(models.ItemReference),
                     models.ItemReference.to_item_id.in_(batch),
                     ~models.ItemReference.context_id.in_(batch),
                 )
@@ -122,7 +122,7 @@ def cleanup_item_dependents(
                 int(row[0])
                 for row in db.query(models.ItemReference.context_id)
                 .filter(
-                    models.ItemReference.relation_kind == "alias",
+                    *link_kinds.visible_membership_orm_clauses(models.ItemReference),
                     models.ItemReference.to_item_id.in_(batch),
                     ~models.ItemReference.context_id.in_(batch),
                 )
@@ -130,7 +130,7 @@ def cleanup_item_dependents(
             ]
             affected_alias_folders.update(cid for cid in alias_contexts if cid not in id_set)
             db.query(models.ItemReference).filter(
-                models.ItemReference.relation_kind == "alias",
+                link_kinds.non_blocking_kind_orm_clause(models.ItemReference),
                 or_(
                     models.ItemReference.context_id.in_(batch),
                     models.ItemReference.from_item_id.in_(batch),
@@ -315,6 +315,11 @@ def _child_content(
             if getattr(child, "rating", None) is not None
             else existing.get("rating")
         ) if supports_rating(child) else None,
+        "color": (
+            getattr(child, "color", None)
+            if getattr(child, "color", None) is not None
+            else existing.get("color")
+        ),
         "tags": [tag.name for tag in getattr(child, "tags", [])],
         "streamable": child.type in {"audio", "track", "sample", "video"},
         "child_id": child.id,
@@ -600,6 +605,7 @@ def item_summary(item: models.Item, *, content_types=None, content_tags=None, ma
         "lufs_median": getattr(item, "lufs_median", None),
         "true_peak_dbtp": getattr(item, "true_peak_dbtp", None),
         "rating": getattr(item, "rating", None) if supports_rating(item) else None,
+        "color": getattr(item, "color", None),
         "source_kind": getattr(item, "source_kind", None),
         "source_path": _source_path(item, attributes),
         "project_kind": getattr(item, "project_kind", None),
@@ -932,6 +938,10 @@ def create_item(db: Session, item: schemas.ItemCreate, *, commit: bool = True, f
         if item.type in {"folder", "collection"} and not is_sample_pack:
             raise ValueError("Folders do not store a rating")
         db_item.rating = normalize_rating(item_rating)
+
+    item_color = getattr(item, "color", None)
+    if item_color is not None:
+        db_item.color = normalize_color(item_color)
     
     if hasattr(item, "key") and hasattr(model_class, "key"):
         db_item.key = item.key
@@ -1063,7 +1073,7 @@ def externally_referenced_descendants_for_item(db: Session, db_item: models.Item
         for row in db.query(models.ItemReference.to_item_id)
         .filter(
             models.ItemReference.to_item_id.in_(descendant_ids),
-            models.ItemReference.relation_kind != "alias",
+            link_kinds.blocking_kind_orm_clause(models.ItemReference),
             ~models.ItemReference.context_id.in_(subtree_ids | owner_context_ids),
         )
         .all()
@@ -1072,7 +1082,7 @@ def externally_referenced_descendants_for_item(db: Session, db_item: models.Item
         for row in db.query(models.ItemReference.from_item_id)
         .filter(
             models.ItemReference.from_item_id.in_(descendant_ids),
-            models.ItemReference.relation_kind != "alias",
+            link_kinds.blocking_kind_orm_clause(models.ItemReference),
             ~models.ItemReference.context_id.in_(subtree_ids | owner_context_ids),
         )
         .all()
@@ -1107,7 +1117,7 @@ def delete_item(db: Session, item_id: int, *, commit: bool = True):
             (models.ItemReference.from_item_id == db_item.id)
             | (models.ItemReference.to_item_id == db_item.id)
         )
-        .filter(models.ItemReference.relation_kind != "alias")
+        .filter(link_kinds.blocking_kind_orm_clause(models.ItemReference))
         .filter(~models.ItemReference.context_id.in_({db_item.id} | owner_context_ids))
         .count()
     )
@@ -1192,8 +1202,7 @@ def delete_item(db: Session, item_id: int, *, commit: bool = True):
                         db.query(models.ItemReference.id)
                         .filter(
                             models.ItemReference.context_id == alias_fid,
-                            models.ItemReference.from_item_id == alias_fid,
-                            models.ItemReference.relation_kind == "alias",
+                            *link_kinds.visible_membership_orm_clauses(models.ItemReference),
                         )
                         .count()
                     )
@@ -1348,6 +1357,24 @@ def normalize_rating(value: float | int | None) -> float | None:
     if not math.isfinite(numeric) or numeric < 0.0 or numeric > 1.0:
         raise ValueError("Rating must be between 0.0 and 1.0")
     return round(round(numeric * 10.0) / 10.0, 1)
+
+
+VALID_ITEM_COLORS = ("red", "orange", "yellow", "green", "teal", "blue", "purple", "pink")
+ITEM_COLOR_NONE = "none"
+
+
+def normalize_color(value: str | None) -> str | None:
+    """Validate and normalize an item/folder color key, ``'none'``, or ``None``."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("Color must be a string or null")
+    cleaned = value.strip().lower()
+    if not cleaned:
+        return None
+    if cleaned == ITEM_COLOR_NONE or cleaned in VALID_ITEM_COLORS:
+        return cleaned
+    raise ValueError(f"Unsupported color '{value}'")
 
 
 def reclassify_audio(db: Session, item_id: int, new_type: str):
@@ -1784,24 +1811,35 @@ def locate_item(db: Session, item_id: int) -> dict | None:
     title = getattr(target, "title", None) or fname
 
     alias_rows = (
-        db.query(models.ItemReference.id, models.FolderItem.id, models.FolderItem.title, models.FolderItem.absolute_path)
+        db.query(
+            models.ItemReference.id,
+            models.FolderItem.id,
+            models.FolderItem.title,
+            models.FolderItem.absolute_path,
+            models.ItemReference.metadata_json,
+        )
         .join(models.FolderItem, models.FolderItem.id == models.ItemReference.context_id)
         .filter(
             models.ItemReference.to_item_id == target.id,
-            models.ItemReference.from_item_id == models.ItemReference.context_id,
-            models.ItemReference.relation_kind == "alias",
+            *link_kinds.visible_membership_orm_clauses(models.ItemReference),
         )
         .order_by(models.ItemReference.id.asc())
         .all()
     )
-    alias_folders = [
-        {
-            "reference_id": int(ref_id),
-            "folder_id": int(fid),
-            "title": ftitle or (Path(fabs).name if fabs else f"Folder {fid}"),
-        }
-        for ref_id, fid, ftitle, fabs in alias_rows
-    ]
+    alias_folders = []
+    for ref_id, fid, ftitle, fabs, meta_json in alias_rows:
+        try:
+            meta = json.loads(meta_json or "{}")
+        except (TypeError, ValueError):
+            meta = {}
+        alias_folders.append(
+            {
+                "reference_id": int(ref_id),
+                "folder_id": int(fid),
+                "title": ftitle or (Path(fabs).name if fabs else f"Folder {fid}"),
+                "role": meta.get("role") if isinstance(meta, dict) else None,
+            }
+        )
 
     return {
         "item_id": target.id,

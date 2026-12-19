@@ -28,6 +28,7 @@ class Item(Base):
     storage_mode = Column(String, nullable=False, default="managed", index=True)
     availability = Column(String, nullable=False, default="ready", index=True)
     rating = Column(Float, nullable=True)
+    color = Column(String, nullable=True)
     metadata_json = Column(Text, nullable=False, default="{}")
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
@@ -187,6 +188,14 @@ class ItemReference(Base):
             unique=True,
             sqlite_where=text("is_master = 1"),
         ),
+        Index(
+            "ix_item_references_membership_lookup",
+            "context_id",
+            "from_item_id",
+            "relation_kind",
+            "visible_in_folder",
+            "to_item_id",
+        ),
     )
 
     id = Column(Integer, primary_key=True, index=True)
@@ -194,6 +203,7 @@ class ItemReference(Base):
     from_item_id = Column(Integer, ForeignKey("items.id", ondelete="RESTRICT"), nullable=False, index=True)
     to_item_id = Column(Integer, ForeignKey("items.id", ondelete="RESTRICT"), nullable=False, index=True)
     relation_kind = Column(String, nullable=False, default="use")
+    visible_in_folder = Column(Boolean, nullable=False, default=False, server_default=text("0"))
     stage_name = Column(String, nullable=True)
     revision_label = Column(String, nullable=True)
     is_master = Column(Boolean, nullable=False, default=False)

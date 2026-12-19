@@ -22,8 +22,12 @@ Use `gaia` (`python -m gaia.cli`) against the running GAIA server (`http://127.0
 - Folders & files:
   - `mkdir -p default-vault:/Drums/Kicks`
   - `mv <items...> default-vault:/Drums/Kicks` (or `--copy` / `--reference`; moves of `external_reference` items are DB-only)
-  - `mv --reference <items...> default-vault:/Demos` (curates items into another virtual folder as visible, undoable aliases shown in `tree`, `ls`, `search --under`, and `inspect`; never touches disk and never blocks `rm` of the original; target a folder, not `vault:/`)
-  - `unref <items...> default-vault:/Demos` (removes virtual-folder alias entries without touching the original items; undoable via `undo`)
+  - `mv --reference <items...> default-vault:/Demos` (curates items into another virtual folder as visible, undoable `link` memberships shown in `tree`, `ls`, `search --under`, `inspect`, and `links`; never touches disk, never rewrites existing `version`/`use` links, and never blocks `rm` of the original; target a folder, not `vault:/`)
+  - `unref <items...> default-vault:/Demos` (removes visible `link` memberships from a plain folder without touching `version`/`use` links or original items; undoable via `undo`)
+  - `link <from> <to> [--kind link|version|use|component|source|supersedes] [--hidden] [--label ROLE] [--revision LABEL] [--context ID|path]` (creates a DB-only directional link; `link` defaults to visible unless `--hidden` is passed; `version` & others default hidden; visible links must stay within the same vault and return HTTP 409 across vaults—use `--hidden` or `--kind version` across vaults)
+  - `unlink <reference_id...> | unlink <from> <to> [--kind K]` (removes links with full undo support)
+  - `links <item>` (lists outgoing and incoming links for an item)
+  - `link-exports <exports_folder> [--scope <folder or vault:/>] [--dry-run | --apply] [--batch-size 100] [--csv FILE]` (proposes/applies visible `role=export` links from Ableton `.als` project folders to matching exports; dry-run by default; defaults to the exports folder's own vault unless `--scope` is given; excludes Ableton `Backup` folders and timestamped backup `.als` files; exports already linked to any candidate folder in either direction or visibly linked from any `.als` folder report `already_linked` and are never re-proposed; weak matched keys with `<3` alphanumeric chars, purely numeric, or symbols+digits only are flagged `needs_review` with `reason="weak_key"` and never applied by `--apply`; `.als`-stem matches whose folder title differs get lowered confidence; every proposal includes a `reason` string)
   - `rename <folder_or_item> <new_name>` (renames managed folders 1-1 on disk)
   - `dissolve <folder>` (moves children and aliases up one level and removes the folder)
 - Bulk tags & metadata:

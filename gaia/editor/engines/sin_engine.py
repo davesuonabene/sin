@@ -17,7 +17,7 @@ from ermes.py.snapshot import SNAPSHOT_FORMAT, apply_snapshot, validate_snapshot
 import soundfile as sf
 from sqlalchemy.orm import Session
 
-from ... import crud, graph_builder, media_editor, models, project_manifest, project_service, reference_service, vaults
+from ... import crud, graph_builder, link_kinds, media_editor, models, project_manifest, project_service, reference_service, vaults
 from ..base import EditorEngine
 
 AUDIO_TYPES = frozenset({"audio", "track", "sample"})
@@ -1092,7 +1092,7 @@ class SinEditorEngine(EditorEngine):
         source_item_ids: list[int] = []
         seen_ids: set[int] = set()
         for ref in reference_service.list_references(db, project.id):
-            if getattr(ref, "relation_kind", "use") in {"derived", "supersedes"}:
+            if link_kinds.is_non_source_project_ref(ref):
                 continue
             item = db.query(models.Item).filter(models.Item.id == ref.to_item_id).first()
             if item and (isinstance(item, models.MultitrackItem) or item.type in AUDIO_TYPES):
@@ -1218,7 +1218,7 @@ class SinEditorEngine(EditorEngine):
         source_item_ids: list[int] = []
         seen_ids: set[int] = set()
         for ref in reference_service.list_references(db, project.id):
-            if getattr(ref, "relation_kind", "use") in {"derived", "supersedes"}:
+            if link_kinds.is_non_source_project_ref(ref):
                 continue
             item = db.query(models.Item).filter(models.Item.id == ref.to_item_id).first()
             if item and (isinstance(item, models.MultitrackItem) or item.type in AUDIO_TYPES):

@@ -2411,6 +2411,126 @@ class TestGaiaLibrary(GaiaTestCase):
         finally:
             legacy_engine.dispose()
 
+    def test_item_and_folder_color_crud_bulk_undo_migration_and_contents(self):
+        """All item types (including folders) support color CRUD, bulk-patch undo, content patch, and idempotent migration."""
+        from starlette.requests import Request
+        from gaia import database, history_service
+
+        folder_dir = vaults.vault_store(self.vault) / "ColorFolder"
+        pack_dir = vaults.vault_store(self.vault) / "ColorPack"
+        sample_path = self.write_audio(folder_dir, "Kick.wav")
+        pack_wav = self.write_audio(pack_dir, "Hat.wav")
+
+        folder_item = crud.create_item(
+            self.db,
+            schemas.FolderItemCreate(
+                absolute_path=str(folder_dir.resolve()),
+                vault_id=self.vault.id,
+                title="ColorFolder",
+                source_kind="managed",
+                type="folder",
+            ),
+        )
+        sample_item = crud.create_item(
+            self.db,
+            schemas.SampleItemCreate(
+                absolute_path=str(sample_path.resolve()),
+                vault_id=self.vault.id,
+                parent_id=folder_item.id,
+                type="sample",
+            ),
+        )
+        pack_item = crud.create_item(
+            self.db,
+            schemas.FolderItemCreate(
+                absolute_path=str(pack_dir.resolve()),
+                vault_id=self.vault.id,
+                title="ColorPack",
+                source_kind="managed",
+                type="folder",
+                attributes={"profile_id": "sample_pack", "profile_label": "Sample pack"},
+            ),
+        )
+        pack_child = crud.create_item(
+            self.db,
+            schemas.SampleItemCreate(
+                absolute_path=str(pack_wav.resolve()),
+                vault_id=self.vault.id,
+                parent_id=pack_item.id,
+                type="sample",
+            ),
+        )
+
+        # Valid colors on folders and items, normalized to lowercase
+        req = Request({"type": "http", "headers": []})
+        updated_folder = items_router.update_item(
+            folder_item.id, schemas.ItemUpdate(color=" Blue "), self.db, request=req
+        )
+        self.assertEqual(updated_folder.color, "blue")
+        self.assertEqual(crud.item_summary(updated_folder)["color"], "blue")
+
+        # Explicit "none" override and clearing back to None
+        none_sample = items_router.update_item(
+            sample_item.id, schemas.ItemUpdate(color="none"), self.db, request=req
+        )
+        self.assertEqual(none_sample.color, "none")
+        cleared_sample = items_router.update_item(
+            sample_item.id, schemas.ItemUpdate(color=None), self.db, request=req
+        )
+        self.assertIsNone(cleared_sample.color)
+
+        # Reject invalid colors
+        with self.assertRaises(HTTPException) as bad_err:
+            items_router.update_item(sample_item.id, schemas.ItemUpdate(color="chartreuse"), self.db)
+        self.assertEqual(bad_err.exception.status_code, 400)
+
+        # Bulk-patch + undo restores previous color (including None)
+        bulk_res = items_router.bulk_patch_items(
+            schemas.BulkPatchRequest(
+                item_ids=[folder_item.id, sample_item.id],
+                fields=schemas.ItemUpdate(color="purple"),
+                recursive=False,
+            ),
+            req,
+            self.db,
+        )
+        self.assertEqual(bulk_res["updated_count"], 2)
+        self.assertEqual(crud.get_item(self.db, folder_item.id).color, "purple")
+        self.assertEqual(crud.get_item(self.db, sample_item.id).color, "purple")
+
+        history_service.undo_op(self.db, bulk_res["history_op_id"])
+        self.assertEqual(crud.get_item(self.db, folder_item.id).color, "blue")
+        self.assertIsNone(crud.get_item(self.db, sample_item.id).color)
+
+        # Collection content PATCH updates child color
+        updated_content = items_router.update_collection_content(
+            pack_item.id,
+            0,
+            schemas.CollectionContentUpdate(color="teal"),
+            self.db,
+        )
+        self.assertEqual(updated_content["color"], "teal")
+        self.assertEqual(crud.get_item(self.db, pack_child.id).color, "teal")
+
+        # Idempotent migration on legacy engine without color column
+        import sqlite3
+        from sqlalchemy import create_engine, inspect
+
+        legacy_db_path = self.temp_path / "legacy_color.db"
+        conn = sqlite3.connect(legacy_db_path)
+        conn.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, absolute_path TEXT, vault_id INTEGER, type TEXT)")
+        conn.commit()
+        conn.close()
+
+        legacy_engine = create_engine(f"sqlite:///{legacy_db_path}")
+        try:
+            database.migrate_item_color(legacy_engine)
+            database.migrate_item_color(legacy_engine)
+            cols = {c["name"] for c in inspect(legacy_engine).get_columns("items")}
+            self.assertIn("color", cols)
+        finally:
+            legacy_engine.dispose()
+
 
 if __name__ == "__main__":
     unittest.main()

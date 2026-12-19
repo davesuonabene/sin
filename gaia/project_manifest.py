@@ -23,7 +23,7 @@ except ImportError:  # pragma: no cover - Windows fallback
 
 from sqlalchemy.orm import Session
 
-from . import crud, models, reference_service
+from . import crud, disk_guard, link_kinds, models, reference_service
 
 _MANIFEST_THREAD_LOCKS_GUARD = threading.Lock()
 _MANIFEST_THREAD_LOCKS: dict[str, threading.Lock] = {}
@@ -463,11 +463,16 @@ def _reference_entry(
     item: models.Item,
     reference: models.ItemReference,
 ) -> dict[str, Any]:
+    try:
+        canonical_kind = link_kinds.normalize_relation_kind(reference.relation_kind)
+    except ValueError:
+        canonical_kind = reference.relation_kind
     return {
         "reference_id": reference.id,
         "from_item_id": reference.from_item_id,
         "to_item_id": reference.to_item_id,
-        "relation_kind": reference.relation_kind,
+        "relation_kind": canonical_kind,
+        "visible_in_folder": bool(getattr(reference, "visible_in_folder", False)),
         "stage_name": reference.stage_name,
         "revision_label": reference.revision_label,
         "is_master": bool(reference.is_master),
@@ -611,7 +616,14 @@ def remove_legacy_markdown(project: models.ProjectItem) -> list[str]:
     return removed
 
 
-def _atomic_write(path: Path, document: dict[str, Any]) -> bytes | None:
+def _atomic_write(
+    path: Path,
+    document: dict[str, Any],
+    *,
+    db: Session | None = None,
+    reason: str = "manifest_write",
+) -> bytes | None:
+    disk_guard.assert_disk_write_allowed(db, path, reason=reason)
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists() and not path.is_file():
         raise ValueError("The project manifest is not a regular file")
@@ -628,9 +640,15 @@ def _atomic_write(path: Path, document: dict[str, Any]) -> bytes | None:
     return previous
 
 
-def restore_manifest(project: models.ProjectItem, previous: bytes | None) -> None:
+def restore_manifest(
+    project: models.ProjectItem,
+    previous: bytes | None,
+    *,
+    db: Session | None = None,
+) -> None:
     """Restore a manifest after the surrounding database transaction fails."""
     path = manifest_path(project)
+    disk_guard.assert_disk_write_allowed(db, path, reason="restore_manifest")
     if previous is None:
         path.unlink(missing_ok=True)
         return
@@ -660,6 +678,7 @@ def sync_project_manifest(
     project_root = Path(project.absolute_path).resolve()
     canonical_path = project_root / PROJECT_DOCUMENT_FILENAME
     legacy_path = project_root / "files" / MANIFEST_STAGE / MANIFEST_FILENAME
+    disk_guard.assert_disk_write_allowed(db, canonical_path, reason="sync_project_manifest")
 
     with _project_manifest_lock(project_root):
         return _sync_project_manifest_locked(
@@ -783,7 +802,7 @@ def _sync_project_manifest_locked(
         if isinstance(existing_doc.get("view"), dict):
             document["view"] = existing_doc["view"]
 
-    previous = _atomic_write(canonical_path, document)
+    previous = _atomic_write(canonical_path, document, db=db, reason="sync_project_manifest")
     if legacy_path.is_file() and canonical_path.is_file():
         legacy_path.unlink(missing_ok=True)
         try:
@@ -795,7 +814,7 @@ def _sync_project_manifest_locked(
         if commit:
             db.commit()
     except Exception:
-        restore_manifest(project, previous)
+        restore_manifest(project, previous, db=db)
         raise
     # Generated Markdown is removed only after the manifest and any legacy
     # metadata cleanup have committed.  A filesystem cleanup failure is safe:

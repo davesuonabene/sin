@@ -10,7 +10,7 @@ import uuid
 
 from sqlalchemy.orm import Session
 
-from .. import models, project_manifest
+from .. import disk_guard, models, project_manifest
 
 
 def _clean_label(value: str | None, fallback: str) -> str:
@@ -48,8 +48,9 @@ def create_checkpoint(db: Session, project_id: int, label: str | None = None) ->
     filename = f"{checkpoint_id}.json"
 
     snapshots_dir = project_manifest.checkpoints_dir(project)
-    snapshots_dir.mkdir(parents=True, exist_ok=True)
     target_path = snapshots_dir / filename
+    disk_guard.assert_disk_write_allowed(db, target_path, reason="create_checkpoint")
+    snapshots_dir.mkdir(parents=True, exist_ok=True)
     tmp_path = snapshots_dir / f".{filename}.{uuid.uuid4().hex}.tmp"
 
     snapshot_payload = {

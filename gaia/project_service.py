@@ -15,7 +15,9 @@ from sqlalchemy.orm import Session
 from . import (
     collection_importer,
     crud,
+    disk_guard,
     integrity,
+    link_kinds,
     midi_parser,
     models,
     reference_service,
@@ -148,8 +150,7 @@ def _count_folder_contents(db: Session, folder_id: int, context_project_id: int 
             db.query(models.ItemReference.id)
             .filter(
                 models.ItemReference.context_id == folder_id,
-                models.ItemReference.from_item_id == folder_id,
-                models.ItemReference.relation_kind == "alias",
+                *link_kinds.visible_membership_orm_clauses(models.ItemReference),
             )
             .count()
         )
@@ -215,6 +216,7 @@ def _clone_item_file(
     target_parent_id: int | None,
 ) -> models.Item:
     """Copy a file and preserve its GAIA metadata and database row."""
+    disk_guard.assert_disk_write_allowed(db, destination, reason="place_items_copy")
     shutil.copy2(source_path, destination)
     item_schema, _ = file_schema_for_path(destination, target_vault_id, target_parent_id)
     common = item_schema.model_dump() if hasattr(item_schema, "model_dump") else item_schema.dict()
@@ -301,6 +303,7 @@ def _prepare_project(
     title = _safe_name(name, field_name="Project name")
     parent_folder, parent_dir = _resolve_project_parent_dir(db, vault, parent_id)
     destination = parent_dir / title
+    disk_guard.assert_disk_write_allowed(db, destination, reason="create_project")
     if destination.exists():
         raise ValueError(f"A managed project folder named '{title}' already exists")
     files_root = destination / PROJECT_FILES_DIRECTORY
@@ -554,14 +557,15 @@ def rename_folder(
     return crud.get_item(db, folder.id)
 
 
-def sync_project_manifest(db: Session, project_id: int):
+def sync_project_manifest(db: Session, project_id: int, *, commit: bool = True):
     """Refresh the one JSON project manifest from canonical graph rows."""
     from . import portable_vaults, project_manifest
 
-    res = project_manifest.sync_project_manifest(db, project_id)
-    proj = db.query(models.ProjectItem).filter(models.ProjectItem.id == project_id).first()
-    if proj:
-        portable_vaults.sync_after_mutation(db, proj.vault_id)
+    res = project_manifest.sync_project_manifest(db, project_id, commit=commit)
+    if commit:
+        proj = db.query(models.ProjectItem).filter(models.ProjectItem.id == project_id).first()
+        if proj:
+            portable_vaults.sync_after_mutation(db, proj.vault_id)
     return res
 
 
@@ -599,11 +603,12 @@ def add_items(db: Session, project_id: int, item_ids: list[int]):
                 schemas.ProjectReferenceCreate(
                     from_item_id=project.id,
                     to_item_id=item.id,
-                    relation_kind="use",
+                    relation_kind=link_kinds.KIND_USE,
                 ),
                 context_id=project.id,
                 commit=False,
             )
+            existing_links.add(item.id)
         return project.id
 
     _run_transaction(db, operation)
@@ -694,6 +699,8 @@ def place_items(
 
     if mode == "reference":
         created_reference_ids: list[int] = []
+        updated_reference_ids: list[int] = []
+        updated_references_before: list[dict] = []
         reference_ids: list[int] = []
         skipped_item_ids: list[int] = []
 
@@ -724,7 +731,7 @@ def place_items(
                             db.query(models.ItemReference)
                             .filter(
                                 models.ItemReference.to_item_id == item.id,
-                                models.ItemReference.relation_kind != "alias",
+                                link_kinds.blocking_kind_orm_clause(models.ItemReference),
                             )
                             .first()
                         )
@@ -740,7 +747,7 @@ def place_items(
                             schemas.ProjectReferenceCreate(
                                 from_item_id=effective_project_id,
                                 to_item_id=item.id,
-                                relation_kind="use",
+                                relation_kind=link_kinds.KIND_USE,
                                 stage_name=stage_name,
                                 revision_label=revision_label,
                                 tags=tags,
@@ -752,32 +759,44 @@ def place_items(
                         created_reference_ids.append(created_ref.id)
                         reference_ids.append(created_ref.id)
                 elif target.type == "folder":
-                    # Standard virtual folder: create a visible, non-blocking folder alias
-                    # without touching files on disk or moving the original item.
+                    # Standard virtual folder: create a visible, non-blocking folder link
+                    # without touching files on disk, moving the original, or rewriting other kinds.
                     if item.parent_id == target.id:
                         skipped_item_ids.append(item.id)
                         continue
-                    existing_alias = (
+                    existing_link = (
                         db.query(models.ItemReference)
                         .filter(
                             models.ItemReference.context_id == target.id,
                             models.ItemReference.from_item_id == target.id,
                             models.ItemReference.to_item_id == item.id,
+                            models.ItemReference.relation_kind == link_kinds.KIND_LINK,
                         )
                         .first()
                     )
-                    if existing_alias:
-                        if existing_alias.relation_kind != "alias":
-                            existing_alias.relation_kind = "alias"
-                        reference_ids.append(existing_alias.id)
-                        skipped_item_ids.append(item.id)
+                    if existing_link:
+                        if not existing_link.visible_in_folder:
+                            updated_references_before.append(
+                                {
+                                    "id": int(existing_link.id),
+                                    "visible_in_folder": False,
+                                    "attributes": dict(existing_link.attributes or {}),
+                                    "revision_label": existing_link.revision_label,
+                                }
+                            )
+                            existing_link.visible_in_folder = True
+                            updated_reference_ids.append(int(existing_link.id))
+                        else:
+                            skipped_item_ids.append(item.id)
+                        reference_ids.append(existing_link.id)
                     else:
                         created_ref = reference_service.create_reference(
                             db,
                             schemas.ProjectReferenceCreate(
                                 from_item_id=target.id,
                                 to_item_id=item.id,
-                                relation_kind="alias",
+                                relation_kind=link_kinds.KIND_LINK,
+                                visible_in_folder=True,
                                 attributes={},
                             ),
                             context_id=target.id,
@@ -798,7 +817,7 @@ def place_items(
                             db.query(models.ItemReference)
                             .filter(
                                 models.ItemReference.to_item_id == item.id,
-                                models.ItemReference.relation_kind != "alias",
+                                link_kinds.blocking_kind_orm_clause(models.ItemReference),
                             )
                             .first()
                         )
@@ -813,7 +832,7 @@ def place_items(
                             schemas.ProjectReferenceCreate(
                                 from_item_id=target.id,
                                 to_item_id=item.id,
-                                relation_kind="use",
+                                relation_kind=link_kinds.KIND_USE,
                                 stage_name=stage_name,
                                 revision_label=revision_label,
                                 tags=tags,
@@ -850,6 +869,8 @@ def place_items(
             "item_ids": unique_ids,
             "reference_ids": reference_ids,
             "created_reference_ids": created_reference_ids,
+            "updated_reference_ids": updated_reference_ids,
+            "updated_references_before": updated_references_before,
             "skipped_item_ids": skipped_item_ids,
         }
 
@@ -857,9 +878,11 @@ def place_items(
     if mode == "copy":
         if isinstance(target, models.ProjectItem):
             target_root = project_files_dir(target)
+            disk_guard.assert_disk_write_allowed(db, target_root, reason="place_items_copy")
             target_root.mkdir(parents=True, exist_ok=True)
         else:
             target_root = Path(target.absolute_path).resolve()
+            disk_guard.assert_disk_write_allowed(db, target_root, reason="place_items_copy")
             if not target_root.exists() or not target_root.is_dir():
                 raise ValueError("Target folder is missing from disk")
         copied_items = _top_level_selection(ordered_items)
@@ -896,7 +919,7 @@ def place_items(
                         schemas.ProjectReferenceCreate(
                             from_item_id=target.id,
                             to_item_id=cloned.id,
-                            relation_kind="use",
+                            relation_kind=link_kinds.KIND_USE,
                             stage_name=stage_name,
                             revision_label=revision_label,
                         ),
@@ -1039,7 +1062,7 @@ def place_items(
                         schemas.ProjectReferenceCreate(
                             from_item_id=context_project_id,
                             to_item_id=item.id,
-                            relation_kind="use",
+                            relation_kind=link_kinds.KIND_USE,
                             attributes={"folder": folder_label} if folder_label else {},
                         ),
                         context_id=context_project_id,
@@ -1051,7 +1074,7 @@ def place_items(
                     schemas.ProjectReferenceCreate(
                         from_item_id=target.id,
                         to_item_id=item.id,
-                        relation_kind="use",
+                        relation_kind=link_kinds.KIND_USE,
                     ),
                     context_id=target.id,
                     commit=False,
@@ -1082,7 +1105,7 @@ def place_items(
                             schemas.ProjectReferenceCreate(
                                 from_item_id=context_project_id,
                                 to_item_id=item.id,
-                                relation_kind="use",
+                                relation_kind=link_kinds.KIND_USE,
                                 attributes={"folder": folder_label} if folder_label else {},
                             ),
                             context_id=context_project_id,
@@ -1182,6 +1205,7 @@ def create_folder(
         store = vaults.vault_store(vault).resolve()
         folder_path = _unique_destination(store, folder_name)
 
+    disk_guard.assert_disk_write_allowed(db, folder_path, reason="create_folder")
     folder_path.mkdir(parents=True, exist_ok=True)
     folder = models.FolderItem(
         absolute_path=str(folder_path.resolve()),
@@ -1229,8 +1253,10 @@ def unreference_items(
     db: Session,
     folder_id: int,
     item_ids: list[int],
+    *,
+    kinds: list[str] | None = None,
 ) -> dict:
-    """Remove folder alias (or project link) memberships from a folder without touching originals."""
+    """Remove folder link (or project link) memberships from a folder without touching originals."""
     folder = db.query(models.FolderItem).filter(models.FolderItem.id == folder_id).first()
     if not folder:
         raise ValueError("Target folder not found")
@@ -1242,21 +1268,48 @@ def unreference_items(
     effective_context_id = context_project.id if context_project else folder.id
     folder_label = _folder_label(folder, context_project)
 
-    refs = (
-        db.query(models.ItemReference)
-        .filter(
-            models.ItemReference.context_id == effective_context_id,
-            models.ItemReference.from_item_id == effective_context_id,
-            models.ItemReference.to_item_id.in_(unique_ids),
-        )
-        .all()
+    query = db.query(models.ItemReference).filter(
+        models.ItemReference.context_id == effective_context_id,
+        models.ItemReference.from_item_id == effective_context_id,
+        models.ItemReference.to_item_id.in_(unique_ids),
     )
+    if kinds is not None:
+        norm_kinds = tuple(dict.fromkeys(link_kinds.normalize_relation_kind(k) for k in kinds))
+        if not norm_kinds:
+            return {
+                "target_id": folder.id,
+                "removed_reference_ids": [],
+                "removed_item_ids": [],
+                "removed_references": [],
+                "removed_count": 0,
+            }
+        query = query.filter(models.ItemReference.relation_kind.in_(norm_kinds))
+    elif context_project is None:
+        # Plain folder default: remove ONLY visible 'link' membership rows.
+        query = query.filter(*link_kinds.visible_membership_orm_clauses(models.ItemReference))
+
+    refs = query.order_by(models.ItemReference.id.asc()).all()
     removed_ref_ids: list[int] = []
     removed_item_ids: list[int] = []
+    removed_references: list[dict] = []
     for ref in refs:
         if context_project is not None and folder_label:
             if (ref.attributes or {}).get("folder") != folder_label:
                 continue
+        removed_references.append(
+            {
+                "id": int(ref.id),
+                "context_id": int(ref.context_id),
+                "from_item_id": int(ref.from_item_id),
+                "to_item_id": int(ref.to_item_id),
+                "relation_kind": ref.relation_kind,
+                "visible_in_folder": bool(getattr(ref, "visible_in_folder", False)),
+                "stage_name": ref.stage_name,
+                "revision_label": ref.revision_label,
+                "is_master": bool(ref.is_master),
+                "attributes": dict(ref.attributes or {}),
+            }
+        )
         removed_ref_ids.append(ref.id)
         if ref.to_item_id not in removed_item_ids:
             removed_item_ids.append(int(ref.to_item_id))
@@ -1270,18 +1323,19 @@ def unreference_items(
         folder_label,
     )
     db.commit()
-    if context_project:
+    if context_project and context_project.storage_mode == "managed":
         sync_project_manifest(db, context_project.id)
     return {
         "target_id": folder.id,
         "removed_reference_ids": removed_ref_ids,
         "removed_item_ids": removed_item_ids,
+        "removed_references": removed_references,
         "removed_count": len(removed_ref_ids),
     }
 
 
 def list_folder_aliases(db: Session, folder_id: int) -> list[dict]:
-    """List visible folder-alias references stored on a folder."""
+    """List visible folder-link references stored on a folder."""
     folder = db.query(models.FolderItem).filter(models.FolderItem.id == folder_id).first()
     if not folder:
         raise ValueError("Folder not found")
@@ -1289,8 +1343,7 @@ def list_folder_aliases(db: Session, folder_id: int) -> list[dict]:
         db.query(models.ItemReference)
         .filter(
             models.ItemReference.context_id == folder.id,
-            models.ItemReference.from_item_id == folder.id,
-            models.ItemReference.relation_kind == "alias",
+            *link_kinds.visible_membership_orm_clauses(models.ItemReference),
         )
         .order_by(models.ItemReference.id.asc())
         .all()
@@ -1300,11 +1353,17 @@ def list_folder_aliases(db: Session, folder_id: int) -> list[dict]:
         target_item = crud.get_item(db, ref.to_item_id)
         if not target_item:
             continue
+        attrs = dict(ref.attributes or {})
         out.append({
             "reference_id": ref.id,
             "folder_id": folder.id,
+            "from_item_id": ref.from_item_id,
             "item_id": target_item.id,
             "item": crud.item_summary(target_item),
+            "is_alias": True,
+            "is_link": True,
+            "role": attrs.get("role"),
+            "revision_label": ref.revision_label,
             "created_at": ref.created_at.isoformat() if ref.created_at else None,
         })
     return out
@@ -1404,21 +1463,20 @@ def dissolve_folder(db: Session, folder_id: int) -> dict:
                 (models.ItemReference.from_item_id == folder.id)
                 | (models.ItemReference.to_item_id == folder.id)
             )
-            .filter(models.ItemReference.relation_kind != "alias")
+            .filter(link_kinds.blocking_kind_orm_clause(models.ItemReference))
             .filter(~models.ItemReference.context_id.in_({folder.id} | owner_context_ids))
             .count()
         )
         if ext_project_refs:
             raise ValueError("Folder is referenced by a project; remove those references before dissolving it")
 
-        # Promote alias memberships inside this folder up to parent_folder (if standard folder),
+        # Promote visible link memberships inside this folder up to parent_folder (if standard folder),
         # or drop them if dissolving into vault root / project.
         folder_aliases = (
             db.query(models.ItemReference)
             .filter(
                 models.ItemReference.context_id == folder.id,
-                models.ItemReference.from_item_id == folder.id,
-                models.ItemReference.relation_kind == "alias",
+                *link_kinds.visible_membership_orm_clauses(models.ItemReference),
             )
             .all()
         )
@@ -1429,20 +1487,24 @@ def dissolve_folder(db: Session, folder_id: int) -> dict:
                 and _find_owning_project(db, parent_folder) is None
             )
             existing_parent_targets: set[int] = set()
+            existing_parent_links_by_target: dict[int, models.ItemReference] = {}
             if can_promote_to_parent and parent_id is not None:
                 existing_parent_targets = {
                     int(r[0])
                     for r in db.query(models.Item.id).filter(models.Item.parent_id == parent_id).all()
-                } | {
-                    int(r[0])
-                    for r in db.query(models.ItemReference.to_item_id)
+                }
+                for existing_pl in (
+                    db.query(models.ItemReference)
                     .filter(
                         models.ItemReference.context_id == parent_id,
                         models.ItemReference.from_item_id == parent_id,
-                        models.ItemReference.relation_kind == "alias",
+                        models.ItemReference.relation_kind == link_kinds.KIND_LINK,
                     )
                     .all()
-                }
+                ):
+                    existing_parent_links_by_target[int(existing_pl.to_item_id)] = existing_pl
+                    if existing_pl.visible_in_folder:
+                        existing_parent_targets.add(int(existing_pl.to_item_id))
             for alias_ref in folder_aliases:
                 if (
                     can_promote_to_parent
@@ -1450,8 +1512,13 @@ def dissolve_folder(db: Session, folder_id: int) -> dict:
                     and alias_ref.to_item_id != parent_id
                     and alias_ref.to_item_id not in existing_parent_targets
                 ):
-                    alias_ref.context_id = parent_id
-                    alias_ref.from_item_id = parent_id
+                    existing_hidden = existing_parent_links_by_target.get(int(alias_ref.to_item_id))
+                    if existing_hidden is not None:
+                        existing_hidden.visible_in_folder = True
+                        db.delete(alias_ref)
+                    else:
+                        alias_ref.context_id = parent_id
+                        alias_ref.from_item_id = parent_id
                     existing_parent_targets.add(int(alias_ref.to_item_id))
                 else:
                     db.delete(alias_ref)
@@ -1577,6 +1644,7 @@ def adopt_orphans(db: Session, project_id: int) -> dict:
     try:
         for item, source, is_external in validated:
             destination_root = project_files_dir(project)
+            disk_guard.assert_disk_write_allowed(db, destination_root, reason="adopt_orphans")
             destination_root.mkdir(parents=True, exist_ok=True)
             destination = destination_root / source.name
             if source.parent == destination_root:
@@ -1684,11 +1752,12 @@ def add_paths(db: Session, project_id: int, source_paths: list[str]):
                     schemas.ProjectReferenceCreate(
                         from_item_id=project.id,
                         to_item_id=item_id,
-                        relation_kind="use",
+                        relation_kind=link_kinds.KIND_USE,
                     ),
                     context_id=project.id,
                     commit=False,
                 )
+                existing.add(item_id)
         return project.id
 
     _run_transaction(db, operation)
@@ -1963,7 +2032,7 @@ def create_from_items(
                     schemas.ProjectReferenceCreate(
                         from_item_id=project.id,
                         to_item_id=linked_item_id,
-                        relation_kind="use",
+                        relation_kind=link_kinds.KIND_USE,
                     ),
                     context_id=project.id,
                     commit=False,
@@ -2032,7 +2101,13 @@ def register_derived_path(
     project_id: int,
     request: schemas.ProjectDerivedPathRequest,
 ):
-    """Copy an externally created result into a project and connect the graph."""
+    """Copy an externally created result into a project's files/derived dir and connect the graph.
+
+    Preserved for backward compatibility with ``POST /projects/{id}/derived``.
+    Stores canonical ``relation_kind="link"`` with ``visible_in_folder=False`` and
+    ``attributes["role"] = "derived"`` (or ``"supersedes"`` when requested).
+    The new unified link API (``POST /links``) is DB-only and never copies files.
+    """
     from . import portable_vaults
 
     project = db.query(models.ProjectItem).filter(models.ProjectItem.id == project_id).first()
@@ -2063,10 +2138,23 @@ def register_derived_path(
         raise ValueError("Video results must point to a video file")
 
     destination_root = project_stage_directory(project, request.stage_name or "derived")
+    disk_guard.assert_disk_write_allowed(db, destination_root, reason="register_derived_path")
     destination_root.mkdir(parents=True, exist_ok=True)
     destination = _unique_destination(destination_root, source_path.name)
+    disk_guard.assert_disk_write_allowed(db, destination, reason="register_derived_path")
     shutil.copy2(source_path, destination)
     created_paths = [destination]
+
+    canonical_kind, visible, ref_attrs = link_kinds.normalize_kind_and_defaults(
+        request.relation_kind,
+        visible_in_folder=False,
+        attributes=(
+            {"role": link_kinds.ROLE_DERIVED}
+            if link_kinds.normalize_relation_kind(request.relation_kind) == link_kinds.KIND_LINK
+            else {}
+        ),
+        default_kind=link_kinds.KIND_LINK,
+    )
 
     def operation():
         item_schema, tags = _artifact_schema_for_type(
@@ -2080,10 +2168,12 @@ def register_derived_path(
             schemas.ProjectReferenceCreate(
                 from_item_id=source_item.id,
                 to_item_id=artifact.id,
-                relation_kind=request.relation_kind,
+                relation_kind=canonical_kind,
+                visible_in_folder=visible,
                 stage_name=request.stage_name,
                 revision_label=request.revision_label,
                 is_master=request.is_master,
+                attributes=ref_attrs,
             ),
             context_id=project.id,
             commit=False,

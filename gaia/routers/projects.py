@@ -1,7 +1,8 @@
 from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from .. import crud, database, deletion_service, media_editor, models, portable_vaults, profiles, project_service, reference_service, schemas
+from .. import crud, database, deletion_service, link_kinds, media_editor, models, portable_vaults, profiles, project_service, reference_service, schemas
 
 
 router = APIRouter(prefix="/projects", tags=["projects"])
@@ -182,14 +183,27 @@ def create_project_reference(
 ):
     try:
         proj = db.query(models.ProjectItem).filter(models.ProjectItem.id == project_id).first()
+        folder = proj or db.query(models.FolderItem).filter(models.FolderItem.id == project_id).first()
         if proj:
             portable_vaults.ensure_vault_online(db, proj.vault_id)
-        reference = reference_service.create_reference(db, req, context_id=project_id)
-        project_service.sync_project_manifest(db, project_id)
-        if proj:
+        reference = reference_service.create_reference(db, req, context_id=project_id, commit=False)
+        if proj is not None and proj.storage_mode == "managed":
+            project_service.sync_project_manifest(db, project_id, commit=False)
+        elif folder is not None and link_kinds.is_visible_membership(reference):
+            folder.content_count = project_service._count_folder_contents(db, folder.id, None, None)
+        db.commit()
+        db.refresh(reference)
+        if proj is not None:
             portable_vaults.sync_after_mutation(db, proj.vault_id)
         return reference
+    except crud.ConflictError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail=f"Reference conflict: {exc.orig}") from exc
     except (ValueError, OSError, reference_service.ReferenceError) as exc:
+        db.rollback()
         _bad_request(exc)
 
 
@@ -204,12 +218,22 @@ def update_project_reference(
         proj = db.query(models.ProjectItem).filter(models.ProjectItem.id == project_id).first()
         if proj:
             portable_vaults.ensure_vault_online(db, proj.vault_id)
-        reference = reference_service.update_reference(db, project_id, reference_id, req)
-        project_service.sync_project_manifest(db, project_id)
-        if proj:
+        reference = reference_service.update_reference(db, project_id, reference_id, req, commit=False)
+        if proj is not None and proj.storage_mode == "managed":
+            project_service.sync_project_manifest(db, project_id, commit=False)
+        db.commit()
+        db.refresh(reference)
+        if proj is not None:
             portable_vaults.sync_after_mutation(db, proj.vault_id)
         return reference
+    except crud.ConflictError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail=f"Reference conflict: {exc.orig}") from exc
     except (ValueError, OSError, reference_service.ReferenceError) as exc:
+        db.rollback()
         _bad_request(exc)
 
 
@@ -244,12 +268,22 @@ def set_project_master(
         proj = db.query(models.ProjectItem).filter(models.ProjectItem.id == project_id).first()
         if proj:
             portable_vaults.ensure_vault_online(db, proj.vault_id)
-        reference = reference_service.set_master(db, project_id, reference_id)
-        project_service.sync_project_manifest(db, project_id)
-        if proj:
+        reference = reference_service.set_master(db, project_id, reference_id, commit=False)
+        if proj is not None and proj.storage_mode == "managed":
+            project_service.sync_project_manifest(db, project_id, commit=False)
+        db.commit()
+        db.refresh(reference)
+        if proj is not None:
             portable_vaults.sync_after_mutation(db, proj.vault_id)
         return reference
+    except crud.ConflictError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail=f"Reference conflict: {exc.orig}") from exc
     except (ValueError, OSError, reference_service.ReferenceError) as exc:
+        db.rollback()
         _bad_request(exc)
 
 

@@ -1,4 +1,18 @@
 function initializeGaiaLibrary() {
+    const ITEM_COLOR_PALETTE = Object.freeze([
+        { key: 'red', label: 'Red', swatch: '#ef4444' },
+        { key: 'orange', label: 'Orange', swatch: '#f97316' },
+        { key: 'yellow', label: 'Yellow', swatch: '#eab308' },
+        { key: 'green', label: 'Green', swatch: '#22c55e' },
+        { key: 'teal', label: 'Teal', swatch: '#14b8a6' },
+        { key: 'blue', label: 'Blue', swatch: '#3b82f6' },
+        { key: 'purple', label: 'Purple', swatch: '#a855f7' },
+        { key: 'pink', label: 'Pink', swatch: '#ec4899' },
+    ]);
+    const ITEM_COLOR_BY_KEY = new Map(
+        ITEM_COLOR_PALETTE.map((entry, index) => [entry.key, { ...entry, index }]),
+    );
+
     const MAIN_COLUMN_DEFINITIONS = Object.freeze({
         name: { label: 'Title', width: 240 },
         filename: { label: 'Filename', width: 190 },
@@ -22,6 +36,7 @@ function initializeGaiaLibrary() {
         key: { label: 'Key', width: 72 },
         loop: { label: 'Loop', width: 72 },
         rating: { label: 'Rating', width: 96 },
+        color: { label: 'Color', width: 86 },
         tags: { label: 'Tags', width: 180 },
         size: { label: 'Size', width: 90 },
         mime_type: { label: 'MIME type', width: 135 },
@@ -107,6 +122,69 @@ function initializeGaiaLibrary() {
     }
 
     const mainColumnPreferences = loadMainColumnPreferences();
+    const INFO_PANEL_PREFERENCES_KEY = 'gaia.infoPanel.v1';
+    const INFO_PANEL_WIDTH_LIMITS = Object.freeze({ min: 220, max: 640, defaultWidth: 320 });
+
+    function clampInfoPanelWidth(value, maxOverride = null) {
+        const maxBound = Number.isFinite(maxOverride)
+            ? Math.max(INFO_PANEL_WIDTH_LIMITS.min, Math.min(INFO_PANEL_WIDTH_LIMITS.max, Math.round(maxOverride)))
+            : INFO_PANEL_WIDTH_LIMITS.max;
+        const num = Number(value);
+        if (!Number.isFinite(num)) return INFO_PANEL_WIDTH_LIMITS.defaultWidth;
+        return Math.max(INFO_PANEL_WIDTH_LIMITS.min, Math.min(maxBound, Math.round(num)));
+    }
+
+    function loadInfoPanelPreferences() {
+        const fallback = {
+            open: false,
+            width: INFO_PANEL_WIDTH_LIMITS.defaultWidth,
+        };
+        try {
+            const stored = JSON.parse(localStorage.getItem(INFO_PANEL_PREFERENCES_KEY) || 'null');
+            if (!stored || typeof stored !== 'object') return fallback;
+            return {
+                open: typeof stored.open === 'boolean' ? stored.open : false,
+                width: clampInfoPanelWidth(stored.width ?? stored.rightWidth),
+            };
+        } catch (_error) {
+            return fallback;
+        }
+    }
+
+    const infoPanelPreferences = loadInfoPanelPreferences();
+    const COLOR_OVERLAY_PREFERENCE_KEY = 'gaia.colorOverlay.v1';
+
+    function loadColorOverlayEnabled() {
+        try {
+            const raw = localStorage.getItem(COLOR_OVERLAY_PREFERENCE_KEY);
+            if (raw === null) return true;
+            return raw !== 'false' && raw !== '0';
+        } catch (_error) {
+            return true;
+        }
+    }
+
+    function saveColorOverlayEnabled(enabled) {
+        try {
+            localStorage.setItem(COLOR_OVERLAY_PREFERENCE_KEY, enabled ? 'true' : 'false');
+        } catch (_error) {
+            // Preferences are optional in restricted browser contexts.
+        }
+    }
+
+    let colorOverlayEnabled = loadColorOverlayEnabled();
+
+    function saveInfoPanelPreferences() {
+        try {
+            localStorage.setItem(INFO_PANEL_PREFERENCES_KEY, JSON.stringify({
+                open: Boolean(infoPanelPreferences.open),
+                width: clampInfoPanelWidth(infoPanelPreferences.width),
+            }));
+        } catch (_error) {
+            // Preferences are optional and localStorage may be unavailable in a locked-down browser.
+        }
+    }
+
     const LAST_POSITION_KEY = 'gaia.lastPosition.v1';
     let initialPositionRestored = false;
     let savePositionTimer = null;
@@ -174,9 +252,11 @@ function initializeGaiaLibrary() {
         types: [],
         selectedTypes: new Set(),
         selectedTags: new Set(),
+        selectedColors: new Set(),
         query: '',
         expandedCollections: new Set(),
         expandedSubfolders: new Set(),
+        collapsedAutoExpanded: new Set(),
         subfolderEntries: new Map(),
         pendingFolderCreation: null,
         selectedEntryIds: new Set(),
@@ -214,6 +294,11 @@ function initializeGaiaLibrary() {
         projectReferencedItems: new Map(),
         projectReferencesLoading: new Set(),
         projectReferenceControllers: new Map(),
+        folderLinkedItems: new Map(),
+        folderLinksLoading: new Set(),
+        folderLinkControllers: new Map(),
+        itemLinksController: null,
+        itemLinksSelectionId: null,
         projectDialogSources: [],
         projectSourceIds: new Set(),
         projectMoveIds: new Set(),
@@ -282,6 +367,8 @@ function initializeGaiaLibrary() {
     const searchInput = document.getElementById('search-input');
     const filterControls = document.getElementById('filter-controls');
     const toggleFiltersButton = document.getElementById('toggle-filters');
+    const toggleColorOverlayButton = document.getElementById('toggle-color-overlay');
+    const toggleInfoPanelButton = document.getElementById('toggle-info-panel');
     const refreshButton = document.getElementById('refresh');
     const importForm = document.getElementById('import-form');
     const importDialog = document.getElementById('import-dialog');
@@ -322,6 +409,8 @@ function initializeGaiaLibrary() {
     const contextMakeFolderMoveButton = document.getElementById('context-make-folder-move');
     const contextCollectVaultButton = document.getElementById('context-collect-vault');
     const contextDissolveFolderButton = document.getElementById('context-dissolve-folder');
+    const contextColorSection = document.getElementById('context-color-section');
+    const contextColorDivider = document.getElementById('context-color-divider');
     const selectionCollectVaultButton = document.getElementById('selection-collect-vault');
     const selectionDissolveFolderButton = document.getElementById('selection-dissolve-folder');
     const folderDialog = document.getElementById('folder-dialog');
@@ -363,6 +452,7 @@ function initializeGaiaLibrary() {
     const filterStatus = document.getElementById('filter-status');
     const typeChips = document.getElementById('type-chips');
     const tagChips = document.getElementById('tag-chips');
+    const colorChips = document.getElementById('color-chips');
     const importSubmit = document.getElementById('import-submit');
     const importSummaryDialog = document.getElementById('import-summary-dialog');
     const importSummaryContent = document.getElementById('import-summary-content');
@@ -656,6 +746,7 @@ function initializeGaiaLibrary() {
         key: 'Key',
         loop: 'Loop',
         rating: 'Rating',
+        color: 'Color',
         tags: 'Tags',
         size: 'Size',
         mime_type: 'MIME type',
@@ -1141,6 +1232,18 @@ function initializeGaiaLibrary() {
             || itemTag.startsWith(`${selectedTag}:`);
     }
 
+    function assetEffectiveColor(item) {
+        if (!item) return null;
+        if (item.effective_color) {
+            const key = normalizeFacetValue(item.effective_color);
+            return ITEM_COLOR_BY_KEY.has(key) ? key : null;
+        }
+        const raw = item.color === 'none' ? null : item.color;
+        if (!raw) return null;
+        const key = normalizeFacetValue(raw);
+        return ITEM_COLOR_BY_KEY.has(key) ? key : null;
+    }
+
     function assetMatchesFilters(item, selection = {}) {
         const selectedVaultIds = [...(selection.vaultIds || [])]
             .map(value => Number(value)).filter(Number.isFinite);
@@ -1148,6 +1251,12 @@ function initializeGaiaLibrary() {
 
         const selectedTypes = [...(selection.types || [])].map(normalizeFacetValue).filter(Boolean);
         if (selectedTypes.length && !selectedTypes.includes(assetType(item))) return false;
+
+        const selectedColors = [...(selection.colors || [])].map(normalizeFacetValue).filter(Boolean);
+        if (selectedColors.length) {
+            const effColor = assetEffectiveColor(item);
+            if (!effColor || !selectedColors.includes(effColor)) return false;
+        }
 
         const selectedTags = [...(selection.tags || [])].map(normalizeFacetValue).filter(Boolean);
         if (!selectedTags.length) return true;
@@ -1160,11 +1269,13 @@ function initializeGaiaLibrary() {
         if (entry.kind === 'reference') {
             return {
                 ...entry.item,
+                effective_color: entryColorState(entry).effectiveColor,
                 tags: [...assetTags(entry.item), ...(entry.reference?.tags || entry.reference?.attributes?.tags || [])],
             };
         }
         return {
             type: entry.type,
+            effective_color: entryColorState(entry).effectiveColor,
             tags: [...assetTags(entry.collection), ...assetTags(entry.content)],
             vault_id: entry.collection?.vault_id,
             name: entry.title,
@@ -1242,7 +1353,8 @@ function initializeGaiaLibrary() {
         const vaultKey = selection?.vaultIds ? [...selection.vaultIds].sort().join(',') : '';
         const typesKey = selection?.types ? [...selection.types].sort().join(',') : '';
         const tagsKey = selection?.tags ? [...selection.tags].sort().join(',') : '';
-        const cacheKey = `${catalogFacetVersion}|${vaultKey}|${typesKey}|${tagsKey}`;
+        const colorsKey = selection?.colors ? [...selection.colors].sort().join(',') : '';
+        const cacheKey = `${catalogFacetVersion}|${vaultKey}|${typesKey}|${tagsKey}|${colorsKey}`;
         if (cachedFacetsKey === cacheKey && cachedFacetsResult) {
             return cachedFacetsResult;
         }
@@ -1250,15 +1362,20 @@ function initializeGaiaLibrary() {
         const vaultIds = new Set();
         const types = new Set();
         const tags = new Map();
+        const colors = new Set();
         const facetSourceItems = state.catalogItems.length ? state.catalogItems : state.items;
         for (let i = 0; i < facetSourceItems.length; i++) {
             const item = facetSourceItems[i];
-            if (assetMatchesFilters(item, { types: selection.types, tags: selection.tags })) {
+            if (assetMatchesFilters(item, { types: selection.types, tags: selection.tags, colors: selection.colors })) {
                 assetVaultIds(item).forEach(id => vaultIds.add(id));
             }
-            if (assetMatchesFilters(item, { vaultIds: selection.vaultIds, tags: selection.tags })) {
+            if (assetMatchesFilters(item, { vaultIds: selection.vaultIds, tags: selection.tags, colors: selection.colors })) {
                 const type = assetType(item);
                 if (type === 'sample_pack' || typeDefinition(type)) types.add(type);
+            }
+            if (assetMatchesFilters(item, { vaultIds: selection.vaultIds, types: selection.types, tags: selection.tags })) {
+                const effColor = assetEffectiveColor(item);
+                if (effColor) colors.add(effColor);
             }
             if (assetMatchesFilters(item, selection)) {
                 assetTags(item).forEach(tag => {
@@ -1269,28 +1386,42 @@ function initializeGaiaLibrary() {
             if (typeIsContainer(item.type)) {
                 const contentTypes = Array.isArray(item.content_types) ? item.content_types : [];
                 const contentTags = Array.isArray(item.content_tags) ? item.content_tags : [];
+                const contentColors = Array.isArray(item.content_colors) ? item.content_colors : [];
                 const vaultMatches = !selection.vaultIds?.size || selection.vaultIds.has(Number(item.vault_id));
                 if (!vaultMatches) continue;
                 const tagsMatch = !selection.tags?.size || [...selection.tags].every(selectedTag => (
                     contentTags.some(itemTag => tagMatches(normalizeFacetValue(selectedTag), normalizeFacetValue(itemTag)))
                 ));
-                if (tagsMatch) {
+                const itemEffColor = assetEffectiveColor(item);
+                const colorsMatch = !selection.colors?.size
+                    || contentColors.some(c => selection.colors.has(c))
+                    || (itemEffColor && selection.colors.has(itemEffColor));
+                const typesMatch = !selection.types?.size
+                    || contentTypes.some(ct => selection.types.has(ct))
+                    || selection.types.has(assetType(item));
+                if (tagsMatch && colorsMatch) {
                     for (let j = 0; j < contentTypes.length; j++) {
                         const ct = contentTypes[j];
                         if (!selection.types?.size || selection.types.has(ct)) types.add(ct);
                     }
                 }
-                if (!selection.types?.size || contentTypes.some(ct => selection.types.has(ct))) {
+                if (typesMatch && colorsMatch) {
                     for (let j = 0; j < contentTags.length; j++) {
                         const ct = contentTags[j];
                         const normalized = normalizeFacetValue(ct);
                         if (!tags.has(normalized)) tags.set(normalized, ct);
                     }
                 }
+                if (typesMatch && tagsMatch) {
+                    for (let j = 0; j < contentColors.length; j++) {
+                        const cc = contentColors[j];
+                        if (ITEM_COLOR_BY_KEY.has(cc)) colors.add(cc);
+                    }
+                }
             }
         }
         cachedFacetsKey = cacheKey;
-        cachedFacetsResult = { vaultIds, types, tags };
+        cachedFacetsResult = { vaultIds, types, tags, colors };
         return cachedFacetsResult;
     }
 
@@ -1437,25 +1568,99 @@ function initializeGaiaLibrary() {
         }
     }
 
+    function folderLinkEntries(folder) {
+        const folderId = Number(folder?.id);
+        if (!Number.isFinite(folderId)) return [];
+        const seenRefIds = new Set();
+        const seenItemIds = new Set();
+        const entries = [];
+        for (const rec of (state.folderLinkedItems.get(folderId) || [])) {
+            if (!rec || !rec.item) continue;
+            const refId = rec.reference_id != null ? Number(rec.reference_id) : null;
+            const targetId = Number(rec.item.id);
+            if (refId != null && seenRefIds.has(refId)) continue;
+            if (Number.isFinite(targetId) && seenItemIds.has(targetId)) continue;
+            if (refId != null) seenRefIds.add(refId);
+            if (Number.isFinite(targetId)) seenItemIds.add(targetId);
+            entries.push(registerEntry({
+                kind: 'folder_link',
+                id: `${folderId}:link:${rec.reference_id}`,
+                itemId: Number.isFinite(targetId) ? targetId : null,
+                type: rec.item.type,
+                title: rec.item.title || filename(rec.item.absolute_path),
+                path: rec.item.absolute_path,
+                item: rec.item,
+                content: { ...rec.item, child_id: rec.item.id },
+                collection: folder,
+                isLink: true,
+                isAlias: true,
+                linkRole: rec.role || null,
+                referenceId: rec.reference_id,
+                revisionLabel: rec.revision_label || null,
+            }));
+        }
+        return entries;
+    }
+
+    async function loadFolderLinkedItems(folderId, { reset = false } = {}) {
+        const numericId = Number(folderId);
+        if (!Number.isFinite(numericId)) return;
+        if (!reset && (state.folderLinkedItems.has(numericId) || state.folderLinksLoading.has(numericId))) return;
+        state.folderLinkControllers.get(numericId)?.abort();
+        const controller = new AbortController();
+        state.folderLinkControllers.set(numericId, controller);
+        if (reset) state.folderLinkedItems.delete(numericId);
+        state.folderLinksLoading.add(numericId);
+        try {
+            const response = await fetch(`/items/${numericId}/references`, { signal: controller.signal });
+            const rows = await response.json().catch(() => ([]));
+            if (!response.ok) throw new Error(rows?.detail || 'Could not load folder links');
+            if (state.folderLinkControllers.get(numericId) !== controller) return;
+            state.folderLinkedItems.set(numericId, Array.isArray(rows) ? rows : []);
+        } catch (error) {
+            if (error?.name === 'AbortError') return;
+            state.folderLinkedItems.set(numericId, []);
+        } finally {
+            if (state.folderLinkControllers.get(numericId) === controller) {
+                state.folderLinkControllers.delete(numericId);
+                state.folderLinksLoading.delete(numericId);
+                const entry = allEntries().find(candidate => (candidate.kind === 'asset' || candidate.kind === 'subfolder') && Number(candidate.item?.id) === numericId);
+                if (state.expandedCollections.has(String(numericId)) || (entry && state.expandedCollections.has(entry.id))) {
+                    renderAssets();
+                }
+            }
+        }
+    }
+
     function resetNestedLibraryCaches() {
         invalidateFacetCache();
         state.projectReferenceControllers.forEach(controller => controller.abort());
         state.projectReferencedItems.clear();
         state.projectReferencesLoading.clear();
         state.projectReferenceControllers.clear();
+        state.folderLinkControllers.forEach(controller => controller.abort());
+        state.folderLinkedItems.clear();
+        state.folderLinksLoading.clear();
+        state.folderLinkControllers.clear();
     }
 
     /** Direct 1-level children (plus project references) straight from in-memory catalogStore (< 0.1 ms). */
     function directChildEntries(parentContainer, rootCollection = parentContainer) {
         const parentId = Number(parentContainer?.id);
-        const references = typeIsProject(parentContainer?.type) ? projectReferenceEntries(parentContainer) : [];
+        const isProj = typeIsProject(parentContainer?.type);
+        const references = isProj ? projectReferenceEntries(parentContainer) : [];
         const referencedItemIds = references.length
             ? new Set(references.flatMap(entry => [
                 Number(entry.item.id),
                 ...(entry.versions || []).map(version => Number(version.item?.id)),
             ]))
             : null;
+        const linkedEntries = !isProj ? folderLinkEntries(parentContainer) : [];
+        const linkedItemIds = new Set(
+            linkedEntries.map(entry => Number(entry.itemId)).filter(Number.isFinite)
+        );
         const rawChildren = catalogStore.getDirectChildren(parentId);
+        const directIds = new Set();
         const folders = [];
         const files = [];
         const rootPath = String(rootCollection?.absolute_path || parentContainer?.absolute_path || '').replace(/\\/g, '/').replace(/\/+$/, '');
@@ -1463,7 +1668,12 @@ function initializeGaiaLibrary() {
 
         for (let i = 0; i < rawChildren.length; i++) {
             const child = rawChildren[i];
-            if (referencedItemIds && referencedItemIds.has(Number(child.id))) continue;
+            const cid = Number(child.id);
+            if (referencedItemIds && referencedItemIds.has(cid)) continue;
+            if (!isProj && linkedItemIds.has(cid) && (Boolean(child.is_alias || child.is_link) || Number(child.parent_id) !== parentId)) {
+                continue;
+            }
+            directIds.add(cid);
             const isSub = typeIsContainer(child.type) || child.type === 'folder' || child.type === 'collection' || Boolean(child.attributes?.is_folder);
             if (isSub) {
                 folders.push(child);
@@ -1496,6 +1706,16 @@ function initializeGaiaLibrary() {
                 fileVersions: group.fileVersions,
             });
         });
+
+        if (!isProj && linkedEntries.length) {
+            const seenIds = new Set(directIds);
+            for (const entry of linkedEntries) {
+                const eid = Number(entry.itemId);
+                if (Number.isFinite(eid) && seenIds.has(eid)) continue;
+                if (Number.isFinite(eid)) seenIds.add(eid);
+                versionedFiles.push(entry);
+            }
+        }
 
         return { folders, files: versionedFiles, references };
     }
@@ -1535,6 +1755,7 @@ function initializeGaiaLibrary() {
             vaultIds: selectedVaultIds(),
             types: state.selectedTypes,
             tags: state.selectedTags,
+            colors: state.selectedColors,
         })) return false;
         if (!state.query) return true;
         const item = entry.item || entry.content;
@@ -1557,7 +1778,7 @@ function initializeGaiaLibrary() {
     }
 
     function filteringIsActive() {
-        return Boolean(state.selectedTypes.size || state.selectedTags.size || state.query);
+        return Boolean(state.selectedTypes.size || state.selectedTags.size || state.selectedColors.size || state.query);
     }
 
     const NUMERIC_SORT_FIELDS = new Set([
@@ -1569,6 +1790,7 @@ function initializeGaiaLibrary() {
         'bpm',
         'duration',
         'rating',
+        'color',
         'size',
         'release_year',
         'track_number',
@@ -1607,6 +1829,11 @@ function initializeGaiaLibrary() {
                 if (raw === null || raw === undefined || raw === '') return null;
                 const num = Number(raw);
                 return Number.isFinite(num) ? num : null;
+            }
+            case 'color': {
+                const eff = entryColorState(entry).effectiveColor;
+                const meta = eff ? ITEM_COLOR_BY_KEY.get(eff) : null;
+                return meta ? meta.index : null;
             }
             case 'size': {
                 const raw = entrySize(entry);
@@ -1665,6 +1892,7 @@ function initializeGaiaLibrary() {
             query: state.query,
             selectedTypes: state.selectedTypes,
             selectedTags: state.selectedTags,
+            selectedColors: state.selectedColors,
         });
         state.filterMatches = fm;
 
@@ -1873,6 +2101,234 @@ function initializeGaiaLibrary() {
         return `<div class="rating-control${editable ? ' is-editable' : ''}${hasRating ? '' : ' is-unrated'}" data-field="rating" data-rating="${hasRating ? rating : ''}"${editable ? ' role="slider" tabindex="0" aria-label="Rating" aria-valuemin="0" aria-valuemax="5"' : ''} aria-valuenow="${starsValue}" aria-valuetext="${escapeHtml(ariaText)}" title="${title}">${starsHtml}</div>`;
     }
 
+    function entryColorState(entry) {
+        if (!entry) {
+            return {
+                ownColor: null,
+                inheritedColor: null,
+                effectiveColor: null,
+                isInherited: false,
+                isExplicitNone: false,
+            };
+        }
+        const itemId = entry.kind === 'subfolder'
+            ? entryFolderItemId(entry)
+            : (numericItemId(entry) || entry.itemId || entry.item?.id || entry.content?.child_id);
+        const catalogItem = itemId ? catalogStore.getItem(itemId) : null;
+        const rawOwn = catalogItem
+            ? (catalogItem.color ?? null)
+            : (entry.kind === 'content' ? (entry.content?.color ?? null) : (entry.item?.color ?? null));
+        const ownColor = (rawOwn === 'none' || (rawOwn && ITEM_COLOR_BY_KEY.has(String(rawOwn))))
+            ? String(rawOwn)
+            : null;
+        let inheritedColor = catalogItem ? (catalogItem.inherited_color ?? null) : null;
+        if (!inheritedColor && !catalogItem && entry.collection?.id) {
+            const colItem = catalogStore.getItem(entry.collection.id);
+            inheritedColor = colItem?.effective_color || entry.collection?.effective_color || null;
+        }
+        if (inheritedColor && !ITEM_COLOR_BY_KEY.has(inheritedColor)) {
+            inheritedColor = null;
+        }
+        const effectiveColor = ownColor === 'none' ? null : (ownColor || inheritedColor || null);
+        return {
+            ownColor,
+            inheritedColor,
+            effectiveColor,
+            isInherited: Boolean(ownColor === null && effectiveColor),
+            isExplicitNone: Boolean(ownColor === 'none' && inheritedColor),
+        };
+    }
+
+    function formatColorLabel(colorState) {
+        if (!colorState) return 'None';
+        const meta = colorState.effectiveColor ? ITEM_COLOR_BY_KEY.get(colorState.effectiveColor) : null;
+        if (meta) {
+            return colorState.isInherited ? `${meta.label} (from folder)` : meta.label;
+        }
+        return colorState.isExplicitNone ? 'None (folder override)' : 'None';
+    }
+
+    function buildColorSwatchStrip({ ownColor = null, inheritedColor = null, effectiveColor = null, editable = true, onPick = null } = {}) {
+        const strip = document.createElement('div');
+        strip.className = 'color-swatch-strip';
+
+        const makeBtn = (action, title, className) => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = `color-swatch-btn ${className}`;
+            btn.title = title;
+            btn.setAttribute('aria-label', title);
+            btn.disabled = !editable;
+            btn.addEventListener('pointerdown', e => e.stopPropagation());
+            btn.addEventListener('click', e => {
+                e.preventDefault();
+                e.stopPropagation();
+                if (!editable || !onPick) return;
+                void onPick(action);
+            });
+            return btn;
+        };
+
+        const clearActive = !effectiveColor;
+        const clearBtn = makeBtn(
+            'clear',
+            inheritedColor ? 'Clear color (override folder)' : 'No color',
+            `is-clear${clearActive ? ' is-active' : ''}`,
+        );
+        clearBtn.dataset.colorAction = 'clear';
+        clearBtn.setAttribute('aria-pressed', String(clearActive));
+        clearBtn.innerHTML = '<span class="color-swatch-slash" aria-hidden="true"></span>';
+        strip.appendChild(clearBtn);
+
+        ITEM_COLOR_PALETTE.forEach(c => {
+            const isActive = effectiveColor === c.key;
+            const isInheritedActive = isActive && ownColor === null;
+            const btn = makeBtn(
+                c.key,
+                isInheritedActive ? `${c.label} (inherited)` : c.label,
+                `${isActive ? 'is-active' : ''}${isInheritedActive ? ' is-inherited' : ''}`.trim(),
+            );
+            btn.dataset.colorKey = c.key;
+            btn.setAttribute('aria-pressed', String(isActive));
+            btn.style.setProperty('--swatch-color', c.swatch);
+            strip.appendChild(btn);
+        });
+
+        if (inheritedColor && ownColor !== null) {
+            const inheritMeta = ITEM_COLOR_BY_KEY.get(inheritedColor);
+            const resetBtn = makeBtn(
+                'inherit',
+                inheritMeta ? `Reset to folder color (${inheritMeta.label})` : 'Reset to folder color',
+                'is-inherit-reset',
+            );
+            resetBtn.dataset.colorAction = 'inherit';
+            resetBtn.textContent = '↺';
+            strip.appendChild(resetBtn);
+        }
+
+        return strip;
+    }
+
+    function renderColorCell(entry) {
+        const colorState = entryColorState(entry);
+        const editable = canEdit(entry, 'color');
+        const meta = colorState.effectiveColor ? ITEM_COLOR_BY_KEY.get(colorState.effectiveColor) : null;
+        const label = meta ? meta.label : '';
+        const dotClass = meta
+            ? `color-cell-dot${colorState.isInherited ? ' is-inherited' : ''}`
+            : 'color-cell-dot is-empty';
+        const dotStyle = meta ? ` style="--dot-color: ${meta.swatch};"` : '';
+        const title = editable
+            ? `${formatColorLabel(colorState)} · click to change`
+            : formatColorLabel(colorState);
+        const labelHtml = label
+            ? `<span class="color-cell-label">${escapeHtml(label)}</span>`
+            : '<span class="color-cell-label is-empty" aria-hidden="true">-</span>';
+        return `<button type="button" class="color-cell-btn${editable ? ' is-editable' : ''}" data-field="color"${editable ? ' aria-haspopup="dialog" aria-expanded="false"' : ' disabled'} title="${escapeHtml(title)}"><span class="${dotClass}"${dotStyle} aria-hidden="true"></span>${labelHtml}</button>`;
+    }
+
+    let activeColorPicker = null;
+
+    function closeColorPickerPopover({ restoreFocus = false } = {}) {
+        if (!activeColorPicker) return;
+        const { menu, trigger, cleanup } = activeColorPicker;
+        activeColorPicker = null;
+        cleanup();
+        menu.remove();
+        if (trigger?.isConnected) {
+            trigger.setAttribute('aria-expanded', 'false');
+            trigger.classList.remove('is-open');
+            if (restoreFocus) trigger.focus({ preventScroll: true });
+        }
+    }
+
+    function openColorPickerPopover(trigger, entry) {
+        if (!trigger || !entry || !canEdit(entry, 'color')) return;
+        if (activeColorPicker && activeColorPicker.trigger === trigger) {
+            closeColorPickerPopover();
+            return;
+        }
+        closeColorPickerPopover();
+        closeTypeSwitcherMenu();
+        closeContextMenu();
+        closeColumnMenu();
+
+        const colorState = entryColorState(entry);
+        const menu = document.createElement('div');
+        menu.className = 'color-picker-popover sin-menu-surface';
+        menu.setAttribute('role', 'dialog');
+        menu.setAttribute('aria-label', 'Choose item color');
+
+        const heading = document.createElement('div');
+        heading.className = 'sin-menu-heading';
+        heading.textContent = colorState.isInherited
+            ? `Color · ${formatColorLabel(colorState)}`
+            : 'Color';
+        menu.appendChild(heading);
+
+        const strip = buildColorSwatchStrip({
+            ...colorState,
+            editable: true,
+            onPick: async picked => {
+                closeColorPickerPopover();
+                try {
+                    await applyColorToEntries([entry], picked);
+                } catch (error) {
+                    window.alert(error.message || 'Could not update color');
+                    renderAssets();
+                }
+            },
+        });
+        menu.appendChild(strip);
+
+        document.body.appendChild(menu);
+        trigger.setAttribute('aria-expanded', 'true');
+        trigger.classList.add('is-open');
+
+        const rect = trigger.getBoundingClientRect();
+        const menuWidth = menu.offsetWidth || 236;
+        const menuHeight = menu.offsetHeight || 64;
+        const spaceBelow = window.innerHeight - rect.bottom - 8;
+        const spaceAbove = rect.top - 8;
+        const openUp = spaceBelow < menuHeight && spaceAbove > spaceBelow;
+        const left = Math.max(8, Math.min(rect.left, window.innerWidth - menuWidth - 8));
+        const top = openUp
+            ? Math.max(8, rect.top - menuHeight - 4)
+            : Math.min(window.innerHeight - menuHeight - 8, rect.bottom + 4);
+        menu.style.left = `${left}px`;
+        menu.style.top = `${top}px`;
+
+        const onPointerDown = event => {
+            if (!menu.contains(event.target) && !trigger.contains(event.target)) {
+                closeColorPickerPopover();
+            }
+        };
+        const onKeyDown = event => {
+            if (event.key === 'Escape') {
+                event.preventDefault();
+                event.stopPropagation();
+                closeColorPickerPopover({ restoreFocus: true });
+            }
+        };
+        const onViewportMove = () => closeColorPickerPopover();
+
+        document.addEventListener('pointerdown', onPointerDown, true);
+        document.addEventListener('keydown', onKeyDown, true);
+        window.addEventListener('resize', onViewportMove);
+        assetList?.addEventListener('scroll', onViewportMove, { passive: true });
+
+        activeColorPicker = {
+            menu,
+            trigger,
+            cleanup() {
+                document.removeEventListener('pointerdown', onPointerDown, true);
+                document.removeEventListener('keydown', onKeyDown, true);
+                window.removeEventListener('resize', onViewportMove);
+                assetList?.removeEventListener('scroll', onViewportMove);
+            },
+        };
+    }
+
     function entrySize(entry) {
         return entry.kind === 'content' ? entry.content.size_bytes : entry.item.size_bytes;
     }
@@ -1998,6 +2454,11 @@ function initializeGaiaLibrary() {
                 if (rating === null) return '';
                 const stars = Math.round(rating * 10) / 2;
                 return Number.isInteger(stars) ? `${stars}` : stars.toFixed(1);
+            }
+            case 'color': {
+                const eff = entryColorState(entry).effectiveColor;
+                const meta = eff ? ITEM_COLOR_BY_KEY.get(eff) : null;
+                return meta ? meta.label : '';
             }
             case 'tags': return entryTags(entry).join(', ');
             case 'size': {
@@ -2240,6 +2701,12 @@ function initializeGaiaLibrary() {
             const itemId = numericItemId(entry) || entry.itemId || entry.item?.id || entry.content?.child_id;
             return Boolean(itemId || (entry.collection?.id && entry.content?.index !== undefined));
         }
+        if (field === 'color') {
+            const itemId = entry.kind === 'subfolder'
+                ? entryFolderItemId(entry)
+                : (numericItemId(entry) || entry.itemId || entry.item?.id || entry.content?.child_id);
+            return Boolean(itemId || (entry.collection?.id && entry.content?.index !== undefined));
+        }
         if (field === 'bpm' || field === 'key') {
             return ['audio', 'sample', 'midi', 'multitrack', 'zoom_h4'].includes(type);
         }
@@ -2255,6 +2722,7 @@ function initializeGaiaLibrary() {
         if (field === 'bpm') return entryBpm(entry);
         if (field === 'key') return entryKey(entry);
         if (field === 'rating') return entryRating(entry);
+        if (field === 'color') return entryColorState(entry).effectiveColor;
         if (field === 'tags') {
             if (entry.reference) {
                 return (entry.reference?.tags || entry.reference?.attributes?.tags || entryTags(entry) || []).join(', ');
@@ -2282,8 +2750,11 @@ function initializeGaiaLibrary() {
 
         if (Number.isFinite(itemId)) {
             catalogStore.patchItemLocal(itemId, normalizedResult);
+            const refreshedItem = catalogStore.getItem(itemId);
             const index = state.items.findIndex(item => Number(item.id) === itemId);
-            if (index >= 0) state.items[index] = { ...state.items[index], ...normalizedResult };
+            if (index >= 0) {
+                state.items[index] = refreshedItem || { ...state.items[index], ...normalizedResult };
+            }
         }
 
         state.projectReferencedItems.forEach(records => {
@@ -2336,6 +2807,14 @@ function initializeGaiaLibrary() {
             } else {
                 const numeric = Number(rawValue);
                 value = Number.isFinite(numeric) ? Math.max(0, Math.min(1, Math.round(numeric * 10) / 10)) : null;
+            }
+        }
+        if (field === 'color') {
+            if (rawValue === null || rawValue === undefined || rawValue === '') {
+                value = null;
+            } else {
+                const normalized = String(rawValue).trim().toLowerCase();
+                value = (normalized === 'none' || ITEM_COLOR_BY_KEY.has(normalized)) ? normalized : null;
             }
         }
         if (['release_year', 'track_number', 'disc_number'].includes(field)) {
@@ -2395,6 +2874,9 @@ function initializeGaiaLibrary() {
         reconcileFilterSelection();
         renderFilterUI();
         renderAssets();
+        if (field === 'color' && infoPanelPreferences.open) {
+            void renderItemLinksPanel({ force: false });
+        }
         if (field === 'type') {
             if (state.selectedEntryIds.has(entry.id)) {
                 const refreshed = entryById(entry.id) || entry;
@@ -2408,6 +2890,89 @@ function initializeGaiaLibrary() {
             if (window.gaiaEditorHost?.isOpen?.()) {
                 window.gaiaEditorHost.refresh?.();
             }
+        }
+    }
+
+    async function applyColorToEntries(entries, actionOrColor) {
+        const list = (Array.isArray(entries) ? entries : [entries]).filter(entry => entry && canEdit(entry, 'color'));
+        if (!list.length) return;
+
+        const entryItemId = entry => (
+            entry.kind === 'subfolder'
+                ? entryFolderItemId(entry)
+                : (numericItemId(entry) || entry.itemId || entry.item?.id || entry.content?.child_id)
+        );
+        const selectedIdSet = new Set(
+            list.map(entryItemId).filter(id => id !== null && id !== undefined).map(Number),
+        );
+
+        const resolveTargetColor = entry => {
+            const colorState = entryColorState(entry);
+            if (actionOrColor === 'inherit') return null;
+            if (actionOrColor === 'clear') {
+                const iid = entryItemId(entry);
+                const catItem = iid ? catalogStore.getItem(iid) : null;
+                const parentId = catItem?.parent_id ?? entry.collection?.id ?? null;
+                const parentHasColor = parentId != null
+                    && !selectedIdSet.has(Number(parentId))
+                    && Boolean(catalogStore.getItem(parentId)?.effective_color || entry.collection?.effective_color);
+                return parentHasColor ? 'none' : null;
+            }
+            const picked = String(actionOrColor || '').trim().toLowerCase();
+            if (!ITEM_COLOR_BY_KEY.has(picked)) return null;
+            if (list.length === 1 && colorState.ownColor === picked) {
+                return null;
+            }
+            return picked;
+        };
+
+        if (list.length === 1) {
+            await saveMetadata(list[0], 'color', resolveTargetColor(list[0]));
+            return;
+        }
+
+        const groups = new Map();
+        const fallbackEntries = [];
+        list.forEach(entry => {
+            const val = resolveTargetColor(entry);
+            const iid = entryItemId(entry);
+            if (iid && Number.isFinite(Number(iid))) {
+                const key = val === null ? '__null__' : val;
+                if (!groups.has(key)) groups.set(key, { value: val, ids: [], entries: [] });
+                const bucket = groups.get(key);
+                bucket.ids.push(Number(iid));
+                bucket.entries.push(entry);
+            } else {
+                fallbackEntries.push({ entry, value: val });
+            }
+        });
+
+        for (const bucket of groups.values()) {
+            const uniqueIds = [...new Set(bucket.ids)];
+            const response = await fetch('/items/bulk-patch', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    item_ids: uniqueIds,
+                    fields: { color: bucket.value },
+                    recursive: false,
+                }),
+            });
+            const result = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(apiErrorMessage(result, 'Could not update colors'));
+            bucket.entries.forEach(entry => updateEntryInState(entry, { id: entryItemId(entry), color: bucket.value }));
+        }
+
+        for (const { entry, value } of fallbackEntries) {
+            await saveMetadata(entry, 'color', value);
+        }
+
+        invalidateFacetCache();
+        reconcileFilterSelection();
+        renderFilterUI();
+        renderAssets();
+        if (infoPanelPreferences.open) {
+            void renderItemLinksPanel({ force: false });
         }
     }
 
@@ -2558,6 +3123,7 @@ function initializeGaiaLibrary() {
             return;
         }
         closeTypeSwitcherMenu();
+        closeColorPickerPopover();
         closeContextMenu();
         closeColumnMenu();
 
@@ -2723,22 +3289,142 @@ function initializeGaiaLibrary() {
         return `<span class="${className}${editable ? ' editable-cell' : ''}${isEmpty ? ' is-empty' : ''}" data-field="${field}"${editable ? ' title="Double-click to edit"' : ''}>${isEmpty ? emptyMarker : escapeHtml(value)}</span>`;
     }
 
-    function toggleCollectionExpansion(entry) {
-        const id = entry.id;
-        const itemId = entry.item?.id ? String(entry.item.id) : (entry.content?.child_id ? String(entry.content.child_id) : null);
-        const targetId = entry.item?.id || (entry.content?.child_id ? Number(entry.content.child_id) : null);
-        if (state.expandedCollections.has(id) || (itemId && state.expandedCollections.has(itemId))) {
-            state.expandedCollections.delete(id);
-            if (itemId) state.expandedCollections.delete(itemId);
+    function autoExpandKey(itemId, fallbackId) {
+        return itemId ? `item:${itemId}` : `entry:${fallbackId}`;
+    }
+
+    function isRootCollectionExpanded(entry, itemId, autoExpand = false) {
+        if (!entry) return false;
+        const manuallyExpanded = state.expandedCollections.has(entry.id)
+            || Boolean(itemId && state.expandedCollections.has(String(itemId)));
+        if (manuallyExpanded) return true;
+        if (!autoExpand) return false;
+        return !state.collapsedAutoExpanded.has(autoExpandKey(itemId, entry.id));
+    }
+
+    function isSubfolderNodeExpanded(subfolderKey, folderItemId, autoExpand = false) {
+        const manuallyExpanded = state.expandedSubfolders.has(subfolderKey)
+            || Boolean(folderItemId && state.expandedCollections.has(String(folderItemId)));
+        if (manuallyExpanded) return true;
+        if (!autoExpand) return false;
+        return !state.collapsedAutoExpanded.has(autoExpandKey(folderItemId, subfolderKey));
+    }
+
+    function toggleSubfolderExpansion(entry, subfolderKey, isCurrentlyExpanded = null) {
+        if (!entry || !subfolderKey) return;
+        const folderItemId = entryFolderItemId(entry);
+        const autoKey = autoExpandKey(folderItemId, subfolderKey);
+        const flatSpec = state.visibleFlatRows.find(r => r.kind === 'subfolder' && r.subfolderKey === subfolderKey);
+        const wasExpanded = isCurrentlyExpanded !== null
+            ? Boolean(isCurrentlyExpanded)
+            : (
+                state.expandedSubfolders.has(subfolderKey)
+                || Boolean(folderItemId && state.expandedCollections.has(String(folderItemId)))
+                || Boolean(flatSpec?.isExpanded)
+            );
+        if (wasExpanded) {
+            state.expandedSubfolders.delete(subfolderKey);
+            if (folderItemId) state.expandedCollections.delete(String(folderItemId));
+            if (state.query) state.collapsedAutoExpanded.add(autoKey);
         } else {
-            state.expandedCollections.add(id);
-            if (itemId) state.expandedCollections.add(itemId);
-            if (targetId && typeIsProject(entry.type)) {
-                loadProjectReferencedItems(targetId);
+            state.collapsedAutoExpanded.delete(autoKey);
+            state.expandedSubfolders.add(subfolderKey);
+            if (folderItemId) {
+                state.expandedCollections.add(String(folderItemId));
+                if (typeIsProject(entry.type || entry.item?.type)) {
+                    void loadProjectReferencedItems(folderItemId);
+                } else {
+                    void loadFolderLinkedItems(folderItemId);
+                }
             }
         }
         renderAssets();
         scheduleSaveLastPosition();
+    }
+
+    function toggleCollectionExpansion(entry, isCurrentlyExpanded = null) {
+        const id = entry.id;
+        const itemId = entry.item?.id ? String(entry.item.id) : (entry.content?.child_id ? String(entry.content.child_id) : null);
+        const targetId = entry.item?.id || (entry.content?.child_id ? Number(entry.content.child_id) : null);
+        const autoKey = autoExpandKey(itemId, id);
+        const flatSpec = state.visibleFlatRows.find(r => r.kind === 'root' && r.entry?.id === id);
+        const wasExpanded = isCurrentlyExpanded !== null
+            ? Boolean(isCurrentlyExpanded)
+            : (
+                state.expandedCollections.has(id)
+                || Boolean(itemId && state.expandedCollections.has(itemId))
+                || Boolean(flatSpec?.isExpanded)
+            );
+        if (wasExpanded) {
+            state.expandedCollections.delete(id);
+            if (itemId) state.expandedCollections.delete(itemId);
+            if (state.query) state.collapsedAutoExpanded.add(autoKey);
+        } else {
+            state.collapsedAutoExpanded.delete(autoKey);
+            state.expandedCollections.add(id);
+            if (itemId) state.expandedCollections.add(itemId);
+            if (targetId && typeIsProject(entry.type)) {
+                loadProjectReferencedItems(targetId);
+            } else if (targetId) {
+                loadFolderLinkedItems(targetId);
+            }
+        }
+        renderAssets();
+        scheduleSaveLastPosition();
+    }
+
+    function entryNestedOtherColors(entry) {
+        if (!entry) return [];
+        const isContainer = Boolean(
+            (entry.kind === 'asset' && typeIsContainer(entry.type))
+            || entry.type === 'collection'
+            || entry.type === 'folder'
+            || typeIsContainer(entry.type)
+            || entry.item?.attributes?.is_folder
+            || entry.content?.attributes?.is_folder
+            || entry.kind === 'subfolder'
+        );
+        if (!isContainer) return [];
+        const itemId = entry.kind === 'subfolder'
+            ? entryFolderItemId(entry)
+            : (numericItemId(entry) || entry.itemId || entry.item?.id || entry.content?.child_id);
+        const catalogItem = itemId ? catalogStore.getItem(itemId) : null;
+        const rawColors = new Set(
+            Array.isArray(catalogItem?.content_colors)
+                ? catalogItem.content_colors
+                : (Array.isArray(entry.item?.content_colors) ? entry.item.content_colors : []),
+        );
+        if (itemId && typeIsProject(entry.type) && state.projectReferencedItems.has(Number(itemId))) {
+            const records = state.projectReferencedItems.get(Number(itemId)) || [];
+            records.forEach(record => {
+                const refItem = record?.item?.id ? catalogStore.getItem(record.item.id) : null;
+                const refColor = refItem?.effective_color ?? assetEffectiveColor(record?.item);
+                if (refColor) rawColors.add(refColor);
+            });
+        }
+        const ownEffective = entryColorState(entry).effectiveColor;
+        return ITEM_COLOR_PALETTE
+            .filter(c => rawColors.has(c.key) && c.key !== ownEffective)
+            .map(c => c.key);
+    }
+
+    function buildNestedColorsGradient(colorKeys) {
+        if (!Array.isArray(colorKeys) || !colorKeys.length) return '';
+        const stripePx = 4;
+        if (colorKeys.length === 1) {
+            const hex = ITEM_COLOR_BY_KEY.get(colorKeys[0])?.swatch;
+            if (!hex) return '';
+            return `repeating-linear-gradient(-45deg, ${hex} 0px, ${hex} ${stripePx}px, transparent ${stripePx}px, transparent ${stripePx * 2}px)`;
+        }
+        const stops = [];
+        colorKeys.forEach((key, index) => {
+            const hex = ITEM_COLOR_BY_KEY.get(key)?.swatch;
+            if (!hex) return;
+            const start = index * stripePx;
+            const end = start + stripePx;
+            stops.push(`${hex} ${start}px`, `${hex} ${end}px`);
+        });
+        return stops.length ? `repeating-linear-gradient(-45deg, ${stops.join(', ')})` : '';
     }
 
     function getCollectionIcon(entry) {
@@ -2765,7 +3451,12 @@ function initializeGaiaLibrary() {
         const row = document.createElement('div');
         const availability = (entry.kind === 'content' ? entry.content?.availability : entry.item?.availability) || 'ready';
         const isExternalReference = isEntryExternalReference(entry);
+        const colorState = entryColorState(entry);
         row.className = `asset-row${state.selectedEntryIds.has(entry.id) ? ' selected' : ''}${isExternalReference ? ' referenced-row' : ''}${availability !== 'ready' ? ' unavailable-row' : ''}`;
+        if (colorState.effectiveColor && ITEM_COLOR_BY_KEY.has(colorState.effectiveColor)) {
+            row.classList.add('has-item-color');
+            row.dataset.itemColor = colorState.effectiveColor;
+        }
         if (isSubfolder) row.classList.add('is-subfolder-row');
         const layout = rowLayoutFor(entry, { nested });
         row.classList.add(nested ? 'nested-row' : 'main-row', `row-layout-${layout.id}`);
@@ -2819,12 +3510,29 @@ function initializeGaiaLibrary() {
         const titleText = titleIsEmpty
             ? '<span class="editable-cell-empty-marker" aria-hidden="true">-</span>'
             : escapeHtml(entry.title);
+        const isLinkedRow = isLinkedAliasRow(entry);
+        const linkRoleLabel = entry.linkRole || entry.item?.link_role || null;
+        const linkOriginalPath = String(
+            entry.item?.absolute_path
+            || entry.item?.path
+            || entry.content?.absolute_path
+            || (entry.kind === 'folder_link' ? entry.path : '')
+            || ''
+        ).trim();
+        const linkTooltip = [
+            linkRoleLabel ? `Link (${linkRoleLabel})` : 'Linked item',
+            linkOriginalPath ? `original: ${linkOriginalPath}` : '',
+        ].filter(Boolean).join(' · ');
+        const linkBadge = isLinkedRow
+            ? `<span class="link-row-badge" title="${escapeHtml(linkTooltip)}" aria-label="${escapeHtml(linkTooltip)}">🔗</span>`
+            : '';
         const titleIndent = subfolderDepth > 0 ? ` style="padding-left: ${subfolderDepth * 16}px;"` : '';
         const titleCell = `<div class="asset-title"${titleIndent}>
             ${expandToggle}
             ${folderIcon}
             <span class="asset-title-text${titleEditable ? ' editable-cell' : ''}${titleIsEmpty ? ' is-empty' : ''}" data-field="title"${titleEditable ? ' title="Click to preview · double-click to edit"' : ''}>${titleText}</span>
             ${countBadge}
+            ${linkBadge}
             ${fileVersionSelector}
             ${referenceLabel ? `<button class="reference-label" type="button" title="Double-click to edit relationship label">${escapeHtml(referenceLabel)}</button>` : ''}
             ${entry.kind === 'reference' && !fileVersionSelector && entry.versions?.length > 1 ? `<select class="reference-version-selector" title="Select file revision" aria-label="Select file revision">${entry.versions.map(version => `<option value="${escapeHtml(String(version.item.id))}" ${Number(version.item.id) === Number(entry.item.id) ? 'selected' : ''}>${escapeHtml(version.label)}</option>`).join('')}</select>` : ''}
@@ -2858,6 +3566,7 @@ function initializeGaiaLibrary() {
             key: editableCell(entry, 'key', 'metadata-text', entryKey(entry)),
             loop: `<span class="metadata-text">${escapeHtml(entryColumnValue(entry, 'loop'))}</span>`,
             rating: renderRatingCell(entry),
+            color: renderColorCell(entry),
             tags: editableCell(entry, 'tags', 'tags-text', entryTags(entry).join(', ')),
             size: `<span class="size-text">${escapeHtml(entryColumnValue(entry, 'size'))}</span>`,
             mime_type: `<span class="metadata-text">${escapeHtml(entryColumnValue(entry, 'mime_type'))}</span>`,
@@ -2866,6 +3575,25 @@ function initializeGaiaLibrary() {
             id: `<span class="metadata-text">${escapeHtml(entryColumnValue(entry, 'id'))}</span>`,
         };
         row.innerHTML = layout.fields.map(field => cells[field] || '<span></span>').join('');
+
+        if (isCollection) {
+            const nestedOtherColors = entryNestedOtherColors(entry);
+            if (nestedOtherColors.length) {
+                const gradient = buildNestedColorsGradient(nestedOtherColors);
+                if (gradient) {
+                    const labels = nestedOtherColors
+                        .map(key => ITEM_COLOR_BY_KEY.get(key)?.label || key)
+                        .join(', ');
+                    row.classList.add('has-nested-colors');
+                    const stripe = document.createElement('span');
+                    stripe.className = 'nested-color-stripe';
+                    stripe.style.backgroundImage = gradient;
+                    stripe.title = `Contains: ${labels}`;
+                    stripe.setAttribute('aria-label', `Contains items colored ${labels}`);
+                    row.appendChild(stripe);
+                }
+            }
+        }
 
         if (resolvedSubfolderKey) {
             row.dataset.subfolderKey = resolvedSubfolderKey;
@@ -2952,24 +3680,11 @@ function initializeGaiaLibrary() {
                 const entry = row ? entryById(row.dataset.entryId) : null;
                 if (!entry) return;
                 const subfolderKey = row.dataset.subfolderKey;
+                const currentlyExpanded = expandBtn.getAttribute('aria-expanded') === 'true';
                 if (subfolderKey) {
-                    const folderItemId = entryFolderItemId(entry);
-                    if (state.expandedSubfolders.has(subfolderKey)) {
-                        state.expandedSubfolders.delete(subfolderKey);
-                        if (folderItemId) state.expandedCollections.delete(String(folderItemId));
-                    } else {
-                        state.expandedSubfolders.add(subfolderKey);
-                        if (folderItemId) {
-                            state.expandedCollections.add(String(folderItemId));
-                            if (typeIsProject(entry.type || entry.item?.type)) {
-                                void loadProjectReferencedItems(folderItemId);
-                            }
-                        }
-                    }
-                    renderAssets();
-                    scheduleSaveLastPosition();
+                    toggleSubfolderExpansion(entry, subfolderKey, currentlyExpanded);
                 } else {
-                    toggleCollectionExpansion(entry);
+                    toggleCollectionExpansion(entry, currentlyExpanded);
                 }
                 return;
             }
@@ -2996,6 +3711,16 @@ function initializeGaiaLibrary() {
                 return;
             }
 
+            const colorTrigger = event.target.closest('.color-cell-btn.is-editable');
+            if (colorTrigger) {
+                event.stopPropagation();
+                event.preventDefault();
+                const row = colorTrigger.closest('.asset-row');
+                const entry = row ? entryById(row.dataset.entryId) : null;
+                if (entry) openColorPickerPopover(colorTrigger, entry);
+                return;
+            }
+
             if (event.target.closest('input, select, textarea, button')) return;
 
             const row = event.target.closest('.asset-row');
@@ -3009,7 +3734,7 @@ function initializeGaiaLibrary() {
         });
 
         assetList.addEventListener('mousedown', event => {
-            if (event.target.closest('.rating-control.is-editable')) {
+            if (event.target.closest('.rating-control.is-editable, .color-cell-btn.is-editable')) {
                 event.preventDefault();
                 return;
             }
@@ -3032,6 +3757,7 @@ function initializeGaiaLibrary() {
                 event.stopPropagation();
                 return;
             }
+
             const titleText = event.target.closest('.asset-title-text');
             if (titleText) {
                 event.preventDefault();
@@ -3047,6 +3773,13 @@ function initializeGaiaLibrary() {
 
             const typeTrigger = event.target.closest('.type-badge.type-switchable');
             if (typeTrigger) {
+                event.preventDefault();
+                event.stopPropagation();
+                return;
+            }
+
+            const colorTrigger = event.target.closest('.color-cell-btn');
+            if (colorTrigger) {
                 event.preventDefault();
                 event.stopPropagation();
                 return;
@@ -3083,26 +3816,14 @@ function initializeGaiaLibrary() {
 
             const subfolderKey = row.dataset.subfolderKey;
             if (subfolderKey) {
-                const folderItemId = entryFolderItemId(entry);
-                if (state.expandedSubfolders.has(subfolderKey) || (folderItemId && state.expandedCollections.has(String(folderItemId)))) {
-                    state.expandedSubfolders.delete(subfolderKey);
-                    if (folderItemId) state.expandedCollections.delete(String(folderItemId));
-                } else {
-                    state.expandedSubfolders.add(subfolderKey);
-                    if (folderItemId) {
-                        state.expandedCollections.add(String(folderItemId));
-                        if (typeIsProject(entry.type || entry.item?.type)) {
-                            void loadProjectReferencedItems(folderItemId);
-                        }
-                    }
-                }
-                renderAssets();
-                scheduleSaveLastPosition();
+                const btn = row.querySelector('.item-expand-toggle-btn');
+                toggleSubfolderExpansion(entry, subfolderKey, btn ? btn.getAttribute('aria-expanded') === 'true' : null);
                 return;
             }
 
             if (entry.isContainer || typeIsContainer(entry.type) || entry.type === 'collection') {
-                toggleCollectionExpansion(entry);
+                const btn = row.querySelector('.item-expand-toggle-btn');
+                toggleCollectionExpansion(entry, btn ? btn.getAttribute('aria-expanded') === 'true' : null);
                 return;
             }
 
@@ -3224,6 +3945,7 @@ function initializeGaiaLibrary() {
             }
             state.contextEntry = entry;
             closeTypeSwitcherMenu();
+            closeColorPickerPopover();
             renderContextMenu();
             contextMenu.classList.remove('hidden');
             const width = contextMenu.offsetWidth || 180;
@@ -3562,9 +4284,7 @@ function initializeGaiaLibrary() {
             const subfolderKey = `${collectionId}:${subfolder.fullPath}`;
             const folderEntryId = `subfolder:${collectionId}:${subfolder.fullPath}`;
             const folderItemId = entryFolderItemId(subfolder.folderItem);
-            const isExpanded = state.expandedSubfolders.has(subfolderKey)
-                || (folderItemId && state.expandedCollections.has(String(folderItemId)))
-                || autoExpandSearch;
+            const isExpanded = isSubfolderNodeExpanded(subfolderKey, folderItemId, Boolean(autoExpandSearch));
 
             const subType = subfolder.folderItem?.item?.type
                 || subfolder.folderItem?.content?.type
@@ -3639,6 +4359,7 @@ function initializeGaiaLibrary() {
         const rootId = Number(rootCollection.id);
         const filterActive = filteringIsActive();
         const fm = state.filterMatches;
+        const colorFilterActive = state.selectedColors.size > 0;
         const autoExpandSearch = Boolean(state.query && fm);
         const nestedRowHeight = layout.id === 'sample-pack' ? 20 : 28;
         const { folders, files } = directChildEntries(parentItem, rootCollection);
@@ -3653,9 +4374,8 @@ function initializeGaiaLibrary() {
             const fullPath = pathPrefix ? `${pathPrefix}/${subTitle}` : subTitle;
             const subfolderKey = `${rootId}:${fullPath}`;
             const folderEntryId = `subfolder:${rootId}:${fullPath}`;
-            const isExpanded = state.expandedSubfolders.has(subfolderKey)
-                || state.expandedCollections.has(String(sub.id))
-                || (autoExpandSearch && fm.matchingBranchIds.has(sub.id));
+            const subAutoExpand = Boolean(autoExpandSearch && fm.matchingBranchIds.has(sub.id) && !fm.matchingItemIds.has(sub.id));
+            const isExpanded = isSubfolderNodeExpanded(subfolderKey, sub.id, subAutoExpand);
 
             const folderEntry = registerEntry({
                 id: folderEntryId,
@@ -3699,16 +4419,17 @@ function initializeGaiaLibrary() {
 
             if (isExpanded) {
                 const subMatchesSelf = parentMatchesFilter || (fm ? fm.matchingItemIds.has(sub.id) : false);
+                const passSubMatch = colorFilterActive ? false : subMatchesSelf;
                 const beforeCount = rows.length;
                 if (typeIsProject(sub.type)) {
                     const loadingReferences = state.projectReferencesLoading.has(Number(sub.id));
                     const allProjectContents = collectionContentEntries(sub);
-                    const displayed = filterActive && !subMatchesSelf
+                    const displayed = filterActive && !passSubMatch
                         ? allProjectContents.filter(entryMatches)
                         : allProjectContents;
                     if (displayed.length) {
                         const tree = buildCollectionTree(displayed);
-                        appendLogicalSubtreeFlatRows(rows, tree, sub, layout, depth + 1, subMatchesSelf, filterActive, autoExpandSearch, sortSpec);
+                        appendLogicalSubtreeFlatRows(rows, tree, sub, layout, depth + 1, passSubMatch, filterActive, autoExpandSearch, sortSpec);
                     }
                     if (rows.length === beforeCount) {
                         if (loadingReferences) {
@@ -3725,7 +4446,7 @@ function initializeGaiaLibrary() {
                         rows.push({ kind: 'loading', depth: depth + 1, height: 24 });
                     }
                 } else {
-                    appendDirectFolderFlatRows(rows, sub, rootCollection, layout, depth + 1, fullPath, subMatchesSelf, sortSpec);
+                    appendDirectFolderFlatRows(rows, sub, rootCollection, layout, depth + 1, fullPath, passSubMatch, sortSpec);
                     if (rows.length === beforeCount) {
                         rows.push({
                             kind: 'empty-sub',
@@ -3786,6 +4507,7 @@ function initializeGaiaLibrary() {
         const rows = [];
         const filterActive = filteringIsActive();
         const fm = state.filterMatches;
+        const colorFilterActive = state.selectedColors.size > 0;
 
         if (!entries.length) {
             rows.push({ kind: 'empty', height: 48, text: 'No assets match this view.' });
@@ -3798,11 +4520,7 @@ function initializeGaiaLibrary() {
                     state.query && isContainerItem && fm && fm.matchingBranchIds.has(itemId) && !fm.matchingItemIds.has(itemId)
                 );
                 const isCollectionExpanded = Boolean(
-                    entry.kind === 'asset' && isContainerItem && (
-                        state.expandedCollections.has(entry.id)
-                        || (itemId && state.expandedCollections.has(String(itemId)))
-                        || autoExpandedBySearch
-                    )
+                    entry.kind === 'asset' && isContainerItem && isRootCollectionExpanded(entry, itemId, autoExpandedBySearch)
                 );
 
                 rows.push({ kind: 'root', entry, height: 28, isExpanded: isCollectionExpanded });
@@ -3810,24 +4528,27 @@ function initializeGaiaLibrary() {
                 if (isCollectionExpanded) {
                     const collectionLayout = collectionRowLayout(entry.item);
                     const collectionSort = state.sortStore.get(collectionSortScope(itemId));
-                    const loadingReferences = state.projectReferencesLoading.has(itemId);
+                    const loadingReferences = typeIsProject(entry.type)
+                        ? state.projectReferencesLoading.has(itemId)
+                        : state.folderLinksLoading.has(itemId);
                     const rootMatchesSelf = !filterActive || (fm ? fm.matchingItemIds.has(itemId) : entryMatches(entry));
+                    const passParentMatch = colorFilterActive ? false : rootMatchesSelf;
                     const headerSlot = rows.length;
                     rows.push({ kind: 'collection-header', collection: entry.item, layout: collectionLayout, height: 26 });
 
                     let hasVisibleChildren = false;
                     if (typeIsProject(entry.type)) {
                         const allProjectContents = collectionContentEntries(entry.item);
-                        const displayed = filterActive && !rootMatchesSelf
+                        const displayed = filterActive && !passParentMatch
                             ? allProjectContents.filter(entryMatches)
                             : allProjectContents;
                         if (displayed.length) {
                             const tree = buildCollectionTree(displayed);
-                            appendLogicalSubtreeFlatRows(rows, tree, entry.item, collectionLayout, 0, rootMatchesSelf, filterActive, Boolean(state.query), collectionSort);
+                            appendLogicalSubtreeFlatRows(rows, tree, entry.item, collectionLayout, 0, passParentMatch, filterActive, Boolean(state.query), collectionSort);
                             hasVisibleChildren = true;
                         }
                     } else {
-                        hasVisibleChildren = appendDirectFolderFlatRows(rows, entry.item, entry.item, collectionLayout, 0, '', rootMatchesSelf, collectionSort);
+                        hasVisibleChildren = appendDirectFolderFlatRows(rows, entry.item, entry.item, collectionLayout, 0, '', passParentMatch, collectionSort);
                     }
 
                     if (!hasVisibleChildren) {
@@ -3862,12 +4583,15 @@ function initializeGaiaLibrary() {
         const vlist = ensureVirtualList();
         if (!vlist || !state.visibleFlatRows.length) return;
         const numId = itemId != null ? Number(itemId) : null;
-        const idx = state.visibleFlatRows.findIndex(r => {
-            if (!r.entry) return false;
-            if (entryId && r.entry.id === entryId) return true;
-            if (numId && (Number(r.entry.itemId) === numId || Number(r.entry.item?.id) === numId || Number(r.entry.content?.child_id) === numId)) return true;
-            return false;
-        });
+        let idx = entryId
+            ? state.visibleFlatRows.findIndex(r => r.entry && r.entry.id === entryId)
+            : -1;
+        if (idx < 0 && numId) {
+            idx = state.visibleFlatRows.findIndex(r => (
+                r.entry
+                && (Number(r.entry.itemId) === numId || Number(r.entry.item?.id) === numId || Number(r.entry.content?.child_id) === numId)
+            ));
+        }
         if (idx < 0) return;
         vlist.scrollToIndex(idx, { block: 'center' });
         if (highlight) {
@@ -4111,15 +4835,26 @@ function initializeGaiaLibrary() {
                 vaultIds,
                 types: state.selectedTypes,
                 tags: candidateTags,
+                colors: state.selectedColors,
             }))) compatibleTags.add(tag);
         });
         state.selectedTags = compatibleTags;
 
         const compatibleTypes = new Set(
-            items.filter(item => assetMatchesFilters(item, { vaultIds, tags: state.selectedTags })).map(assetType),
+            items.filter(item => assetMatchesFilters(item, { vaultIds, tags: state.selectedTags, colors: state.selectedColors })).map(assetType),
         );
         state.selectedTypes.forEach(type => {
             if (!compatibleTypes.has(type)) state.selectedTypes.delete(type);
+        });
+
+        const facetsForColors = compatibleFacets({
+            vaultIds,
+            types: state.selectedTypes,
+            tags: state.selectedTags,
+            colors: new Set(),
+        });
+        state.selectedColors.forEach(color => {
+            if (!facetsForColors.colors.has(color)) state.selectedColors.delete(color);
         });
     }
 
@@ -4128,6 +4863,7 @@ function initializeGaiaLibrary() {
             vaultIds: selectedVaultIds(),
             types: state.selectedTypes,
             tags: state.selectedTags,
+            colors: state.selectedColors,
         });
         const typeScrollLeft = typeChips.scrollLeft;
         typeChips.replaceChildren();
@@ -4185,6 +4921,41 @@ function initializeGaiaLibrary() {
         });
         if (!tagChips.children.length) tagChips.innerHTML = '<span class="filter-empty">No tags available</span>';
         tagChips.scrollLeft = tagScrollLeft;
+
+        if (colorChips) {
+            const colorScrollLeft = colorChips.scrollLeft;
+            colorChips.replaceChildren();
+            const visibleColors = new Set([...(facets.colors || []), ...state.selectedColors]);
+            ITEM_COLOR_PALETTE.filter(c => (
+                visibleColors.has(c.key)
+                && (state.selectedColors.has(c.key) || !state.query || c.label.toLowerCase().includes(state.query))
+            )).forEach(c => {
+                const selected = state.selectedColors.has(c.key);
+                const chip = document.createElement('button');
+                chip.type = 'button';
+                chip.className = `filter-chip color-filter-chip${selected ? ' active' : ''}`;
+                chip.title = 'Colors match any selected color';
+                chip.setAttribute('aria-pressed', String(selected));
+                const dot = document.createElement('span');
+                dot.className = 'color-filter-dot';
+                dot.setAttribute('aria-hidden', 'true');
+                dot.style.setProperty('--chip-color', c.swatch);
+                const text = document.createElement('span');
+                text.textContent = c.label;
+                chip.append(dot, text);
+                chip.addEventListener('click', event => {
+                    event.stopPropagation();
+                    selected ? state.selectedColors.delete(c.key) : state.selectedColors.add(c.key);
+                    renderFilterUI();
+                    renderAssets();
+                });
+                colorChips.appendChild(chip);
+            });
+            if (!colorChips.children.length) {
+                colorChips.innerHTML = '<span class="filter-empty">No colors assigned</span>';
+            }
+            colorChips.scrollLeft = colorScrollLeft;
+        }
     }
 
     function clearAllFilters() {
@@ -4192,6 +4963,8 @@ function initializeGaiaLibrary() {
         state.selectedPlaylistId = null;
         state.selectedTypes.clear();
         state.selectedTags.clear();
+        state.selectedColors.clear();
+        state.collapsedAutoExpanded.clear();
         state.query = '';
         searchInput.value = '';
         syncViewFromCatalog();
@@ -4783,6 +5556,8 @@ function initializeGaiaLibrary() {
         idsToRefreshProjects.forEach(id => {
             state.projectReferencedItems.delete(id);
             state.projectReferencesLoading.delete(id);
+            state.folderLinkedItems.delete(id);
+            state.folderLinksLoading.delete(id);
         });
 
         await loadLibrary({ force: false, resetNested: isVault });
@@ -4792,8 +5567,15 @@ function initializeGaiaLibrary() {
                 const it = catalogStore.getItem(id);
                 return it && typeIsProject(it.type) && state.expandedCollections.has(String(id));
             });
+            const expandedFolderIds = Array.from(idsToRefreshProjects).filter(id => {
+                const it = catalogStore.getItem(id);
+                return it && !typeIsProject(it.type) && state.expandedCollections.has(String(id));
+            });
             if (expandedProjectIds.length) {
                 await Promise.all(expandedProjectIds.map(id => loadProjectReferencedItems(id, { reset: true })));
+            }
+            if (expandedFolderIds.length) {
+                await Promise.all(expandedFolderIds.map(id => loadFolderLinkedItems(id, { reset: true })));
             }
         }
         renderFilterUI();
@@ -5095,8 +5877,365 @@ function initializeGaiaLibrary() {
         panel.classList.remove('hidden');
     }
 
+    function applyInfoPanelLayout() {
+        const workspace = document.getElementById('asset-workspace');
+        const open = Boolean(infoPanelPreferences.open);
+        if (workspace) {
+            workspace.style.setProperty('--info-panel-width', `${clampInfoPanelWidth(infoPanelPreferences.width)}px`);
+        }
+        if (toggleInfoPanelButton) {
+            const label = open ? 'Hide info panel' : 'Show info panel';
+            toggleInfoPanelButton.setAttribute('aria-expanded', String(open));
+            toggleInfoPanelButton.classList.toggle('is-active', open);
+            toggleInfoPanelButton.setAttribute('aria-label', label);
+            toggleInfoPanelButton.title = label;
+        }
+    }
+
+    function setInfoPanelOpen(isOpen, { persist = true } = {}) {
+        infoPanelPreferences.open = Boolean(isOpen);
+        if (persist) {
+            saveInfoPanelPreferences();
+        }
+        applyInfoPanelLayout();
+        void renderItemLinksPanel({ force: infoPanelPreferences.open });
+    }
+
+    function initInfoPanelControls() {
+        applyInfoPanelLayout();
+        const resizer = document.getElementById('info-panel-resizer');
+        const panel = document.getElementById('item-links-panel');
+        const workspace = document.getElementById('asset-workspace');
+
+        if (toggleInfoPanelButton && toggleInfoPanelButton.dataset.bound !== '1') {
+            toggleInfoPanelButton.dataset.bound = '1';
+            toggleInfoPanelButton.addEventListener('click', () => {
+                setInfoPanelOpen(!infoPanelPreferences.open);
+            });
+        }
+
+        if (resizer && panel && workspace && resizer.dataset.bound !== '1') {
+            resizer.dataset.bound = '1';
+            resizer.addEventListener('pointerdown', event => {
+                if (event.button !== 0) return;
+                event.preventDefault();
+                const startX = event.clientX;
+                const startWidth = panel.getBoundingClientRect().width;
+
+                resizer.classList.add('is-resizing');
+                document.body.classList.add('is-resizing-info-panel');
+                try {
+                    resizer.setPointerCapture?.(event.pointerId);
+                } catch (_err) {
+                    // Ignore capture errors in synthetic test environments.
+                }
+
+                const onPointerMove = moveEvent => {
+                    const wsRect = workspace.getBoundingClientRect();
+                    const maxWidth = wsRect.width > 0 ? Math.floor(wsRect.width * 0.55) : INFO_PANEL_WIDTH_LIMITS.max;
+                    infoPanelPreferences.width = clampInfoPanelWidth(startWidth + (startX - moveEvent.clientX), maxWidth);
+                    applyInfoPanelLayout();
+                };
+
+                const finishResize = endEvent => {
+                    window.removeEventListener('pointermove', onPointerMove);
+                    window.removeEventListener('pointerup', finishResize);
+                    window.removeEventListener('pointercancel', finishResize);
+                    resizer.classList.remove('is-resizing');
+                    document.body.classList.remove('is-resizing-info-panel');
+                    try {
+                        if (endEvent?.pointerId != null) resizer.releasePointerCapture?.(endEvent.pointerId);
+                    } catch (_err) {
+                        // Ignore release errors.
+                    }
+                    saveInfoPanelPreferences();
+                };
+
+                window.addEventListener('pointermove', onPointerMove);
+                window.addEventListener('pointerup', finishResize);
+                window.addEventListener('pointercancel', finishResize);
+            });
+
+            resizer.addEventListener('keydown', event => {
+                const step = 24;
+                if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+                    event.preventDefault();
+                    const delta = event.key === 'ArrowLeft' ? step : -step;
+                    infoPanelPreferences.width = clampInfoPanelWidth(infoPanelPreferences.width + delta);
+                    applyInfoPanelLayout();
+                    saveInfoPanelPreferences();
+                }
+            });
+        }
+
+        void renderItemLinksPanel();
+    }
+
+    function renderInfoDetailsSection(entry) {
+        const detailsList = document.getElementById('info-details-list');
+        if (!detailsList) return;
+        if (!entry) {
+            detailsList.replaceChildren();
+            return;
+        }
+        const titleValue = entry.title || entryColumnValue(entry, 'filename') || '—';
+        const fullPathValue = entry.kind === 'content'
+            ? (entry.content?.source_path || entryPath(entry) || '—')
+            : (entry.item?.absolute_path || entry.path || entryPath(entry) || '—');
+        const typeValue = entryColumnValue(entry, 'type') || '—';
+        const sizeValue = entryColumnValue(entry, 'size') || '—';
+
+        const rows = [
+            ['Title', titleValue],
+            ['Path', fullPathValue],
+            ['Type', typeValue],
+            ['Size', sizeValue],
+        ];
+        detailsList.replaceChildren();
+        for (const [label, value] of rows) {
+            const row = document.createElement('div');
+            row.className = 'info-detail-row';
+            const dt = document.createElement('dt');
+            dt.textContent = label;
+            const dd = document.createElement('dd');
+            const text = String(value || '—');
+            dd.textContent = text;
+            dd.title = text;
+            row.appendChild(dt);
+            row.appendChild(dd);
+            detailsList.appendChild(row);
+        }
+
+        const colorState = entryColorState(entry);
+        const colorEditable = canEdit(entry, 'color');
+        const colorRow = document.createElement('div');
+        colorRow.className = 'info-detail-row info-color-row';
+        const colorDt = document.createElement('dt');
+        colorDt.textContent = 'Color';
+        const colorDd = document.createElement('dd');
+        const colorText = document.createElement('span');
+        colorText.className = 'info-color-label';
+        colorText.textContent = formatColorLabel(colorState);
+        colorDd.appendChild(colorText);
+        if (colorEditable) {
+            colorDd.appendChild(buildColorSwatchStrip({
+                ...colorState,
+                editable: true,
+                onPick: async picked => {
+                    try {
+                        await applyColorToEntries([entry], picked);
+                    } catch (error) {
+                        window.alert(error.message || 'Could not update color');
+                        renderAssets();
+                    }
+                },
+            }));
+        }
+        colorRow.appendChild(colorDt);
+        colorRow.appendChild(colorDd);
+        detailsList.appendChild(colorRow);
+    }
+
+    function setInfoLinksEmptyState(groupsEl, countEl, message) {
+        if (countEl) countEl.textContent = '0';
+        groupsEl.replaceChildren();
+        const empty = document.createElement('div');
+        empty.className = 'info-section-empty';
+        empty.textContent = message;
+        groupsEl.appendChild(empty);
+    }
+
+    async function renderItemLinksPanel({ force = false } = {}) {
+        const panel = document.getElementById('item-links-panel');
+        const groupsEl = document.getElementById('item-links-groups');
+        const countEl = document.getElementById('item-links-count');
+        const detailsEl = document.getElementById('info-details-list');
+        const emptyEl = document.getElementById('info-panel-empty');
+        const linksSectionEl = document.getElementById('info-section-links');
+        const detailsSectionEl = document.getElementById('info-section-details');
+        if (!panel || !groupsEl) return;
+
+        applyInfoPanelLayout();
+        if (!infoPanelPreferences.open) {
+            state.itemLinksController?.abort();
+            state.itemLinksController = null;
+            state.itemLinksSelectionId = null;
+            panel.classList.add('hidden');
+            return;
+        }
+
+        const wasHidden = panel.classList.contains('hidden');
+        panel.classList.remove('hidden');
+
+        const selectedEntries = selectedCommandEntries();
+        const singleEntry = selectedEntries.length === 1 ? selectedEntries[0] : null;
+        if (!singleEntry) {
+            state.itemLinksController?.abort();
+            state.itemLinksController = null;
+            state.itemLinksSelectionId = null;
+            groupsEl.replaceChildren();
+            detailsEl?.replaceChildren();
+            if (countEl) countEl.textContent = '';
+            linksSectionEl?.classList.add('hidden');
+            detailsSectionEl?.classList.add('hidden');
+            if (emptyEl) {
+                emptyEl.textContent = selectedEntries.length > 1
+                    ? `${selectedEntries.length} items selected — select a single item to view info.`
+                    : 'Select an item to view links and details.';
+                emptyEl.classList.remove('hidden');
+            }
+            return;
+        }
+
+        emptyEl?.classList.add('hidden');
+        linksSectionEl?.classList.remove('hidden');
+        detailsSectionEl?.classList.remove('hidden');
+        renderInfoDetailsSection(singleEntry);
+
+        const itemId = numericItemId(singleEntry) || Number(singleEntry.item?.id) || Number(singleEntry.content?.child_id);
+        if (!itemId || !Number.isFinite(itemId)) {
+            state.itemLinksController?.abort();
+            state.itemLinksController = null;
+            state.itemLinksSelectionId = null;
+            setInfoLinksEmptyState(groupsEl, countEl, 'No links');
+            return;
+        }
+        if (!force && state.itemLinksSelectionId === itemId && !wasHidden) {
+            return;
+        }
+
+        state.itemLinksController?.abort();
+        const controller = new AbortController();
+        state.itemLinksController = controller;
+        state.itemLinksSelectionId = itemId;
+        if (countEl) countEl.textContent = '…';
+        groupsEl.replaceChildren();
+        const loadingNote = document.createElement('div');
+        loadingNote.className = 'info-section-empty';
+        loadingNote.textContent = 'Loading…';
+        groupsEl.appendChild(loadingNote);
+
+        try {
+            const response = await fetch(`/items/${itemId}/links`, { signal: controller.signal });
+            if (!response.ok) {
+                if (state.itemLinksController === controller) {
+                    setInfoLinksEmptyState(groupsEl, countEl, 'Links unavailable');
+                }
+                return;
+            }
+            const data = await response.json();
+            if (state.itemLinksController !== controller) return;
+
+            const outgoing = Array.isArray(data?.outgoing) ? data.outgoing : [];
+            const incoming = Array.isArray(data?.incoming) ? data.incoming : [];
+            const derivedFrom = incoming.filter(l => l.kind === 'link');
+            const exportsLinked = outgoing.filter(l => l.kind === 'link');
+            const versions = [
+                ...outgoing.filter(l => l.kind === 'version').map(l => ({ ...l, _dir: '→' })),
+                ...incoming.filter(l => l.kind === 'version').map(l => ({ ...l, _dir: '←' })),
+            ];
+            const total = derivedFrom.length + exportsLinked.length + versions.length;
+            if (total === 0) {
+                setInfoLinksEmptyState(groupsEl, countEl, 'No links');
+                return;
+            }
+            if (countEl) countEl.textContent = `${total}`;
+            groupsEl.replaceChildren();
+
+            const renderGroup = (label, rows) => {
+                if (!rows.length) return;
+                const group = document.createElement('div');
+                group.className = 'item-links-group';
+                const heading = document.createElement('div');
+                heading.className = 'item-links-group-label';
+                heading.textContent = `${label} (${rows.length})`;
+                group.appendChild(heading);
+
+                for (const link of rows) {
+                    const row = document.createElement('div');
+                    row.className = 'item-links-entry';
+
+                    const mainCol = document.createElement('div');
+                    mainCol.className = 'link-entry-main';
+
+                    const navBtn = document.createElement('button');
+                    navBtn.type = 'button';
+                    navBtn.className = 'link-entry-nav';
+                    const targetTitle = link.item?.title || `#${link.item?.id}`;
+                    navBtn.textContent = link._dir ? `${link._dir} ${targetTitle}` : targetTitle;
+                    navBtn.title = link.item?.path || targetTitle;
+                    navBtn.addEventListener('click', () => {
+                        if (link.item?.id) void navigateToItemId(link.item.id);
+                    });
+                    mainCol.appendChild(navBtn);
+
+                    if (link.item?.path) {
+                        const pathEl = document.createElement('span');
+                        pathEl.className = 'link-entry-path';
+                        pathEl.textContent = link.item.path;
+                        pathEl.title = link.item.path;
+                        mainCol.appendChild(pathEl);
+                    }
+                    row.appendChild(mainCol);
+
+                    const metaBits = [];
+                    if (link.role) metaBits.push(link.role);
+                    if (link.revision_label) metaBits.push(`v${link.revision_label}`);
+                    if (metaBits.length) {
+                        const meta = document.createElement('span');
+                        meta.className = 'link-entry-meta';
+                        meta.textContent = metaBits.join(' · ');
+                        row.appendChild(meta);
+                    }
+
+                    const unlinkBtn = document.createElement('button');
+                    unlinkBtn.type = 'button';
+                    unlinkBtn.className = 'link-entry-unlink';
+                    unlinkBtn.title = 'Remove link';
+                    unlinkBtn.setAttribute('aria-label', 'Remove link');
+                    unlinkBtn.textContent = '×';
+                    unlinkBtn.addEventListener('click', async () => {
+                        unlinkBtn.disabled = true;
+                        try {
+                            const delResp = await fetch('/links/delete', {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({ reference_ids: [Number(link.reference_id)] }),
+                            });
+                            if (!delResp.ok) {
+                                const err = await delResp.json().catch(() => ({}));
+                                throw new Error(err.detail || 'Could not remove link');
+                            }
+                            state.folderLinkedItems.clear();
+                            await Promise.all([
+                                loadLibrary({ force: false, resetNested: false }),
+                                renderItemLinksPanel({ force: true }),
+                            ]);
+                        } catch (err) {
+                            window.alert(err?.message || 'Could not remove link');
+                            unlinkBtn.disabled = false;
+                        }
+                    });
+                    row.appendChild(unlinkBtn);
+                    group.appendChild(row);
+                }
+                groupsEl.appendChild(group);
+            };
+
+            renderGroup('Derived from', derivedFrom);
+            renderGroup('Exports / Linked items', exportsLinked);
+            renderGroup('Versions', versions);
+        } catch (error) {
+            if (error?.name === 'AbortError') return;
+            if (state.itemLinksController === controller) {
+                setInfoLinksEmptyState(groupsEl, countEl, 'Links unavailable');
+            }
+        }
+    }
+
     function renderMoveBar() {
         renderTrackInspector();
+        void renderItemLinksPanel();
         if (!moveBar) return;
         const selectedEntries = selectedCommandEntries();
         const selectedCount = selectedEntries.length;
@@ -5358,6 +6497,7 @@ function initializeGaiaLibrary() {
             vault: state.selectedVaultId,
             types: [...state.selectedTypes].sort(),
             tags: [...state.selectedTags].sort(),
+            colors: [...state.selectedColors].sort(),
         });
 
         deletedReferences.forEach(deleted => {
@@ -5530,13 +6670,8 @@ function initializeGaiaLibrary() {
         }
     }
 
-    async function showOriginalFileForEntry(entry) {
-        if (!entry) return;
-        const targetId = entry.kind === 'reference'
-            ? (entry.item?.id || entry.reference?.to_item_id)
-            : (entry.item?.attributes?.source_item_id || entry.content?.attributes?.source_item_id || entry.reference?.to_item_id || entry.item?.id || entry.content?.child_id);
+    async function navigateToItemId(targetId) {
         if (!targetId) return;
-
         try {
             const response = await fetch(`/items/${targetId}/locate`);
             if (!response.ok) {
@@ -5579,11 +6714,22 @@ function initializeGaiaLibrary() {
             syncViewFromCatalog();
 
             const resolvedItemId = Number(location.item_id);
-            const foundEntry = allEntries().find(e => (
+            const matchesResolvedId = e => (
                 Number(e.item?.id) === resolvedItemId
                 || Number(e.itemId) === resolvedItemId
                 || (e.kind === 'content' && Number(e.content?.child_id) === resolvedItemId)
-            ));
+            );
+            const isAliasOrRefEntry = e => Boolean(
+                e.kind === 'folder_link'
+                || e.kind === 'reference'
+                || e.isLink
+                || e.isAlias
+                || e.item?.is_link
+                || e.item?.is_alias
+            );
+            const entries = allEntries();
+            const foundEntry = entries.find(e => matchesResolvedId(e) && !isAliasOrRefEntry(e))
+                || entries.find(matchesResolvedId);
 
             if (foundEntry) {
                 state.selectedEntryIds.clear();
@@ -5594,9 +6740,39 @@ function initializeGaiaLibrary() {
 
             scrollToEntryOrItem({ entryId: foundEntry?.id || null, itemId: resolvedItemId, highlight: true });
         } catch (error) {
-            console.error('Failed to show original file:', error);
+            console.error('Failed to navigate to item:', error);
             window.alert(error.message || 'Could not locate original file');
         }
+    }
+
+    function isLinkedAliasRow(entry) {
+        return Boolean(
+            entry && (
+                entry.kind === 'folder_link'
+                || entry.kind === 'reference'
+                || entry.isLink
+                || entry.isAlias
+                || entry.item?.is_link
+                || entry.item?.is_alias
+            )
+        );
+    }
+
+    async function showOriginalFileForEntry(entry) {
+        if (!entry) return;
+        const isLinkedEntry = Boolean(
+            entry.kind === 'folder_link'
+            || entry.isLink
+            || entry.isAlias
+            || entry.item?.is_link
+            || entry.item?.is_alias
+        );
+        const targetId = entry.kind === 'reference'
+            ? (entry.item?.id || entry.reference?.to_item_id)
+            : isLinkedEntry
+                ? (entry.item?.id || entry.itemId || entry.content?.child_id)
+                : (entry.item?.attributes?.source_item_id || entry.content?.attributes?.source_item_id || entry.reference?.to_item_id || entry.item?.id || entry.content?.child_id);
+        await navigateToItemId(targetId);
     }
 
     async function openFileLocationForEntry(entry) {
@@ -5698,8 +6874,18 @@ function initializeGaiaLibrary() {
         }
 
         if (contextShowOriginalButton) {
+            const isLinkedEntry = Boolean(
+                targetEntry && (
+                    targetEntry.kind === 'folder_link'
+                    || targetEntry.isLink
+                    || targetEntry.isAlias
+                    || targetEntry.item?.is_link
+                    || targetEntry.item?.is_alias
+                )
+            );
             const canShowOriginal = count === 1 && targetEntry && (
                 targetEntry.kind === 'reference'
+                || isLinkedEntry
                 || Boolean(targetEntry.reference)
                 || Boolean(targetEntry.item?.attributes?.source_item_id || targetEntry.content?.attributes?.source_item_id)
             );
@@ -5786,6 +6972,57 @@ function initializeGaiaLibrary() {
                 contextDissolveFolderButton.textContent = `Dissolve folder “${targetEntry.title || targetEntry.name}”`;
             } else {
                 contextDissolveFolderButton.classList.add('hidden');
+            }
+        }
+
+        if (contextColorSection) {
+            const colorTargets = (state.contextEntry && state.selectedEntryIds.has(state.contextEntry.id))
+                ? selectedEntries
+                : (state.contextEntry ? [state.contextEntry] : selectedEntries);
+            const editableTargets = colorTargets.filter(entry => canEdit(entry, 'color'));
+            if (editableTargets.length > 0) {
+                contextColorSection.replaceChildren();
+                const primaryTarget = editableTargets.length === 1 ? editableTargets[0] : (state.contextEntry || editableTargets[0]);
+                const colorState = editableTargets.length === 1
+                    ? entryColorState(primaryTarget)
+                    : { ownColor: null, inheritedColor: null, effectiveColor: null };
+                if (editableTargets.length > 1) {
+                    const effSet = new Set(editableTargets.map(e => entryColorState(e).effectiveColor || ''));
+                    if (effSet.size === 1) {
+                        const shared = [...effSet][0] || null;
+                        colorState.effectiveColor = shared;
+                        colorState.ownColor = shared;
+                    }
+                    if (editableTargets.some(e => entryColorState(e).inheritedColor)) {
+                        colorState.inheritedColor = editableTargets.find(e => entryColorState(e).inheritedColor)?.inheritedColor || null;
+                        colorState.ownColor = '__mixed__';
+                    }
+                }
+                const header = document.createElement('div');
+                header.className = 'context-color-header';
+                header.textContent = editableTargets.length > 1
+                    ? `Color (${editableTargets.length})`
+                    : 'Color';
+                const strip = buildColorSwatchStrip({
+                    ...colorState,
+                    editable: true,
+                    onPick: async picked => {
+                        closeContextMenu();
+                        try {
+                            await applyColorToEntries(editableTargets, picked);
+                        } catch (error) {
+                            window.alert(error.message || 'Could not update color');
+                            renderAssets();
+                        }
+                    },
+                });
+                contextColorSection.append(header, strip);
+                contextColorSection.classList.remove('hidden');
+                contextColorDivider?.classList.remove('hidden');
+            } else {
+                contextColorSection.replaceChildren();
+                contextColorSection.classList.add('hidden');
+                contextColorDivider?.classList.add('hidden');
             }
         }
 
@@ -6144,9 +7381,14 @@ function initializeGaiaLibrary() {
                         btn.addEventListener('click', event => {
                             event.stopPropagation();
                             const idStr = String(folder.id);
-                            if (state.expandedCollections.has(idStr)) {
+                            const autoKey = autoExpandKey(folder.id, idStr);
+                            const rootSpec = state.visibleFlatRows.find(r => r.kind === 'root' && Number(r.entry?.item?.id) === Number(folder.id));
+                            const wasExpanded = state.expandedCollections.has(idStr) || Boolean(rootSpec?.isExpanded);
+                            if (wasExpanded) {
                                 state.expandedCollections.delete(idStr);
+                                if (state.query) state.collapsedAutoExpanded.add(autoKey);
                             } else {
+                                state.collapsedAutoExpanded.delete(autoKey);
                                 state.expandedCollections.add(idStr);
                                 if (typeIsProject(folder.type)) loadProjectReferencedItems(folder.id);
                             }
@@ -6792,6 +8034,10 @@ function initializeGaiaLibrary() {
             state.projectReferencedItems.clear();
             state.projectReferencesLoading.clear();
             state.projectReferenceControllers.clear();
+            state.folderLinkControllers.forEach(activeController => activeController.abort());
+            state.folderLinkedItems.clear();
+            state.folderLinksLoading.clear();
+            state.folderLinkControllers.clear();
         } else if (changedProjectIds.length) {
             changedProjectIds.forEach(pid => {
                 const numId = Number(pid);
@@ -6827,11 +8073,15 @@ function initializeGaiaLibrary() {
             emitSelectionChange(null);
         }
 
-        // Load project reference tables only for currently expanded projects
+        // Load project reference tables & folder link lists for currently expanded containers
         for (let i = 0; i < state.items.length; i++) {
             const item = state.items[i];
-            if (typeIsProject(item.type) && state.expandedCollections.has(String(item.id))) {
-                loadProjectReferencedItems(item.id);
+            if (state.expandedCollections.has(String(item.id))) {
+                if (typeIsProject(item.type)) {
+                    loadProjectReferencedItems(item.id);
+                } else if (typeIsContainer(item.type) || item.type === 'folder' || item.type === 'collection') {
+                    loadFolderLinkedItems(item.id);
+                }
             }
         }
     }
@@ -7400,10 +8650,31 @@ function initializeGaiaLibrary() {
         if (state.searchRafId !== null) cancelAnimationFrame(state.searchRafId);
         state.searchRafId = requestAnimationFrame(() => {
             state.searchRafId = null;
-            state.query = searchInput.value.trim().toLowerCase();
+            const nextQuery = searchInput.value.trim().toLowerCase();
+            if (nextQuery !== state.query) {
+                state.collapsedAutoExpanded.clear();
+                state.query = nextQuery;
+            }
             renderFilterUI();
             renderAssets();
         });
+    });
+    function applyColorOverlayPreference() {
+        assetList?.classList.toggle('color-overlay-hidden', !colorOverlayEnabled);
+        if (toggleColorOverlayButton) {
+            toggleColorOverlayButton.classList.toggle('is-active', colorOverlayEnabled);
+            toggleColorOverlayButton.setAttribute('aria-pressed', String(colorOverlayEnabled));
+            const label = colorOverlayEnabled ? 'Hide color overlay' : 'Show color overlay';
+            toggleColorOverlayButton.setAttribute('aria-label', label);
+            toggleColorOverlayButton.title = label;
+        }
+    }
+
+    applyColorOverlayPreference();
+    toggleColorOverlayButton?.addEventListener('click', () => {
+        colorOverlayEnabled = !colorOverlayEnabled;
+        saveColorOverlayEnabled(colorOverlayEnabled);
+        applyColorOverlayPreference();
     });
     toggleFiltersButton?.addEventListener('click', () => {
         const hidden = !filterControls?.classList.contains('hidden');
@@ -8312,26 +9583,17 @@ function initializeGaiaLibrary() {
                 event.preventDefault();
                 if (rowSpec.kind === 'subfolder') {
                     if (!rowSpec.isExpanded) {
-                        state.expandedSubfolders.add(rowSpec.subfolderKey);
-                        if (entry.itemId) {
-                            state.expandedCollections.add(String(entry.itemId));
-                            if (typeIsProject(entry.type || entry.item?.type)) {
-                                void loadProjectReferencedItems(entry.itemId);
-                            }
-                        }
-                        renderAssets();
+                        toggleSubfolderExpansion(entry, rowSpec.subfolderKey, false);
                     }
                 } else if (!rowSpec.isExpanded) {
-                    toggleCollectionExpansion(entry);
+                    toggleCollectionExpansion(entry, false);
                 }
             } else if (event.key === 'ArrowLeft') {
                 event.preventDefault();
                 if (rowSpec.kind === 'subfolder' && rowSpec.isExpanded) {
-                    state.expandedSubfolders.delete(rowSpec.subfolderKey);
-                    if (entry.itemId) state.expandedCollections.delete(String(entry.itemId));
-                    renderAssets();
+                    toggleSubfolderExpansion(entry, rowSpec.subfolderKey, true);
                 } else if (rowSpec.kind === 'root' && rowSpec.isExpanded) {
-                    toggleCollectionExpansion(entry);
+                    toggleCollectionExpansion(entry, true);
                 } else if (rowSpec.kind === 'nested' || rowSpec.kind === 'subfolder') {
                     // Jump up to enclosing parent folder/root row
                     const targetDepth = (rowSpec.depth ?? 0) - 1;
@@ -8466,6 +9728,8 @@ function initializeGaiaLibrary() {
         if (event.target.closest('.asset-row, .row-header')) return;
         event.preventDefault();
         state.contextEntry = null;
+        closeTypeSwitcherMenu();
+        closeColorPickerPopover();
         renderContextMenu();
         contextMenu.classList.remove('hidden');
         const width = contextMenu.offsetWidth || 180;
@@ -8590,7 +9854,7 @@ function initializeGaiaLibrary() {
 
     document.getElementById('version-delete-close')?.addEventListener('click', () => versionDeleteDialog?.close());
 
-    [typeChips, tagChips].forEach(chips => {
+    [typeChips, tagChips, colorChips].forEach(chips => {
         if (!chips) return;
         const parent = chips.parentNode;
         const rail = createFilterRail(chips);
@@ -8635,6 +9899,7 @@ function initializeGaiaLibrary() {
     document.addEventListener('visibilitychange', () => {
         if (!document.hidden) scheduleThrottledFocusSync();
     });
+    initInfoPanelControls();
     initAssetListDelegation();
     assetList?.addEventListener('scroll', () => scheduleSaveLastPosition(250), { passive: true });
     window.addEventListener('gaia:editor-state-changed', () => scheduleSaveLastPosition(50));

@@ -425,7 +425,36 @@ def migrate_item_rating(target_engine=None) -> None:
             connection.execute(text("ALTER TABLE items ADD COLUMN rating FLOAT"))
 
 
+def _ensure_item_color_raw(raw_conn) -> None:
+    """Idempotently add the ``color`` column to ``items`` on a raw sqlite3 connection."""
+    cur = raw_conn.cursor()
+    try:
+        tables = {
+            row[0]
+            for row in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        if "items" not in tables:
+            return
+        columns = {row[1] for row in cur.execute("PRAGMA table_info(items)").fetchall()}
+        if "color" not in columns:
+            cur.execute("ALTER TABLE items ADD COLUMN color VARCHAR")
+    finally:
+        cur.close()
+
+
+def migrate_item_color(target_engine=None) -> None:
+    """Add the ``color`` column to existing ``items`` tables."""
+    eng = target_engine or engine
+    if "items" not in set(inspect(eng).get_table_names()):
+        return
+    columns = {column["name"] for column in inspect(eng).get_columns("items")}
+    if "color" not in columns:
+        with eng.begin() as connection:
+            connection.execute(text("ALTER TABLE items ADD COLUMN color VARCHAR"))
+
+
 FOLDER_ALIAS_MIGRATION_MARKER = "migration:folder_aliases_v1"
+UNIFIED_LINKS_MIGRATION_MARKER = "migration:unified_links_v1"
 ITEMS_ABSOLUTE_PATH_INDEX = "ix_items_absolute_path"
 
 
@@ -484,6 +513,135 @@ def migrate_folder_aliases(target_engine=None) -> None:
     try:
         _ensure_folder_aliases_raw(raw_conn)
         raw_conn.commit()
+    finally:
+        raw_conn.close()
+
+
+def _unwrap_sqlite_conn(raw_conn):
+    return getattr(raw_conn, "driver_connection", None) or getattr(raw_conn, "connection", None) or raw_conn
+
+
+def _apply_unified_links_updates(cur) -> None:
+    """Apply legacy alias/derived upgrades, create the unique index, and write the marker."""
+    cur.execute(
+        """
+        UPDATE item_references
+        SET relation_kind = 'link',
+            visible_in_folder = 1
+        WHERE relation_kind = 'alias'
+        """
+    )
+    cur.execute(
+        """
+        UPDATE item_references
+        SET relation_kind = 'link',
+            visible_in_folder = 0,
+            metadata_json = CASE
+                WHEN json_valid(COALESCE(metadata_json, '')) AND json_type(metadata_json) = 'object'
+                THEN CASE
+                    WHEN json_extract(metadata_json, '$.role') IS NULL
+                    THEN json_set(metadata_json, '$.role', 'derived')
+                    ELSE metadata_json
+                END
+                ELSE '{"role":"derived"}'
+            END
+        WHERE relation_kind = 'derived'
+        """
+    )
+    has_duplicates = cur.execute(
+        """
+        SELECT 1 FROM item_references
+        GROUP BY context_id, from_item_id, to_item_id, relation_kind
+        HAVING COUNT(*) > 1
+        LIMIT 1
+        """
+    ).fetchone()
+    if has_duplicates:
+        logger.warning(
+            "Skipping unique index uq_item_references_ctx_from_to_kind: duplicate item_references rows exist"
+        )
+    else:
+        cur.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_item_references_ctx_from_to_kind "
+            "ON item_references (context_id, from_item_id, to_item_id, relation_kind)"
+        )
+    cur.execute(
+        "INSERT OR REPLACE INTO library_meta (key, value) VALUES (?, '1')",
+        (UNIFIED_LINKS_MIGRATION_MARKER,),
+    )
+
+
+def _ensure_unified_links_raw(raw_conn) -> None:
+    """Atomically and idempotently migrate item_references to the unified link model."""
+    dbapi_conn = _unwrap_sqlite_conn(raw_conn)
+    has_iso = hasattr(dbapi_conn, "isolation_level")
+    manage_txn = not bool(getattr(dbapi_conn, "in_transaction", False))
+    orig_isolation = getattr(dbapi_conn, "isolation_level", None) if has_iso else None
+    cur = raw_conn.cursor()
+    try:
+        if manage_txn:
+            if has_iso:
+                dbapi_conn.isolation_level = None
+            cur.execute("BEGIN IMMEDIATE")
+        tables = {
+            row[0]
+            for row in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        if not {"items", "item_references"}.issubset(tables):
+            if manage_txn:
+                cur.execute("COMMIT")
+            return
+        cur.execute(
+            "CREATE TABLE IF NOT EXISTS library_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+        )
+        columns = {
+            row[1]
+            for row in cur.execute("PRAGMA table_info('item_references')").fetchall()
+        }
+        if "visible_in_folder" not in columns:
+            cur.execute(
+                "ALTER TABLE item_references ADD COLUMN visible_in_folder BOOLEAN NOT NULL DEFAULT 0"
+            )
+        cur.execute(
+            "CREATE INDEX IF NOT EXISTS ix_item_references_membership_lookup "
+            "ON item_references (context_id, from_item_id, relation_kind, visible_in_folder, to_item_id)"
+        )
+        if cur.execute(
+            "SELECT 1 FROM library_meta WHERE key = ?",
+            (UNIFIED_LINKS_MIGRATION_MARKER,),
+        ).fetchone():
+            if manage_txn:
+                cur.execute("COMMIT")
+            return
+
+        _apply_unified_links_updates(cur)
+        if manage_txn:
+            cur.execute("COMMIT")
+    except Exception:
+        if manage_txn and getattr(dbapi_conn, "in_transaction", False):
+            try:
+                cur.execute("ROLLBACK")
+            except Exception:
+                pass
+        raise
+    finally:
+        cur.close()
+        if manage_txn and has_iso:
+            try:
+                dbapi_conn.isolation_level = orig_isolation
+            except Exception:
+                pass
+
+
+def migrate_unified_links(target_engine=None) -> None:
+    """Ensure item_references uses canonical link kinds and visible_in_folder."""
+    eng = target_engine or engine
+    raw_conn = eng.raw_connection()
+    try:
+        dbapi_conn = _unwrap_sqlite_conn(raw_conn)
+        if getattr(dbapi_conn, "in_transaction", False):
+            raw_conn.rollback()
+        _ensure_unified_links_raw(raw_conn)
     finally:
         raw_conn.close()
 
@@ -563,6 +721,7 @@ def ensure_catalog_acceleration_raw(raw_conn) -> None:
     # not on every catalog connection.
     _ensure_track_loudness_raw(raw_conn)
     _ensure_item_rating_raw(raw_conn)
+    _ensure_item_color_raw(raw_conn)
     cur = raw_conn.cursor()
     try:
         tables = {

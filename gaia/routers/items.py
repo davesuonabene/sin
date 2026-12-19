@@ -21,6 +21,8 @@ from .. import (
     crud,
     deletion_service,
     history_service,
+    link_kinds,
+    link_service,
     schemas,
     models,
     database,
@@ -559,6 +561,12 @@ def _apply_item_update(db_item, req: schemas.ItemUpdate, db: Session, *, commit:
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    if "color" in fields:
+        try:
+            db_item.color = crud.normalize_color(req.color)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     if "attributes" in fields:
         attributes = dict(req.attributes or {})
         existing_attributes = dict(db_item.attributes or {})
@@ -605,7 +613,7 @@ def _apply_item_update(db_item, req: schemas.ItemUpdate, db: Session, *, commit:
                     setattr(db_item, field, val)
             loudness_updated = True
 
-    if loudness_updated or fields.intersection({"title", "bpm", "key", "is_loop", "rating", "attributes"} | metadata_fields):
+    if loudness_updated or fields.intersection({"title", "bpm", "key", "is_loop", "rating", "color", "attributes"} | metadata_fields):
         if commit:
             db.commit()
             db.refresh(db_item)
@@ -1218,8 +1226,7 @@ def _expand_bulk_target_ids(
                     .join(models.ItemReference, models.ItemReference.to_item_id == models.Item.id)
                     .filter(
                         models.ItemReference.context_id.in_(frontier),
-                        models.ItemReference.from_item_id == models.ItemReference.context_id,
-                        models.ItemReference.relation_kind == "alias",
+                        *link_kinds.visible_membership_orm_clauses(models.ItemReference),
                     )
                     .all()
                 )
@@ -1513,17 +1520,21 @@ def place_items_in_folder(
             source_context_ids=req.source_context_ids,
         )
         target_row = db.query(models.Item).filter(models.Item.id == folder_id).first()
+        before_payload: dict = {"items": before_items} if req.mode == "move" else {}
         after_payload: dict = {"target_folder_id": folder_id, "item_ids": res.get("item_ids", req.item_ids)}
         if req.mode == "reference":
             after_payload["created_reference_ids"] = list(res.get("created_reference_ids") or [])
+            after_payload["updated_reference_ids"] = list(res.get("updated_reference_ids") or [])
             after_payload["reference_ids"] = list(res.get("reference_ids") or [])
+            if res.get("updated_references_before"):
+                before_payload = {"updated": list(res.get("updated_references_before") or [])}
         history_service.record_op(
             db,
             op=req.mode,
             summary=f"{req.mode.title()}d {len(req.item_ids)} item(s) into folder #{folder_id}",
             vault_id=target_row.vault_id if target_row else None,
             actor=history_service.actor_from_request(request),
-            before={"items": before_items} if req.mode == "move" else {},
+            before=before_payload,
             after=after_payload,
         )
         return res
@@ -1557,15 +1568,19 @@ def unreference_items_from_folder(
 ):
     target_row = db.query(models.Item).filter(models.Item.id == folder_id).first()
     try:
-        res = project_service.unreference_items(db, folder_id, req.item_ids)
-        if res.get("removed_item_ids"):
+        res = project_service.unreference_items(db, folder_id, req.item_ids, kinds=req.kinds)
+        if res.get("removed_reference_ids"):
             history_service.record_op(
                 db,
                 op="unreference",
                 summary=f"Unreferenced {len(res['removed_item_ids'])} item(s) from folder #{folder_id}",
                 vault_id=target_row.vault_id if target_row else None,
                 actor=history_service.actor_from_request(request),
-                before={"target_folder_id": folder_id, "removed_item_ids": res["removed_item_ids"]},
+                before={
+                    "target_folder_id": folder_id,
+                    "removed_item_ids": res["removed_item_ids"],
+                    "references": res.get("removed_references", []),
+                },
                 after={"target_folder_id": folder_id, "removed_reference_ids": res["removed_reference_ids"]},
             )
         return res
@@ -1590,20 +1605,14 @@ def delete_folder_reference(
     )
     if not ref:
         raise HTTPException(status_code=404, detail="Folder reference not found")
-    target_row = db.query(models.Item).filter(models.Item.id == folder_id).first()
-    removed_item_id = int(ref.to_item_id)
-    res = project_service.unreference_items(db, folder_id, [removed_item_id])
-    if res.get("removed_item_ids"):
-        history_service.record_op(
-            db,
-            op="unreference",
-            summary=f"Unreferenced item #{removed_item_id} from folder #{folder_id}",
-            vault_id=target_row.vault_id if target_row else None,
-            actor=history_service.actor_from_request(request),
-            before={"target_folder_id": folder_id, "removed_item_ids": res["removed_item_ids"]},
-            after={"target_folder_id": folder_id, "removed_reference_ids": res["removed_reference_ids"]},
-        )
-    return res
+    actor = history_service.actor_from_request(request)
+    res = link_service.delete_links(db, [reference_id], actor=actor)
+    return {
+        "target_id": folder_id,
+        "removed_reference_ids": res["removed_reference_ids"],
+        "removed_item_ids": [int(ref.to_item_id)] if res["removed_count"] else [],
+        "removed_count": res["removed_count"],
+    }
 
 @router.get("/{item_id}", response_model=schemas.Item)
 def read_item(item_id: int, db: Session = Depends(database.get_db)):
@@ -1916,6 +1925,12 @@ def update_collection_content(item_id: int, content_index: int, req: schemas.Col
             normalized_rating = crud.normalize_rating(req.rating)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+    normalized_color = None
+    if "color" in fields:
+        try:
+            normalized_color = crud.normalize_color(req.color)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     child_id = content.get("child_id")
     if child_id:
@@ -1932,6 +1947,8 @@ def update_collection_content(item_id: int, content_index: int, req: schemas.Col
                 update_kwargs["is_loop"] = req.is_loop
             if "rating" in fields:
                 update_kwargs["rating"] = normalized_rating
+            if "color" in fields:
+                update_kwargs["color"] = normalized_color
             for field in fields.intersection(set(crud.TRACK_METADATA_FIELDS)):
                 update_kwargs[field] = getattr(req, field)
             if "tags" in fields:
@@ -1954,6 +1971,8 @@ def update_collection_content(item_id: int, content_index: int, req: schemas.Col
             content[field] = (req.title or "").strip() or text_analyzer.clean_title(content["filename"])
         elif field == "rating":
             content[field] = normalized_rating
+        elif field == "color":
+            content[field] = normalized_color
         elif field in {"type", "bpm", "key", "is_loop", *crud.TRACK_METADATA_FIELDS}:
             value = getattr(req, field)
             content[field] = value.strip() or None if isinstance(value, str) else value

@@ -15,13 +15,13 @@ import re
 import shutil
 from typing import Any, Iterable, Mapping
 
-from . import paths
+from . import link_kinds, paths
 
 
 BUNDLE_SCHEMA = "gaia-profile-bundle-v1"
 TEMPLATE_DIRECTORY = Path(__file__).with_name("profile_templates")
 _IDENTIFIER = re.compile(r"^[a-z][a-z0-9_-]*$")
-_RELATION_KINDS = frozenset({"source", "component", "use", "derived", "supersedes"})
+_RELATION_KINDS = link_kinds.LINK_KINDS
 
 
 class ProfileValidationError(ValueError):
@@ -140,8 +140,10 @@ def _validate_component(value: Any, index: int, path: Path) -> ProfileComponent:
     )
     pattern = _require_text(value.get("pattern"), f"{field}.pattern", path)
     label = _require_text(value.get("label"), f"{field}.label", path)
-    relation_kind = _require_text(value.get("relation_kind"), f"{field}.relation_kind", path)
-    if relation_kind not in _RELATION_KINDS:
+    raw_kind = _require_text(value.get("relation_kind"), f"{field}.relation_kind", path)
+    try:
+        relation_kind = link_kinds.normalize_relation_kind(raw_kind)
+    except ValueError:
         supported = ", ".join(sorted(_RELATION_KINDS))
         raise _error(path, f"{field}.relation_kind must be one of: {supported}")
 

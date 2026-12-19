@@ -19,7 +19,7 @@ from typing import Any
 from sqlalchemy import event
 from sqlalchemy.orm import Session
 
-from . import database, paths, type_registry
+from . import database, link_kinds, paths, type_registry
 
 SNAPSHOT_COLUMNS = (
     "id",
@@ -46,6 +46,7 @@ SNAPSHOT_COLUMNS = (
     "audio_meta",
     "extra",
     "rating",
+    "color",
 )
 
 _AUDIO_META_KEYS = (
@@ -382,7 +383,8 @@ def _pack_item_rows(
                t.lufs_momentary_max,
                t.lufs_median,
                t.true_peak_dbtp,
-               i.rating
+               i.rating,
+               i.color
         FROM items i
         LEFT JOIN sample_items s ON s.id = i.id
         LEFT JOIN track_items t ON t.id = i.id
@@ -443,6 +445,7 @@ def _pack_item_rows(
             lufs_median,
             true_peak_dbtp,
             rating,
+            color,
         ) = row
 
         attrs: dict[str, Any] = {}
@@ -544,6 +547,7 @@ def _pack_item_rows(
                 audio_meta,
                 extra or None,
                 eff_rating,
+                color or None,
             ]
         )
 
@@ -1190,20 +1194,19 @@ def query_catalog(
         params.extend(matched_ids)
 
     if parent_id is not None:
+        vis_sql = link_kinds.visible_membership_sql("r")
         if vault_id is not None:
             clauses.append(
                 "((i.parent_id = ? AND i.vault_id = ?) OR EXISTS ("
                 "SELECT 1 FROM item_references r JOIN items rf ON rf.id = r.context_id "
-                "WHERE r.context_id = ? AND rf.vault_id = ? "
-                "AND r.from_item_id = r.context_id AND r.to_item_id = i.id AND r.relation_kind = 'alias'))"
+                f"WHERE r.context_id = ? AND rf.vault_id = ? AND r.to_item_id = i.id AND {vis_sql}))"
             )
             params.extend([int(parent_id), int(vault_id), int(parent_id), int(vault_id)])
         else:
             clauses.append(
                 "(i.parent_id = ? OR EXISTS ("
                 "SELECT 1 FROM item_references r "
-                "WHERE r.context_id = ? AND r.from_item_id = r.context_id "
-                "AND r.to_item_id = i.id AND r.relation_kind = 'alias'))"
+                f"WHERE r.context_id = ? AND r.to_item_id = i.id AND {vis_sql}))"
             )
             params.extend([int(parent_id), int(parent_id)])
     elif root_only:
@@ -1215,6 +1218,7 @@ def query_catalog(
         clauses.append("i.vault_id = ?")
         params.append(int(vault_id))
     if subtree_of is not None:
+        vis_sql = link_kinds.visible_membership_sql("r")
         ctes.append(
             """
             sub(id) AS (
@@ -1228,8 +1232,7 @@ def query_catalog(
         clauses.append(
             "(i.parent_id IN (SELECT id FROM sub) OR EXISTS ("
             "SELECT 1 FROM item_references r "
-            "WHERE r.context_id IN (SELECT id FROM sub) AND r.from_item_id = r.context_id "
-            "AND r.to_item_id = i.id AND r.relation_kind = 'alias'))"
+            f"WHERE r.context_id IN (SELECT id FROM sub) AND r.to_item_id = i.id AND {vis_sql}))"
         )
 
     type_list = _parse_csv_list(item_types)
@@ -1360,16 +1363,28 @@ def query_catalog(
     tags_map = {str(r[0]): r[1] for r in raw_conn.execute("SELECT id, name FROM tags").fetchall()}
     vault_map = _vault_store_map(raw_conn)
 
-    # Identify items surfaced via folder alias rather than direct ownership
-    alias_info_by_item: dict[int, tuple[int, int]] = {}
+    # Identify items surfaced via visible folder link rather than direct ownership
+    def _safe_json_dict(raw: str | None) -> dict[str, Any]:
+        if not raw:
+            return {}
+        try:
+            parsed = json.loads(raw)
+            return parsed if isinstance(parsed, dict) else {}
+        except (TypeError, ValueError):
+            return {}
+
+    alias_info_by_item: dict[int, tuple[int, int, str | None]] = {}
     subtree_folder_ids: set[int] = set()
     if parent_id is not None:
-        for ref_id, ctx_id, to_id in raw_conn.execute(
-            f"SELECT id, context_id, to_item_id FROM item_references "
-            f"WHERE context_id = ? AND from_item_id = ? AND relation_kind = 'alias' AND to_item_id IN ({ph})",
-            (int(parent_id), int(parent_id), *page_ids),
+        vis_plain = link_kinds.visible_membership_sql("")
+        for ref_id, ctx_id, to_id, meta_raw in raw_conn.execute(
+            f"SELECT id, context_id, to_item_id, metadata_json FROM item_references "
+            f"WHERE context_id = ? AND {vis_plain} AND to_item_id IN ({ph})",
+            (int(parent_id), *page_ids),
         ).fetchall():
-            alias_info_by_item.setdefault(int(to_id), (int(ref_id), int(ctx_id)))
+            meta = _safe_json_dict(meta_raw)
+            role = meta.get("role")
+            alias_info_by_item.setdefault(int(to_id), (int(ref_id), int(ctx_id), role))
     elif subtree_of is not None:
         subtree_folder_ids = {
             int(r[0])
@@ -1386,23 +1401,25 @@ def query_catalog(
             ).fetchall()
         }
         if subtree_folder_ids:
-            for ref_id, ctx_id, to_id in raw_conn.execute(
+            vis_r = link_kinds.visible_membership_sql("r")
+            for ref_id, ctx_id, to_id, meta_raw in raw_conn.execute(
                 f"""
                 WITH RECURSIVE sub(id) AS (
                     SELECT ?
                     UNION ALL
                     SELECT ch.id FROM items ch JOIN sub s ON ch.parent_id = s.id
                 )
-                SELECT r.id, r.context_id, r.to_item_id
+                SELECT r.id, r.context_id, r.to_item_id, r.metadata_json
                 FROM item_references r
                 WHERE r.context_id IN (SELECT id FROM sub)
-                  AND r.from_item_id = r.context_id
-                  AND r.relation_kind = 'alias'
+                  AND {vis_r}
                   AND r.to_item_id IN ({ph})
                 """,
                 (int(subtree_of), *page_ids),
             ).fetchall():
-                alias_info_by_item.setdefault(int(to_id), (int(ref_id), int(ctx_id)))
+                meta = _safe_json_dict(meta_raw)
+                role = meta.get("role")
+                alias_info_by_item.setdefault(int(to_id), (int(ref_id), int(ctx_id), role))
 
     items_out: list[dict[str, Any]] = []
     include_full = str(fields).lower() == "full"
@@ -1447,6 +1464,8 @@ def query_catalog(
         }
         if is_alias_entry and alias_meta is not None:
             item_dict["is_alias"] = True
+            item_dict["is_link"] = True
+            item_dict["link_role"] = alias_meta[2]
             item_dict["reference_id"] = alias_meta[0]
             item_dict["alias_folder_id"] = alias_meta[1]
         if include_full:
@@ -1552,17 +1571,17 @@ def build_catalog_tree(
             vslot["bytes"] += int(size_b or 0)
             vslot["types"][t_key] = vslot["types"].get(t_key, 0) + 1
 
-    # Include visible virtual-folder alias memberships in folder counts/breakdowns
+    # Include visible virtual-folder link memberships in folder counts/breakdowns
     alias_where = "AND f.vault_id = ?" if vault_id is not None else ""
     alias_params = (int(vault_id),) if vault_id is not None else ()
+    vis_r = link_kinds.visible_membership_sql("r")
     alias_rows = raw_conn.execute(
         f"""
         SELECT r.context_id, i.type, i.size_bytes
         FROM item_references r
         JOIN items f ON f.id = r.context_id
         JOIN items i ON i.id = r.to_item_id
-        WHERE r.relation_kind = 'alias'
-          AND r.from_item_id = r.context_id
+        WHERE {vis_r}
           AND (i.parent_id IS NULL OR i.parent_id != r.context_id)
           {alias_where}
         """,
@@ -1864,13 +1883,16 @@ def execute_batch(
             elif op == "reference":
                 if tfid is not None:
                     created_refs = list(res.get("created_reference_ids") or [])
-                    if created_refs:
+                    updated_refs = list(res.get("updated_reference_ids") or [])
+                    updated_before = list(res.get("updated_references_before") or [])
+                    if created_refs or updated_refs:
                         undo_steps.append({
                             "op": "reference",
-                            "before": {},
+                            "before": {"updated": updated_before} if updated_before else {},
                             "after": {
                                 "target_folder_id": int(tfid),
                                 "created_reference_ids": created_refs,
+                                "updated_reference_ids": updated_refs,
                                 "item_ids": item_ids,
                             },
                         })
@@ -1895,10 +1917,14 @@ def execute_batch(
             tf = db.query(models.Item).filter(models.Item.id == tfid).first()
             if tf:
                 touched_vault_ids.add(tf.vault_id)
-            if res.get("removed_item_ids"):
+            if res.get("removed_reference_ids"):
                 undo_steps.append({
                     "op": "unreference",
-                    "before": {"target_folder_id": tfid, "removed_item_ids": res["removed_item_ids"]},
+                    "before": {
+                        "target_folder_id": tfid,
+                        "removed_item_ids": res.get("removed_item_ids", []),
+                        "references": res.get("removed_references", []),
+                    },
                     "after": {"target_folder_id": tfid, "removed_reference_ids": res["removed_reference_ids"]},
                 })
             results.append({"step": idx, "op": "unreference", "result": res})

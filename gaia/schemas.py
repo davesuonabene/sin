@@ -1,6 +1,8 @@
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from typing import Any, List, Optional, Literal
 from datetime import datetime
+
+from . import link_kinds
 
 # Tags
 class TagBase(BaseModel):
@@ -24,6 +26,7 @@ class ItemBase(BaseModel):
     storage_mode: Literal["managed", "external_reference"] = "managed"
     availability: Literal["pending", "transferring", "ready", "available", "missing", "failed"] = "ready"
     rating: Optional[float] = None
+    color: Optional[str] = None
     attributes: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("availability", mode="before")
@@ -59,6 +62,7 @@ class ItemUpdate(BaseModel):
     true_peak_dbtp: Optional[float] = None
     loudness_file_hash: Optional[str] = None
     rating: Optional[float] = None
+    color: Optional[str] = None
     attributes: Optional[dict[str, Any]] = None
     tags: Optional[List[str]] = None
 
@@ -87,6 +91,7 @@ class CollectionContentUpdate(BaseModel):
     key: Optional[str] = None
     is_loop: Optional[bool] = None
     rating: Optional[float] = None
+    color: Optional[str] = None
     tags: Optional[List[str]] = None
 
 
@@ -156,6 +161,7 @@ class CollectionContent(BaseModel):
     lufs_median: Optional[float] = None
     true_peak_dbtp: Optional[float] = None
     rating: Optional[float] = None
+    color: Optional[str] = None
     tags: List[str] = Field(default_factory=list)
     streamable: bool = False
     child_id: Optional[int] = None
@@ -218,6 +224,7 @@ class ItemSummary(BaseModel):
     lufs_median: Optional[float] = None
     true_peak_dbtp: Optional[float] = None
     rating: Optional[float] = None
+    color: Optional[str] = None
     source_kind: Optional[str] = None
     source_path: Optional[str] = None
     project_kind: Optional[str] = None
@@ -457,6 +464,7 @@ class FolderPlacementRequest(BaseModel):
 
 class FolderUnreferenceRequest(BaseModel):
     item_ids: List[int] = Field(default_factory=list)
+    kinds: Optional[List["ReferenceKind"]] = None
 
 
 
@@ -513,7 +521,16 @@ class ProjectFromItemsRequest(BaseModel):
     initial_session: Optional[dict[str, Any]] = None
 
 
-ReferenceKind = Literal["component", "use", "derived", "supersedes", "alias"]
+ReferenceKind = Literal[
+    "link",
+    "version",
+    "use",
+    "component",
+    "source",
+    "supersedes",
+    "alias",
+    "derived",
+]
 
 
 class ItemReferenceCreate(BaseModel):
@@ -521,22 +538,50 @@ class ItemReferenceCreate(BaseModel):
     from_item_id: int
     to_item_id: int
     relation_kind: ReferenceKind = "use"
+    visible_in_folder: Optional[bool] = None
     stage_name: Optional[str] = None
     revision_label: Optional[str] = None
     is_master: bool = False
     tags: List[str] = Field(default_factory=list)
     attributes: dict[str, Any] = Field(default_factory=dict)
 
+    @model_validator(mode="after")
+    def _normalize_kind(self):
+        canonical, visible, attrs = link_kinds.normalize_kind_and_defaults(
+            self.relation_kind,
+            visible_in_folder=self.visible_in_folder,
+            attributes=self.attributes,
+            default_kind=link_kinds.KIND_USE,
+        )
+        self.relation_kind = canonical  # type: ignore[assignment]
+        self.visible_in_folder = visible
+        self.attributes = attrs
+        return self
+
 
 class ProjectReferenceCreate(BaseModel):
     from_item_id: int
     to_item_id: int
     relation_kind: ReferenceKind = "use"
+    visible_in_folder: Optional[bool] = None
     stage_name: Optional[str] = None
     revision_label: Optional[str] = None
     is_master: bool = False
     tags: List[str] = Field(default_factory=list)
     attributes: Optional[dict[str, Any]] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _normalize_kind(self):
+        canonical, visible, attrs = link_kinds.normalize_kind_and_defaults(
+            self.relation_kind,
+            visible_in_folder=self.visible_in_folder,
+            attributes=self.attributes,
+            default_kind=link_kinds.KIND_USE,
+        )
+        self.relation_kind = canonical  # type: ignore[assignment]
+        self.visible_in_folder = visible
+        self.attributes = attrs
+        return self
 
 
 class ProjectReferenceUpdate(BaseModel):
@@ -546,10 +591,36 @@ class ProjectReferenceUpdate(BaseModel):
 
 class ItemReference(ItemReferenceCreate):
     id: int
+    visible_in_folder: bool = False
     created_at: datetime
     updated_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class LinkCreateItem(BaseModel):
+    from_item_id: int
+    to_item_id: int
+    kind: ReferenceKind = "link"
+    visible_in_folder: Optional[bool] = None
+    role: Optional[str] = None
+    revision_label: Optional[str] = None
+    context_id: Optional[int] = None
+    attributes: dict[str, Any] = Field(default_factory=dict)
+
+
+class LinkBatchCreateRequest(BaseModel):
+    links: List[LinkCreateItem] = Field(default_factory=list)
+
+
+class LinkBatchDeleteRequest(BaseModel):
+    reference_ids: List[int] = Field(default_factory=list)
+
+
+class ProposeExportsRequest(BaseModel):
+    exports_folder_id: int
+    scope_folder_id: Optional[int] = None
+    vault_id: Optional[int] = None
 
 
 class ProjectVersion(BaseModel):
@@ -570,7 +641,7 @@ class ProjectTableRow(BaseModel):
 class ProjectDerivedPathRequest(BaseModel):
     source_path: str
     from_item_id: int
-    relation_kind: Literal["derived", "supersedes"] = "derived"
+    relation_kind: Literal["link", "derived", "supersedes"] = "link"
     stage_name: Optional[str] = None
     revision_label: Optional[str] = None
     is_master: bool = False

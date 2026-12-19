@@ -22,6 +22,7 @@ from ... import (
     crud,
     graph_builder,
     integrity,
+    link_kinds,
     media_editor,
     models,
     project_manifest,
@@ -110,7 +111,7 @@ def _collect_targets(
             item = db.query(models.Item).filter(models.Item.id == reference.to_item_id).first()
             if not item:
                 continue
-            role = "derived" if reference.relation_kind == "derived" else "source"
+            role = "derived" if link_kinds.is_derived_link(reference) else "source"
             targets.extend(
                 _expand_item_to_targets(item, role=role, allowed_types=allowed_types, seen=seen)
             )
@@ -1233,7 +1234,7 @@ def export_media(db: Session, request: schemas.MediaExportRequest) -> dict[str, 
                     source,
                     rendered,
                     target_type,
-                    "derived",
+                    link_kinds.ROLE_DERIVED,
                     "cut",
                     "CUT",
                     bool(request.destination.set_master and index == 1),

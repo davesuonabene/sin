@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session, selectin_polymorphic, selectinload
 import soundfile as sf
 
 from core import portable_paths
-from . import collection_importer, crud, models, paths, project_manifest, project_service, reconciler, reference_service, schemas
+from . import collection_importer, crud, link_kinds, models, paths, project_manifest, project_service, reconciler, reference_service, schemas
 
 VAULT_MANIFEST_REL = Path(".gaia") / "vault.json"
 VAULT_MANIFEST_FORMAT = "gaia-portable-vault"
@@ -319,6 +319,8 @@ def export_portable_vault_manifest(
         }
         if crud.supports_rating(it) and getattr(it, "rating", None) is not None:
             entry["rating"] = float(it.rating)
+        if getattr(it, "color", None) is not None:
+            entry["color"] = str(it.color)
         if isinstance(it, models.FolderItem):
             entry["title"] = it.title
             entry["source_kind"] = it.source_kind
@@ -365,11 +367,16 @@ def export_portable_vault_manifest(
             to_k = key_by_id.get(ref.to_item_id)
             if not (ctx_k and from_k and to_k):
                 continue
+            try:
+                canonical_kind = link_kinds.normalize_relation_kind(ref.relation_kind, default=link_kinds.KIND_USE)
+            except ValueError:
+                canonical_kind = ref.relation_kind or link_kinds.KIND_USE
             serialized_refs.append({
                 "context_portable_path": ctx_k,
                 "from_portable_path": from_k,
                 "to_portable_path": to_k,
-                "relation_kind": ref.relation_kind or "use",
+                "relation_kind": canonical_kind,
+                "visible_in_folder": bool(getattr(ref, "visible_in_folder", False)),
                 "stage_name": ref.stage_name,
                 "revision_label": ref.revision_label,
                 "is_master": bool(ref.is_master),
@@ -512,6 +519,13 @@ def _create_item_from_entry(
             restored_rating = crud.normalize_rating(raw_rating)
         except ValueError:
             restored_rating = None
+    raw_color = entry.get("color")
+    restored_color = None
+    if raw_color is not None:
+        try:
+            restored_color = crud.normalize_color(raw_color)
+        except ValueError:
+            restored_color = None
     common = dict(
         absolute_path=str(abs_path),
         vault_id=vault_id,
@@ -522,6 +536,7 @@ def _create_item_from_entry(
         storage_mode=storage_mode,
         availability=availability,
         rating=restored_rating,
+        color=restored_color,
         metadata_json=json.dumps(attrs),
     )
 
@@ -686,21 +701,33 @@ def sync_from_portable_manifest(
             ensure_entry(p_key, set())
 
     refs_created = 0
+    seen_ref_keys: set[tuple[int, int, int, str]] = set()
     for ref in doc.get("references") or []:
         ctx_obj = created_by_portable.get(ref.get("context_portable_path") or "")
         from_obj = created_by_portable.get(ref.get("from_portable_path") or "")
         to_obj = created_by_portable.get(ref.get("to_portable_path") or "")
-        if not (ctx_obj and from_obj and to_obj):
+        if not (ctx_obj and from_obj and to_obj) or from_obj.id == to_obj.id:
             continue
+        canonical_kind, visible, ref_attrs = link_kinds.normalize_kind_and_defaults(
+            ref.get("relation_kind") or link_kinds.KIND_USE,
+            visible_in_folder=ref.get("visible_in_folder"),
+            attributes=ref.get("attributes") or {},
+            default_kind=link_kinds.KIND_USE,
+        )
+        ref_key = (int(ctx_obj.id), int(from_obj.id), int(to_obj.id), canonical_kind)
+        if ref_key in seen_ref_keys:
+            continue
+        seen_ref_keys.add(ref_key)
         ref_row = models.ItemReference(
             context_id=ctx_obj.id,
             from_item_id=from_obj.id,
             to_item_id=to_obj.id,
-            relation_kind=ref.get("relation_kind") or "use",
+            relation_kind=canonical_kind,
+            visible_in_folder=visible,
             stage_name=ref.get("stage_name"),
             revision_label=ref.get("revision_label"),
             is_master=bool(ref.get("is_master", False)),
-            metadata_json=json.dumps(ref.get("attributes") or {}),
+            metadata_json=json.dumps(ref_attrs),
         )
         db.add(ref_row)
         refs_created += 1
@@ -1016,8 +1043,12 @@ def bootstrap_vault_from_disk(db: Session, vault: models.Vault) -> dict[str, Any
         item_by_norm[os.path.normcase(str(proj_dir))] = proj
         projects_created += 1
 
-        # Keep track of referenced item IDs for this project to avoid duplicates
+        # Keep track of referenced item IDs and canonical link tuples for this project to avoid duplicates
         linked_target_ids: set[int] = set()
+        seen_proj_ref_keys: set[tuple[int, int, int, str]] = {
+            (int(r.context_id), int(r.from_item_id), int(r.to_item_id), str(r.relation_kind))
+            for r in db.query(models.ItemReference).filter(models.ItemReference.context_id == proj.id).all()
+        }
 
         for ref_entry in doc.get("references") or []:
             if not isinstance(ref_entry, dict):
@@ -1137,22 +1168,33 @@ def bootstrap_vault_from_disk(db: Session, vault: models.Vault) -> dict[str, Any
                 )
 
             if target_obj.id not in linked_target_ids:
-                ref_row = models.ItemReference(
-                    context_id=proj.id,
-                    from_item_id=proj.id,
-                    to_item_id=target_obj.id,
-                    relation_kind=ref_entry.get("relation_kind") or "use",
-                    stage_name=ref_entry.get("stage_name"),
-                    revision_label=ref_entry.get("revision_label"),
-                    is_master=bool(ref_entry.get("is_master", False)),
-                    metadata_json=json.dumps({
-                        **dict(ref_entry.get("attributes") or {}),
-                        "tags": list(ref_entry.get("tags") or []),
-                    }),
+                raw_attrs = {
+                    **dict(ref_entry.get("attributes") or {}),
+                    "tags": list(ref_entry.get("tags") or []),
+                }
+                canonical_kind, visible, ref_attrs = link_kinds.normalize_kind_and_defaults(
+                    ref_entry.get("relation_kind") or link_kinds.KIND_USE,
+                    visible_in_folder=ref_entry.get("visible_in_folder"),
+                    attributes=raw_attrs,
+                    default_kind=link_kinds.KIND_USE,
                 )
-                db.add(ref_row)
+                ref_key = (int(proj.id), int(proj.id), int(target_obj.id), canonical_kind)
+                if ref_key not in seen_proj_ref_keys and int(target_obj.id) != int(proj.id):
+                    seen_proj_ref_keys.add(ref_key)
+                    ref_row = models.ItemReference(
+                        context_id=proj.id,
+                        from_item_id=proj.id,
+                        to_item_id=target_obj.id,
+                        relation_kind=canonical_kind,
+                        visible_in_folder=visible,
+                        stage_name=ref_entry.get("stage_name"),
+                        revision_label=ref_entry.get("revision_label"),
+                        is_master=bool(ref_entry.get("is_master", False)),
+                        metadata_json=json.dumps(ref_attrs),
+                    )
+                    db.add(ref_row)
+                    refs_created += 1
                 linked_target_ids.add(target_obj.id)
-                refs_created += 1
 
         # Also inspect SIN graph sample nodes so any unreferenced sample filepath is registered
         graph = (doc.get("session") or {}).get("data", {}).get("graph") or doc.get("graph") or {}
@@ -1199,14 +1241,17 @@ def bootstrap_vault_from_disk(db: Session, vault: models.Vault) -> dict[str, Any
                     title=props.get("node_name") or resolved.name,
                 )
                 if obj.id not in linked_target_ids:
-                    db.add(models.ItemReference(
-                        context_id=proj.id,
-                        from_item_id=proj.id,
-                        to_item_id=obj.id,
-                        relation_kind="use",
-                    ))
+                    ref_key = (int(proj.id), int(proj.id), int(obj.id), link_kinds.KIND_USE)
+                    if ref_key not in seen_proj_ref_keys and int(obj.id) != int(proj.id):
+                        seen_proj_ref_keys.add(ref_key)
+                        db.add(models.ItemReference(
+                            context_id=proj.id,
+                            from_item_id=proj.id,
+                            to_item_id=obj.id,
+                            relation_kind=link_kinds.KIND_USE,
+                        ))
+                        refs_created += 1
                     linked_target_ids.add(obj.id)
-                    refs_created += 1
 
     # Register any loose media files inside <vault_store> outside project directories
     stack = [store]
