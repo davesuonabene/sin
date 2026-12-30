@@ -35,7 +35,7 @@ class TestGaiaProfiles(unittest.TestCase):
             os.environ, {}, clear=False
         ):
             os.environ.pop("GAIA_HOME", None)
-            self.assertEqual(profiles.profiles_directory(), self.asset_store.parent / ".gaia" / "profiles")
+            self.assertEqual(profiles.profiles_directory(), (self.asset_store.parent / ".gaia" / "profiles").resolve())
 
     def test_profiles_directory_honors_explicit_gaia_home_override(self) -> None:
         custom_home = Path(self._temporary_directory.name) / "custom_home"
