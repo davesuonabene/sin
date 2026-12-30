@@ -8,8 +8,9 @@ import threading
 import uuid
 from time import perf_counter
 from pathlib import Path
-from fastapi import FastAPI, APIRouter, Request, WebSocket
+from fastapi import FastAPI, APIRouter, HTTPException, Request, Response, WebSocket
 from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from contextlib import asynccontextmanager
 from pydantic import BaseModel
@@ -37,6 +38,349 @@ STAGE_SAVE_PATH = SAVES_DIR / ".current-stage.json"
 logger = logging.getLogger("sin.api")
 # Suppress noisy numba internal bytecode and compiler debug logging
 logging.getLogger("numba").setLevel(logging.WARNING)
+
+_WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
+_RENDER_ALLOWED_EXTS = frozenset({".wav", ".mp3", ".flac", ".ogg", ".aif", ".aiff", ".m4a"})
+_AUDIO_SERVABLE_EXTS = frozenset({".wav", ".mp3", ".flac", ".ogg", ".aif", ".aiff", ".m4a", ".opus", ".w64", ".gcut"})
+_SEQUENCE_SERVABLE_EXTS = frozenset({".seq", ".json"})
+_MIDI_SERVABLE_EXTS = frozenset({".mid", ".midi"})
+_FORBIDDEN_EXPORT_DIR_PARTS = frozenset({".git", ".gaia", ".venv", ".runtime"})
+_SESSION_RENDER_DIRS_LOCK = threading.RLock()
+_SESSION_RENDER_DIRS: set[Path] = set()
+
+
+def _norm_path_key(path: Path) -> str:
+    return os.path.normcase(os.path.abspath(str(path.resolve(strict=False))))
+
+
+def _is_within_root(root: Path, candidate: Path) -> bool:
+    """Return True iff `candidate` (after resolving symlinks & `..`) lies inside `root`."""
+    try:
+        r_norm = _norm_path_key(root)
+        c_norm = _norm_path_key(candidate)
+        return os.path.commonpath([r_norm, c_norm]) == r_norm
+    except (ValueError, OSError):
+        return False
+
+
+def _is_within_any_root(roots: List[Path], candidate: Path) -> bool:
+    return any(_is_within_root(root, candidate) for root in roots)
+
+
+def _unquote_path_safely(raw: str) -> str:
+    from urllib.parse import unquote
+
+    if "\x00" in raw:
+        raise HTTPException(status_code=400, detail="Invalid path: NUL byte is not allowed.")
+    decoded = unquote(raw)
+    if "\x00" in decoded:
+        raise HTTPException(status_code=400, detail="Invalid path: NUL byte is not allowed.")
+    # Catch double-encoded separators / traversal (e.g. %252e%252e%252f or %255c)
+    if re.search(r"%(?:2[ef]|5c|00)", decoded, re.IGNORECASE):
+        decoded = unquote(decoded)
+        if "\x00" in decoded:
+            raise HTTPException(status_code=400, detail="Invalid path: NUL byte is not allowed.")
+    return decoded
+
+
+def _is_foreign_windows_or_unc_path(path_str: str) -> bool:
+    """Detect Windows drive-letter or UNC paths so POSIX never treats them as relative paths."""
+    if path_str.startswith(("\\\\", "//")):
+        return True
+    if _WINDOWS_DRIVE_RE.match(path_str):
+        return True
+    return False
+
+
+def _validate_safe_filename(filename: str, *, label: str = "filename") -> str:
+    """Validate that `filename` is a single safe basename with no directory components or traversal."""
+    if not isinstance(filename, str):
+        raise HTTPException(status_code=400, detail=f"Invalid {label}.")
+    raw = filename.strip()
+    if not raw:
+        raise HTTPException(status_code=400, detail=f"Missing {label}.")
+    decoded = _unquote_path_safely(raw)
+    for candidate in (raw, decoded):
+        if not candidate or candidate in (".", ".."):
+            raise HTTPException(status_code=400, detail=f"Invalid {label}: traversal is not allowed.")
+        if "/" in candidate or "\\" in candidate or ":" in candidate:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Invalid {label}: path separators and drive prefixes are not allowed.",
+            )
+        if any(ord(ch) < 32 for ch in candidate):
+            raise HTTPException(status_code=400, detail=f"Invalid {label}: control characters are not allowed.")
+    if Path(decoded).name != decoded or decoded in (".", ".."):
+        raise HTTPException(status_code=400, detail=f"Invalid {label}.")
+    return decoded
+
+
+def _parse_extra_root_env(env_name: str) -> List[Path]:
+    raw = (os.environ.get(env_name) or "").strip()
+    if not raw:
+        return []
+    chunks = [c for seg in raw.split(os.pathsep) for c in seg.split(",")]
+    roots: List[Path] = []
+    for chunk in chunks:
+        cleaned = chunk.strip()
+        if not cleaned:
+            continue
+        p = Path(os.path.expandvars(cleaned)).expanduser()
+        if not p.is_absolute():
+            p = Path.cwd() / p
+        roots.append(p.resolve(strict=False))
+    return roots
+
+
+def _dedupe_paths(paths: List[Path]) -> List[Path]:
+    seen: set[str] = set()
+    out: List[Path] = []
+    for p in paths:
+        try:
+            rp = p.resolve(strict=False)
+            key = os.path.normcase(os.path.abspath(str(rp)))
+        except OSError:
+            continue
+        if key not in seen:
+            seen.add(key)
+            out.append(rp)
+    return out
+
+
+def _get_directory_roots() -> List[Path]:
+    roots: List[Path] = [Path.cwd().resolve(strict=False)]
+    roots.extend(_parse_extra_root_env("SIN_EXPORT_DIR"))
+    return _dedupe_paths(roots)
+
+
+def _get_render_roots() -> List[Path]:
+    cwd = Path.cwd().resolve(strict=False)
+    roots: List[Path] = [
+        cwd / "exports",
+        cwd / "export",
+        cwd / "temp_renders",
+        PROJECT_ROOT / "exports",
+        PROJECT_ROOT / "export",
+        PROJECT_ROOT / "temp_renders",
+    ]
+    roots.extend(_parse_extra_root_env("SIN_EXPORT_DIR"))
+    with _SESSION_RENDER_DIRS_LOCK:
+        roots.extend(_SESSION_RENDER_DIRS)
+    return _dedupe_paths(roots)
+
+
+def _gaia_registered_roots_and_match(candidate: Optional[Path] = None) -> tuple[List[Path], bool]:
+    """Return GAIA vault/mirror/collection roots and whether `candidate` matches a registered GAIA asset."""
+    roots: List[Path] = []
+    exact_match = False
+    try:
+        from gaia import paths as gaia_paths
+        roots.extend([
+            gaia_paths.asset_store(),
+            gaia_paths.vaults_directory(),
+            gaia_paths.irs_directory(),
+        ])
+    except Exception:
+        pass
+
+    db_path = _gaia_db_path()
+    if not db_path:
+        return _dedupe_paths(roots), False
+
+    cand_norm = _norm_path_key(candidate) if candidate is not None else None
+    cand_raw = str(candidate.resolve(strict=False)) if candidate is not None else None
+
+    try:
+        import sqlite3
+        with sqlite3.connect(str(db_path)) as conn:
+            conn.row_factory = sqlite3.Row
+            tables = {
+                r[0]
+                for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            }
+            if "vaults" in tables:
+                cols = {r[1] for r in conn.execute("PRAGMA table_info(vaults)").fetchall()}
+                select_cols = ["storage_key"]
+                if "custom_path" in cols:
+                    select_cols.append("custom_path")
+                if "custom_layout" in cols:
+                    select_cols.append("custom_layout")
+                default_vaults_dir = None
+                try:
+                    from gaia import paths as gaia_paths
+                    default_vaults_dir = gaia_paths.vaults_directory().resolve(strict=False)
+                except Exception:
+                    default_vaults_dir = (PROJECT_ROOT / "assets" / "vaults").resolve(strict=False)
+                for row in conn.execute(f"SELECT {', '.join(select_cols)} FROM vaults").fetchall():
+                    cpath = row["custom_path"] if "custom_path" in cols else None
+                    clayout = (row["custom_layout"] if "custom_layout" in cols else "root") or "root"
+                    skey = row["storage_key"] or ""
+                    if cpath:
+                        base = Path(cpath).expanduser().resolve(strict=False)
+                        roots.append(base if clayout == "vault" else (base / skey))
+                    elif skey:
+                        roots.append(default_vaults_dir / skey)
+
+            if "vault_mirrors" in tables:
+                for row in conn.execute("SELECT source_path FROM vault_mirrors WHERE source_path IS NOT NULL").fetchall():
+                    if row["source_path"]:
+                        roots.append(Path(row["source_path"]).expanduser().resolve(strict=False))
+
+            if "collection_items" in tables:
+                for row in conn.execute("SELECT source_path FROM collection_items WHERE source_path IS NOT NULL").fetchall():
+                    if row["source_path"]:
+                        roots.append(Path(row["source_path"]).expanduser().resolve(strict=False))
+
+            deduped_roots = _dedupe_paths(roots)
+            if candidate is not None and _is_within_any_root(deduped_roots, candidate):
+                return deduped_roots, True
+
+            if candidate is not None and "items" in tables and cand_raw and cand_norm:
+                # Indexed exact match for external_reference items or multitrack directories
+                matches = conn.execute(
+                    "SELECT absolute_path, type FROM items WHERE absolute_path = ? OR LOWER(absolute_path) = LOWER(?) LIMIT 5",
+                    (cand_raw, cand_raw),
+                ).fetchall()
+                for m in matches:
+                    if m["absolute_path"] and _norm_path_key(Path(m["absolute_path"])) == cand_norm:
+                        exact_match = True
+                        break
+                if not exact_match and "multitrack_items" in tables:
+                    # Check if candidate belongs to a registered multitrack parent dir or stems_json
+                    parent_dir = str(candidate.resolve(strict=False).parent)
+                    mt_rows = conn.execute(
+                        """
+                        SELECT i.absolute_path, mt.stems_json
+                        FROM items i
+                        JOIN multitrack_items mt ON i.id = mt.id
+                        WHERE i.absolute_path = ? OR LOWER(i.absolute_path) = LOWER(?)
+                           OR mt.stems_json LIKE ?
+                        LIMIT 20
+                        """,
+                        (parent_dir, parent_dir, f"%{candidate.name}%"),
+                    ).fetchall()
+                    for mt in mt_rows:
+                        if mt["absolute_path"] and _is_within_root(Path(mt["absolute_path"]), candidate):
+                            exact_match = True
+                            break
+                        if mt["stems_json"]:
+                            try:
+                                for stem in json.loads(mt["stems_json"]):
+                                    sp = stem.get("absolute_path") if isinstance(stem, dict) else None
+                                    if sp and _norm_path_key(Path(sp)) == cand_norm:
+                                        exact_match = True
+                                        break
+                            except Exception:
+                                pass
+                        if exact_match:
+                            break
+            return deduped_roots, exact_match
+    except Exception:
+        return _dedupe_paths(roots), False
+
+
+def _get_static_asset_roots() -> List[Path]:
+    cwd = Path.cwd().resolve(strict=False)
+    roots: List[Path] = [
+        PROJECT_ROOT / "assets",
+        cwd / "assets",
+        EXTERNAL_SAMPLES_DIR,
+        SAVES_DIR,
+        cwd / "saves",
+        *_get_render_roots(),
+        *_parse_extra_root_env("SIN_ALLOWED_AUDIO_ROOTS"),
+    ]
+    try:
+        from gaia import paths as gaia_paths
+        roots.extend([
+            gaia_paths.asset_store(),
+            gaia_paths.vaults_directory(),
+            gaia_paths.irs_directory(),
+        ])
+    except Exception:
+        pass
+    return _dedupe_paths(roots)
+
+
+def _resolve_contained_path(
+    raw_path: str,
+    *,
+    allowed_roots: List[Path],
+    relative_bases: List[Path],
+    allow_gaia_db_assets: bool = False,
+    allowed_exts: Optional[frozenset[str]] = None,
+    require_file: bool = True,
+    not_found_detail: str = "File not found",
+    forbidden_detail: str = "Access denied: path is outside allowed roots",
+) -> Path:
+    """Resolve `raw_path` safely with symlink-aware containment before any disk access."""
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        raise HTTPException(status_code=400, detail="Missing path parameter")
+
+    clean = _unquote_path_safely(raw_path.strip())
+    if not clean:
+        raise HTTPException(status_code=400, detail="Missing path parameter")
+
+    is_foreign = _is_foreign_windows_or_unc_path(clean)
+    if is_foreign and os.name != "nt":
+        raise HTTPException(status_code=403, detail=forbidden_detail)
+
+    is_abs = os.path.isabs(clean) or is_foreign
+    if not is_abs and os.name != "nt":
+        clean = clean.replace("\\", "/")
+
+    raw_candidates: List[Path] = []
+    if is_abs:
+        raw_candidates.append(Path(clean))
+    else:
+        for base in _dedupe_paths(relative_bases):
+            raw_candidates.append(base / clean)
+
+    all_roots = _dedupe_paths(allowed_roots)
+    authorized_candidates: List[Path] = []
+
+    for raw_cand in raw_candidates:
+        cand = raw_cand.resolve(strict=False)
+        is_allowed = _is_within_any_root(all_roots, cand)
+        if not is_allowed and allow_gaia_db_assets:
+            gaia_roots, exact_ok = _gaia_registered_roots_and_match(cand)
+            is_allowed = exact_ok or _is_within_any_root(gaia_roots, cand)
+        if is_allowed:
+            authorized_candidates.append(cand)
+        elif raw_cand.is_symlink() or raw_cand.exists():
+            # Existing entry or symlink escaped every allowed root — reject immediately
+            # rather than falling through to another base and masking it as 404.
+            raise HTTPException(status_code=403, detail=forbidden_detail)
+
+    if not authorized_candidates:
+        raise HTTPException(status_code=403, detail=forbidden_detail)
+
+    chosen: Optional[Path] = None
+    for cand in authorized_candidates:
+        if cand.exists():
+            chosen = cand
+            break
+
+    if chosen is None:
+        if allowed_exts is not None and authorized_candidates[0].suffix.lower() not in allowed_exts:
+            raise HTTPException(
+                status_code=403,
+                detail=f"Access denied: unsupported file extension '{authorized_candidates[0].suffix or '(none)'}'.",
+            )
+        if require_file:
+            raise HTTPException(status_code=404, detail=not_found_detail)
+        return authorized_candidates[0]
+
+    if require_file and not chosen.is_file():
+        raise HTTPException(status_code=404, detail=not_found_detail)
+
+    if allowed_exts is not None and chosen.suffix.lower() not in allowed_exts:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Access denied: unsupported file extension '{chosen.suffix or '(none)'}'.",
+        )
+
+    return chosen
 
 
 def workspace_save_path(name: str) -> Path:
@@ -86,12 +430,15 @@ async def lifespan(app: FastAPI):
 
 sin_realtime_host = RealtimeAudioHost(name="sin", include_scope=True)
 
+from core.api_errors import install_fastapi_error_handlers
+
 app = FastAPI(
     title="SIN API",
     description="Node editor, workspace, and audio-rendering API for SIN",
     version="0.1.0",
     lifespan=lifespan
 )
+install_fastapi_error_handlers(app, service="sin")
 app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=1)
 
 api_router = APIRouter(prefix="/api")
@@ -201,24 +548,35 @@ def resolve_render_export(payload: AudioNodeModel) -> tuple[str, str, str]:
 
     # If both export_directory and export_pattern are unset, fall back to legacy temp_renders behavior
     if payload.export_directory is None and payload.export_pattern is None:
-        temp_dir = "temp_renders"
-        os.makedirs(temp_dir, exist_ok=True)
+        temp_root = Path("temp_renders").resolve(strict=False)
+        temp_root.mkdir(parents=True, exist_ok=True)
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        base_name = payload.filename or "output"
-        out_filename = f"{timestamp}_{base_name}_{payload.node_name}.wav"
-        return temp_dir, out_filename, f"/temp_renders/{out_filename}"
+        raw_base = payload.filename or "output"
+        if any(sep in str(raw_base) for sep in ("/", "\\", ":", "\x00")) or ".." in str(raw_base):
+            raise HTTPException(status_code=400, detail="Invalid export filename: path separators and traversal are not allowed.")
+        base_name = re.sub(r"[^\w\-.]", "_", str(raw_base)).strip("._") or "output"
+        clean_node = re.sub(r"[^\w\-.]", "_", str(payload.node_name or "output")).strip("._") or "output"
+        out_filename = _validate_safe_filename(f"{timestamp}_{base_name}_{clean_node}.wav", label="export filename")
+        return str(temp_root), out_filename, f"/temp_renders/{out_filename}"
 
     raw_dir = (payload.export_directory or "exports").strip()
-    base_dir = os.path.abspath(os.getcwd())
-    if os.path.isabs(raw_dir):
-        target_dir = os.path.normpath(raw_dir)
-    else:
-        target_dir = os.path.normpath(os.path.join(base_dir, raw_dir))
-
-    if not target_dir.startswith(base_dir) and not os.path.isabs(raw_dir):
-        target_dir = os.path.join(base_dir, "exports")
+    base_dir_path = Path.cwd().resolve(strict=False)
+    base_dir = str(base_dir_path)
+    allowed_dir_roots = _get_directory_roots()
+    target_path = _resolve_contained_path(
+        raw_dir,
+        allowed_roots=allowed_dir_roots,
+        relative_bases=[base_dir_path],
+        require_file=False,
+        forbidden_detail="Export directory must stay within allowed workspace/export roots.",
+    )
+    if any(part in _FORBIDDEN_EXPORT_DIR_PARTS for part in target_path.parts):
+        raise HTTPException(status_code=403, detail="Export directory cannot target internal system folders.")
+    target_dir = str(target_path)
 
     os.makedirs(target_dir, exist_ok=True)
+    with _SESSION_RENDER_DIRS_LOCK:
+        _SESSION_RENDER_DIRS.add(target_path)
 
     clean_project = re.sub(r'[^\w\-.]', '_', payload.project_name or payload.project or "project").strip('_') or "project"
     clean_name = re.sub(r'[^\w\-.]', '_', payload.node_name or "output").strip('_') or "output"
@@ -233,6 +591,11 @@ def resolve_render_export(payload: AudioNodeModel) -> tuple[str, str, str]:
     datetime_val = now.strftime("%Y%m%d_%H%M%S")
 
     pattern = (payload.export_pattern or "{project}_{name}_{idx}").strip()
+    if any(sep in pattern for sep in ("/", "\\", ":", "\x00")) or ".." in pattern:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid export_pattern: path separators, drive prefixes, and traversal are not allowed.",
+        )
     if pattern.endswith(".wav"):
         pattern = pattern[:-4]
 
@@ -303,7 +666,15 @@ def resolve_render_export(payload: AudioNodeModel) -> tuple[str, str, str]:
                 next_idx = (max(existing_indices) + 1) if existing_indices else 1
                 out_filename = f"{final_base}_{next_idx:03d}.wav"
 
-    rel_path = os.path.relpath(os.path.join(target_dir, out_filename), base_dir).replace("\\", "/")
+    out_filename = _validate_safe_filename(out_filename, label="export filename")
+    out_full = (target_path / out_filename).resolve(strict=False)
+    if not _is_within_root(target_path, out_full):
+        raise HTTPException(status_code=403, detail="Export filename escaped destination directory.")
+
+    if _is_within_root(base_dir_path, out_full):
+        rel_path = os.path.relpath(str(out_full), base_dir).replace("\\", "/")
+    else:
+        rel_path = str(out_full)
     file_url = f"/api/renders/file?path={quote(rel_path)}"
     return target_dir, out_filename, file_url
 
@@ -354,6 +725,8 @@ def render_graph(payload: AudioNodeModel):
                 "directory": target_dir,
                 "runtime_log": runtime_entries,
             }
+    except HTTPException:
+        raise
     except Exception as e:
         from core.processors.voice_isolator import ModelNotInstalledError
 
@@ -731,14 +1104,17 @@ def preview_graph_progressive(payload: AudioNodeModel, format: Optional[str] = N
 
 @api_router.post("/preview/export/{node_id:path}", tags=["Preview"])
 def export_ram_preview(node_id: str, payload: Optional[AudioNodeModel] = None):
-    from fastapi import HTTPException
-    export_dir = "export"
-    os.makedirs(export_dir, exist_ok=True)
+    export_root = Path("export").resolve(strict=False)
+    export_root.mkdir(parents=True, exist_ok=True)
 
     ram_data = RAM_PREVIEW_STORE.get(node_id)
     if ram_data:
-        filename = ram_data["filename"]
-        export_path = os.path.join(export_dir, filename)
+        raw_name = str(ram_data.get("filename") or "preview.wav")
+        safe_name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", os.path.basename(raw_name.replace("\\", "/"))).strip("._") or "preview.wav"
+        filename = _validate_safe_filename(safe_name, label="export filename")
+        export_path = (export_root / filename).resolve(strict=False)
+        if not _is_within_root(export_root, export_path):
+            raise HTTPException(status_code=403, detail="Export path escaped export directory.")
         with open(export_path, "wb") as f:
             f.write(_ensure_ram_preview_wav_bytes(ram_data))
         logger.info(f"[API /preview/export] Directly exported RAM preview '{filename}' to disk ({export_path})")
@@ -748,10 +1124,13 @@ def export_ram_preview(node_id: str, payload: Optional[AudioNodeModel] = None):
         sys = System(bpm=payload.bpm)
         renderer = get_renderer_for_node(payload.node_type)
         audio_out = renderer.render(payload, sys)
-        filename = f"{payload.node_name}.wav"
-        export_path = os.path.join(export_dir, filename)
+        clean_node = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", str(payload.node_name or "preview")).strip("._") or "preview"
+        filename = _validate_safe_filename(f"{clean_node}.wav", label="export filename")
+        export_path = (export_root / filename).resolve(strict=False)
+        if not _is_within_root(export_root, export_path):
+            raise HTTPException(status_code=403, detail="Export path escaped export directory.")
         sf.write(
-            export_path,
+            str(export_path),
             np.moveaxis(audio_out, -1, 0) if audio_out.ndim > 1 else audio_out,
             sys.sample_rate,
         )
@@ -908,79 +1287,112 @@ def get_temp_renders():
 @api_router.post("/renders/export", tags=["System"])
 def export_render(payload: ExportRequest):
     import shutil
-    temp_dir = "temp_renders"
-    export_dir = "export"
-    os.makedirs(export_dir, exist_ok=True)
-    
-    temp_path = os.path.join(temp_dir, payload.filename)
-    if not os.path.exists(temp_path):
-        from fastapi import HTTPException
+
+    safe_filename = _validate_safe_filename(payload.filename, label="filename")
+    temp_root = Path("temp_renders").resolve(strict=False)
+    export_root = Path("export").resolve(strict=False)
+
+    raw_temp = temp_root / safe_filename
+    temp_path = raw_temp.resolve(strict=False)
+    if not _is_within_root(temp_root, temp_path):
+        raise HTTPException(status_code=403, detail="Source render path escapes temp_renders directory.")
+    if not temp_path.is_file():
         raise HTTPException(status_code=404, detail="Temporary file not found")
-        
-    export_path = os.path.join(export_dir, payload.filename)
-    shutil.move(temp_path, export_path)
-    
-    return {"status": "success", "file_url": f"/export/{payload.filename}"}
+
+    export_root.mkdir(parents=True, exist_ok=True)
+    export_path = (export_root / safe_filename).resolve(strict=False)
+    if not _is_within_root(export_root, export_path):
+        raise HTTPException(status_code=403, detail="Export destination escapes export directory.")
+
+    shutil.move(str(temp_path), str(export_path))
+
+    return {"status": "success", "file_url": f"/export/{safe_filename}"}
 
 @api_router.get("/renders/file", tags=["System"])
 def get_rendered_file(path: str):
-    from fastapi.responses import FileResponse, HTTPException
-    from urllib.parse import unquote
-    clean_path = unquote(path)
-    base_dir = os.path.abspath(os.getcwd())
-    full_path = os.path.normpath(clean_path if os.path.isabs(clean_path) else os.path.join(base_dir, clean_path))
-    if not os.path.exists(full_path) or not os.path.isfile(full_path):
-        raise HTTPException(status_code=404, detail="Rendered file not found")
+    cwd = Path.cwd().resolve(strict=False)
+    full_path = _resolve_contained_path(
+        path,
+        allowed_roots=_get_render_roots(),
+        relative_bases=[cwd, PROJECT_ROOT],
+        allowed_exts=_RENDER_ALLOWED_EXTS,
+        require_file=True,
+        not_found_detail="Rendered file not found",
+        forbidden_detail="Access denied: rendered file path is outside allowed render directories.",
+    )
     return FileResponse(
-        full_path,
+        str(full_path),
         media_type="audio/wav",
-        filename=os.path.basename(full_path),
-        headers={"Accept-Ranges": "bytes"}
+        filename=full_path.name,
+        headers={"Accept-Ranges": "bytes"},
     )
 
 @api_router.get("/directories", tags=["System"])
 def list_directories(path: Optional[str] = None):
-    from urllib.parse import unquote
-    base_dir = os.path.abspath(os.getcwd())
+    base_dir_path = Path.cwd().resolve(strict=False)
+    allowed_roots = _get_directory_roots()
+
     if not path or path.strip() in (".", "", "/"):
-        target = base_dir
+        target_path = base_dir_path
     else:
-        clean_p = unquote(path.strip())
-        target = os.path.abspath(clean_p if os.path.isabs(clean_p) else os.path.join(base_dir, clean_p))
+        target_path = _resolve_contained_path(
+            path,
+            allowed_roots=allowed_roots,
+            relative_bases=[base_dir_path],
+            require_file=False,
+            forbidden_detail="Access denied: directory path is outside allowed roots.",
+        )
 
-    if not os.path.exists(target) or not os.path.isdir(target):
-        target = base_dir
+    if target_path.exists() and not target_path.is_dir():
+        raise HTTPException(status_code=400, detail="Requested path is not a directory.")
 
-    dirs = []
-    try:
-        with os.scandir(target) as entries:
-            for entry in entries:
-                try:
-                    if entry.is_dir() and not entry.name.startswith("."):
-                        dirs.append(entry.name)
-                except OSError:
-                    pass
-        dirs.sort(key=lambda s: s.lower())
-    except Exception as exc:
-        logger.debug("[API /directories] scan failed for %s: %s", target, exc)
+    dirs: List[str] = []
+    if target_path.is_dir():
+        try:
+            with os.scandir(target_path) as entries:
+                for entry in entries:
+                    try:
+                        if entry.name.startswith("."):
+                            continue
+                        entry_resolved = Path(entry.path).resolve(strict=False)
+                        if entry_resolved.is_dir() and _is_within_any_root(allowed_roots, entry_resolved):
+                            dirs.append(entry.name)
+                    except OSError:
+                        pass
+            dirs.sort(key=lambda s: s.lower())
+        except Exception as exc:
+            logger.debug("[API /directories] scan failed for %s: %s", target_path, exc)
 
-    rel_current = os.path.relpath(target, base_dir).replace("\\", "/")
-    if rel_current == ".":
-        rel_current = ""
-
-    parent = os.path.dirname(target)
-    rel_parent = os.path.relpath(parent, base_dir).replace("\\", "/") if parent != target else None
+    if _is_within_root(base_dir_path, target_path):
+        rel_current = os.path.relpath(str(target_path), str(base_dir_path)).replace("\\", "/")
+        if rel_current == ".":
+            rel_current = ""
+        parent_path = target_path.parent
+        if _norm_path_key(target_path) == _norm_path_key(base_dir_path) or not _is_within_root(base_dir_path, parent_path):
+            rel_parent: Optional[str] = None
+        else:
+            rel_parent = os.path.relpath(str(parent_path), str(base_dir_path)).replace("\\", "/")
+            if rel_parent == ".":
+                rel_parent = ""
+    else:
+        rel_current = str(target_path)
+        parent_path = target_path.parent
+        rel_parent = (
+            str(parent_path)
+            if parent_path != target_path and _is_within_any_root(allowed_roots, parent_path)
+            else None
+        )
 
     common_roots = [
         {"name": "exports", "path": "exports"},
         {"name": "workspace", "path": ""},
     ]
-    if os.path.exists(os.path.join(base_dir, "assets")):
+    if (base_dir_path / "assets").exists():
         common_roots.append({"name": "assets", "path": "assets"})
 
     return {
         "current_path": rel_current,
-        "absolute_path": target,
+        "absolute_path": str(target_path),
         "parent_path": rel_parent,
         "directories": dirs,
         "roots": common_roots,
@@ -2194,14 +2606,24 @@ def save_sequence_endpoint(payload: SequenceSaveRequest):
 
 @api_router.post("/sequence/parse", tags=["System"])
 def parse_sequence_endpoint(payload: SequenceParseRequest):
-    from fastapi import HTTPException
-
-    actual_path = _library_path(payload.filepath, payload.file_id)
-    if not actual_path:
-        raise HTTPException(status_code=400, detail="Must provide filepath or file_id")
-    path = Path(actual_path)
-    if not path.is_file():
-        raise HTTPException(status_code=404, detail=f"File not found: {actual_path}")
+    if payload.filepath:
+        path = _resolve_contained_path(
+            payload.filepath,
+            allowed_roots=_get_static_asset_roots(),
+            relative_bases=[Path.cwd(), Path.cwd() / "assets", PROJECT_ROOT / "assets", SAVES_DIR],
+            allow_gaia_db_assets=True,
+            allowed_exts=_SEQUENCE_SERVABLE_EXTS,
+            require_file=True,
+            not_found_detail=f"File not found: {payload.filepath}",
+            forbidden_detail="Access denied: sequence file path is outside allowed asset roots.",
+        )
+    else:
+        actual_path = _library_path(None, payload.file_id)
+        if not actual_path:
+            raise HTTPException(status_code=400, detail="Must provide filepath or file_id")
+        path = Path(actual_path)
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail=f"File not found: {actual_path}")
     try:
         document = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -2229,18 +2651,24 @@ def parse_sequence_endpoint(payload: SequenceParseRequest):
 @api_router.post("/midi/parse", tags=["System"])
 def parse_midi_endpoint(payload: MidiParseRequest):
     from gaia import midi_parser
-    actual_path = _library_path(payload.filepath, payload.file_id)
-
-    if not actual_path:
-        from fastapi import HTTPException
-        raise HTTPException(status_code=400, detail="Must provide filepath or file_id")
-
-    if not os.path.exists(actual_path):
-        alt_path = os.path.join("assets", actual_path)
-        if os.path.exists(alt_path):
-            actual_path = alt_path
-        else:
-            from fastapi import HTTPException
+    if payload.filepath:
+        actual_path = str(
+            _resolve_contained_path(
+                payload.filepath,
+                allowed_roots=_get_static_asset_roots(),
+                relative_bases=[Path.cwd(), Path.cwd() / "assets", PROJECT_ROOT / "assets"],
+                allow_gaia_db_assets=True,
+                allowed_exts=_MIDI_SERVABLE_EXTS,
+                require_file=True,
+                not_found_detail=f"File not found: {payload.filepath}",
+                forbidden_detail="Access denied: MIDI file path is outside allowed asset roots.",
+            )
+        )
+    else:
+        actual_path = _library_path(None, payload.file_id)
+        if not actual_path:
+            raise HTTPException(status_code=400, detail="Must provide filepath or file_id")
+        if not os.path.isfile(actual_path):
             raise HTTPException(status_code=404, detail=f"File not found: {actual_path}")
 
     res = midi_parser.parse_midi_file(actual_path)
@@ -2364,18 +2792,18 @@ def stream_library_file(file_id: str):
             content = next(entry for entry in contents if entry.get("index") == content_index)
         except (ValueError, StopIteration, TypeError) as exc:
             raise HTTPException(status_code=404, detail="Collection content not found") from exc
-        root = os.path.abspath(collection["absolute_path"])
+        root_path = Path(collection["absolute_path"]).resolve(strict=False)
         rel_path = content.get("relative_path") or ""
-        content_path = os.path.abspath(os.path.join(root, rel_path))
-        if not os.path.isfile(content_path):
+        content_path = (root_path / rel_path).resolve(strict=False)
+        if not content_path.is_file():
             stripped_rel = re.sub(r'^extracted/[^/]+/', '', rel_path)
-            alt_path = os.path.abspath(os.path.join(root, stripped_rel))
-            if os.path.isfile(alt_path):
+            alt_path = (root_path / stripped_rel).resolve(strict=False)
+            if alt_path.is_file():
                 content_path = alt_path
 
-        if os.path.commonpath([root, content_path]) != root or not os.path.isfile(content_path):
+        if not _is_within_root(root_path, content_path) or not content_path.is_file():
             raise HTTPException(status_code=404, detail="Collection content is missing on disk")
-        return FileResponse(path=content_path, media_type=content.get("mime_type") or "application/octet-stream")
+        return FileResponse(path=str(content_path), media_type=content.get("mime_type") or "application/octet-stream")
 
     try:
         item_id = int(file_id)
@@ -2417,28 +2845,54 @@ def stream_library_file(file_id: str):
     return FileResponse(path=abs_path)
 
 def _resolve_audio_filepath(filepath: str) -> str:
-    from fastapi import HTTPException
     if not filepath:
         raise HTTPException(status_code=400, detail="Missing filepath parameter")
-    if os.path.exists(filepath):
-        return filepath
-    alt_path = os.path.join("assets", filepath)
-    if os.path.exists(alt_path):
-        return alt_path
-    raise HTTPException(status_code=404, detail=f"Audio file not found: {filepath}")
+    cwd = Path.cwd().resolve(strict=False)
+    rel_bases = [cwd, cwd / "assets", PROJECT_ROOT / "assets"]
+    try:
+        from gaia import paths as gaia_paths
+        rel_bases.append(gaia_paths.asset_store())
+    except Exception:
+        pass
+    resolved = _resolve_contained_path(
+        filepath,
+        allowed_roots=_get_static_asset_roots(),
+        relative_bases=rel_bases,
+        allow_gaia_db_assets=True,
+        allowed_exts=_AUDIO_SERVABLE_EXTS,
+        require_file=True,
+        not_found_detail=f"Audio file not found: {filepath}",
+        forbidden_detail="Access denied: audio file path is outside allowed asset roots.",
+    )
+    return str(resolved)
 
 
 @api_router.get("/audio/file", tags=["Audio"])
 def get_audio_file(filepath: str):
+    from fastapi import HTTPException, Response
     from fastapi.responses import FileResponse
-    return FileResponse(path=_resolve_audio_filepath(filepath))
+    from core import virtual_cut
+    actual_path = _resolve_audio_filepath(filepath)
+    if virtual_cut.is_virtual_cut_path(actual_path):
+        try:
+            wav_bytes, _ = virtual_cut.render_cut_wav_bytes(actual_path)
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail=f"Could not render virtual cut: {exc}") from exc
+        return Response(content=wav_bytes, media_type="audio/wav", headers={"Cache-Control": "no-cache"})
+    return FileResponse(path=actual_path)
 
 
 @api_router.get("/audio/metadata", tags=["Audio"])
 def get_audio_metadata(filepath: str):
     """Return read-only timing metadata used by arrangement visualizations."""
     from fastapi import HTTPException
+    from core import virtual_cut
     actual_path = _resolve_audio_filepath(filepath)
+    if virtual_cut.is_virtual_cut_path(actual_path):
+        try:
+            return virtual_cut.cut_metadata(actual_path)
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail=f"Could not read virtual cut metadata: {exc}") from exc
     try:
         info = sf.info(actual_path)
     except Exception as exc:
@@ -2460,10 +2914,28 @@ def get_audio_peaks(
     """Return lightweight interleaved [min, max] waveform peaks for any audio file (including 1h+ MP3s)
     without forcing the browser to download or decode 90+ MB into WebAudio RAM."""
     from fastapi import HTTPException
+    from core import virtual_cut
     from core.processors.tile_cache import GLOBAL_PEAK_PYRAMID_CACHE
 
     actual_path = _resolve_audio_filepath(filepath)
     cols = max(32, min(2048, int(columns or 1024)))
+    if virtual_cut.is_virtual_cut_path(actual_path):
+        try:
+            peaks, file_dur = virtual_cut.cut_peaks(
+                actual_path,
+                columns=cols,
+                start_sec=max(0.0, float(start_sec or 0.0)),
+                end_sec=max(0.0, float(end_sec or 0.0)),
+            )
+            return {
+                "peaks": peaks,
+                "duration_seconds": float(file_dur),
+                "columns": len(peaks) // 2,
+                "start_sec": max(0.0, float(start_sec or 0.0)),
+                "end_sec": float(end_sec) if float(end_sec or 0.0) > float(start_sec or 0.0) else float(file_dur),
+            }
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail=f"Could not extract virtual cut peaks: {exc}") from exc
     try:
         res = GLOBAL_PEAK_PYRAMID_CACHE.scan_quick_overview(
             actual_path,
@@ -2487,7 +2959,7 @@ def get_audio_peaks(
         raise HTTPException(status_code=422, detail=f"Could not extract audio peaks: {exc}") from exc
 
 
-_EXTERNAL_AUDIO_EXTS = frozenset({".wav", ".mp3", ".flac", ".ogg", ".aif", ".aiff", ".m4a"})
+_EXTERNAL_AUDIO_EXTS = frozenset({".wav", ".mp3", ".flac", ".ogg", ".aif", ".aiff", ".m4a", ".gcut"})
 _EXTERNAL_SEQUENCE_EXTS = frozenset({".mid", ".midi", ".seq"})
 _EXTERNAL_ALLOWED_EXTS = _EXTERNAL_AUDIO_EXTS | _EXTERNAL_SEQUENCE_EXTS
 
@@ -2589,21 +3061,21 @@ class ExternalInspectRequest(BaseModel):
 @api_router.post("/external/inspect", tags=["Audio"])
 def inspect_external_file(payload: ExternalInspectRequest):
     """Inspect a local OS file path directly (for desktop shells exposing `file.path`) without copying or writing to GAIA."""
-    from fastapi import HTTPException
-
     raw_fp = str(payload.filepath or "").strip()
     if not raw_fp:
         raise HTTPException(status_code=400, detail="Missing filepath")
-    target = Path(raw_fp)
-    if not target.is_file():
-        raise HTTPException(status_code=404, detail=f"Local file not found: {raw_fp}")
+    if "\x00" in raw_fp:
+        raise HTTPException(status_code=400, detail="Invalid filepath")
+    target = Path(raw_fp).resolve(strict=False)
     ext = target.suffix.lower()
     if ext not in _EXTERNAL_ALLOWED_EXTS:
         raise HTTPException(
             status_code=400,
             detail=f"Unsupported external file extension '{ext or '(none)'}'.",
         )
-    abs_norm = str(target.resolve())
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail=f"Local file not found: {raw_fp}")
+    abs_norm = str(target)
     digest = hashlib.sha256(abs_norm.lower().encode("utf-8")).hexdigest()[:16]
     return _build_external_asset_response(target, target.name, f"ext:path:{digest}")
 

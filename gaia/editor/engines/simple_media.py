@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import copy
 from concurrent.futures import ThreadPoolExecutor
+import json
 import math
+import os
 from pathlib import Path
 import re
 import shutil
@@ -17,14 +19,17 @@ import numpy as np
 import soundfile as sf
 from sqlalchemy.orm import Session
 
+from core import portable_paths, virtual_cut
 from ... import (
     collection_importer,
     crud,
+    disk_guard,
     graph_builder,
     integrity,
     link_kinds,
     media_editor,
     models,
+    portable_vaults,
     project_manifest,
     project_service,
     reference_service,
@@ -81,6 +86,11 @@ def _expand_item_to_targets(
     out: list[tuple[str, models.Item]] = []
     if isinstance(item, models.MultitrackItem):
         if AUDIO_TYPES & allowed_types:
+            if _is_virtual_cut_item(item):
+                if item.id not in seen:
+                    seen.add(item.id)
+                    out.append((role, item))
+                return out
             stems = media_editor._multitrack_layers(item)
             if stems and item.id not in seen:
                 seen.add(item.id)
@@ -139,7 +149,179 @@ def _collect_targets(
     return []
 
 
+def _is_virtual_cut_item(item: models.Item | None) -> bool:
+    if item is None:
+        return False
+    return virtual_cut.is_virtual_cut_path(getattr(item, "absolute_path", None))
+
+
+def _vault_store_resolver_for_db(db: Session):
+    def _resolve(vault_uid: str) -> Path | None:
+        if not vault_uid:
+            return None
+        v = db.query(models.Vault).filter(models.Vault.vault_uid == vault_uid).first()
+        if v is None:
+            return None
+        return vaults.vault_store(v).resolve()
+    return _resolve
+
+
+def _cut_origin_summary(item: models.Item) -> dict[str, Any]:
+    origin = (getattr(item, "attributes", None) or {}).get("cut_origin")
+    if not isinstance(origin, dict):
+        return {"has_origin": False, "available": False}
+    return {
+        "has_origin": True,
+        "available": True,
+        "export_mode": origin.get("export_mode", "mix"),
+        "source_vault_name": origin.get("source_vault_name"),
+        "start_frame": origin.get("start_frame"),
+        "end_frame": origin.get("end_frame"),
+        "sample_rate": origin.get("sample_rate"),
+    }
+
+
+def _describe_virtual_multitrack_target(item: models.MultitrackItem, role: str = "source") -> dict[str, Any]:
+    path = Path(item.absolute_path).resolve()
+    origin = dict((getattr(item, "attributes", None) or {}).get("cut_origin") or {})
+    if path.is_file():
+        try:
+            doc = virtual_cut.read_cut_file(path)
+            origin = {**origin, **doc}
+        except Exception:
+            pass
+    sr = max(1, int(origin.get("sample_rate") or 48000))
+    start_f = int(origin.get("start_frame") or 0)
+    end_f = max(start_f, int(origin.get("end_frame") or start_f))
+    frames = max(0, end_f - start_f)
+    dur = float(origin.get("duration_seconds") or (frames / float(sr) if sr else 0.0))
+    raw_layers = origin.get("layers") or []
+    bpm_val = float(getattr(item, "bpm", None) or 120.0)
+
+    layers: list[dict[str, Any]] = []
+    nodes: list[dict[str, Any]] = []
+    connections: list[dict[str, Any]] = []
+    grp_id = f"grp-{item.id}"
+
+    for idx, rl in enumerate(raw_layers):
+        lid = int(rl.get("item_id") or (idx + 1))
+        lbl = str(rl.get("label") or f"Layer {idx + 1}")
+        pre_db = float(rl.get("pre_gain_db") or 0.0)
+        vol = max(0.0, min(1.0, float(1.0 if rl.get("volume") is None else rl["volume"])))
+        muted = bool(rl.get("muted", False))
+        layers.append({
+            "item_id": lid,
+            "label": lbl,
+            "filename": lbl,
+            "filepath": str(path),
+            "type": "sample",
+            "waveform_url": f"/items/{item.id}/stems/{idx}/waveform",
+            "stream_url": f"/items/{item.id}/stems/{idx}/stream",
+            "duration_seconds": dur,
+            "sample_rate": sr,
+            "channels": 1,
+            "frames": frames,
+            "is_mixdown": False,
+            "default_muted": muted,
+            "pre_gain_db": pre_db,
+            "volume": vol,
+            "muted": muted,
+            "solo": False,
+            "cut_layer_index": idx,
+        })
+        src_nid = f"src-{lid}"
+        ch_nid = f"ch-{lid}"
+        nodes.append({
+            "id": src_nid,
+            "type": "sample",
+            "properties": {
+                "node_name": lbl,
+                "filepath": str(path),
+                "cut_layer_index": idx,
+                "asset_ref": lid,
+                "sample_type": "loop" if bool(getattr(item, "is_loop", False)) else "one_shot",
+                "crop_start": 0.0,
+                "crop_end": 1.0,
+                "original_bpm": bpm_val,
+                "target_bpm": bpm_val,
+                "stretch_mode": "off",
+                "stretch_factor": 1.0,
+            },
+        })
+        nodes.append({
+            "id": ch_nid,
+            "type": "track",
+            "properties": {
+                "node_name": f"{lbl} Bus",
+                "total_bars": "auto",
+                "chain": [
+                    {"id": "pre", "name": "Pre-Gain", "type": "gain", "enabled": True, "params": {"gain": 10.0 ** (pre_db / 20.0)}},
+                    {"id": "fader", "name": "Fader", "type": "gain", "enabled": True, "params": {"gain": vol}},
+                    {"id": "mute", "name": "Mute", "type": "gain", "enabled": muted, "params": {"gain": 0.0}},
+                ],
+            },
+        })
+        connections.append({"from": src_nid, "to": ch_nid, "type": "audio"})
+        connections.append({"from": ch_nid, "to": grp_id, "type": "audio"})
+
+    master_pre_db = float(origin.get("pre_gain_db") or 0.0)
+    master_vol = max(0.0, min(1.0, float(1.0 if origin.get("volume") is None else origin["volume"])))
+    nodes.append({
+        "id": grp_id,
+        "type": "track",
+        "properties": {"node_name": _title(item), "total_bars": "auto", "chain": []},
+    })
+    nodes.append({
+        "id": "master",
+        "type": "track",
+        "properties": {
+            "node_name": "Master",
+            "total_bars": "auto",
+            "chain": [
+                {"id": "pre", "name": "Pre-Gain", "type": "gain", "enabled": True, "params": {"gain": 10.0 ** (master_pre_db / 20.0)}},
+                {"id": "fader", "name": "Fader", "type": "gain", "enabled": True, "params": {"gain": master_vol}},
+                {"id": "mute", "name": "Mute", "type": "gain", "enabled": False, "params": {"gain": 0.0}},
+            ],
+        },
+    })
+    connections.append({"from": grp_id, "to": "master", "type": "audio"})
+
+    realtime_graph = {
+        "format": "sin-graph",
+        "version": 1,
+        "settings": {"bpm": bpm_val},
+        "output": "master",
+        "nodes": nodes,
+        "connections": connections,
+    } if nodes else None
+
+    return {
+        "id": _target_id(item),
+        "item_id": item.id,
+        "label": _title(item),
+        "filename": path.name,
+        "type": item.type,
+        "media_kind": "audio",
+        "role": role,
+        "storage_mode": getattr(item, "storage_mode", "managed"),
+        "is_multitrack": True,
+        "is_virtual_cut": True,
+        "layer_count": len(layers),
+        "layers": layers,
+        "realtime_graph": realtime_graph,
+        "stream_url": f"/items/{item.id}/stream",
+        "waveform_url": f"/items/{item.id}/waveform",
+        "duration_seconds": dur,
+        "sample_rate": sr,
+        "channels": int(origin.get("channels") or 1),
+        "frames": frames,
+        "cut_origin_summary": _cut_origin_summary(item),
+    }
+
+
 def _describe_multitrack_target(item: models.MultitrackItem, role: str = "source") -> dict[str, Any]:
+    if _is_virtual_cut_item(item):
+        return _describe_virtual_multitrack_target(item, role=role)
     path = Path(item.absolute_path).resolve()
     stems = media_editor._multitrack_layers(item)
     active_ids = set(media_editor._default_active_layer_ids(stems))
@@ -232,6 +414,7 @@ def _describe_multitrack_target(item: models.MultitrackItem, role: str = "source
         "sample_rate": sr if common_sr is not None else None,
         "channels": max_channels,
         "frames": common_frames,
+        "cut_origin_summary": _cut_origin_summary(item),
     }
 
 
@@ -281,7 +464,17 @@ def _describe_target(item: models.Item, role: str = "source") -> dict[str, Any]:
     sample_rate = None
     channels = None
     frames = None
-    if path.is_file():
+    is_virtual = _is_virtual_cut_item(item)
+    if is_virtual and path.is_file():
+        try:
+            meta = virtual_cut.cut_metadata(path)
+            duration = float(meta["duration_seconds"])
+            sample_rate = int(meta["sample_rate"])
+            channels = int(meta["channels"])
+            frames = int(meta["frames"])
+        except Exception:
+            pass
+    elif path.is_file():
         try:
             info = sf.info(str(path))
             duration = float(info.duration)
@@ -296,6 +489,8 @@ def _describe_target(item: models.Item, role: str = "source") -> dict[str, Any]:
         "sample_rate": sample_rate,
         "channels": channels,
         "frames": frames,
+        "is_virtual_cut": is_virtual,
+        "cut_origin_summary": _cut_origin_summary(item),
     })
     return base
 
@@ -660,13 +855,113 @@ class SimpleMediaEditorEngine(EditorEngine):
         }
 
 
+def _describe_explicit_layers_target(
+    db: Session,
+    source: models.Item,
+    req_layers: list[schemas.MediaEditLayer],
+) -> dict[str, Any]:
+    """Build a virtual multitrack descriptor from explicit aligned audio item IDs."""
+    seen_ids: set[int] = set()
+    layer_items: list[models.Item] = []
+    for entry in req_layers:
+        lid = int(entry.item_id)
+        if lid in seen_ids:
+            continue
+        seen_ids.add(lid)
+        item = crud.get_item(db, lid)
+        if not item or item.type not in AUDIO_TYPES:
+            raise ValueError(f"Layer item #{lid} is not a playable audio item")
+        if not Path(item.absolute_path).resolve().is_file():
+            raise ValueError(f"Layer '{_title(item)}' is missing from disk")
+        layer_items.append(item)
+    if len(layer_items) < 2:
+        raise ValueError("Multitrack layer export requires at least two audio layers")
+
+    layers: list[dict[str, Any]] = []
+    common_sr: int | None = None
+    max_channels = 1
+    durations: list[float] = []
+    raw_frames: list[int] = []
+    same_sr = True
+    for item in layer_items:
+        p = Path(item.absolute_path).resolve()
+        info = sf.info(str(p))
+        sr = int(info.samplerate)
+        ch = int(info.channels)
+        frames = int(info.frames)
+        dur = float(info.duration)
+        if common_sr is None:
+            common_sr = sr
+        elif common_sr != sr:
+            same_sr = False
+        max_channels = max(max_channels, ch)
+        if dur > 0:
+            durations.append(dur)
+        if frames > 0:
+            raw_frames.append(frames)
+        layers.append({
+            "item_id": item.id,
+            "label": _title(item),
+            "filename": p.name,
+            "filepath": str(p),
+            "type": item.type,
+            "waveform_url": f"/items/{item.id}/waveform",
+            "stream_url": f"/items/{item.id}/stream",
+            "duration_seconds": dur,
+            "sample_rate": sr,
+            "channels": ch,
+            "frames": frames,
+            "is_mixdown": False,
+            "default_muted": False,
+            "pre_gain_db": 0.0,
+            "volume": 1.0,
+            "muted": False,
+            "solo": False,
+        })
+
+    sr = common_sr or 44100
+    if same_sr and raw_frames:
+        common_frames = min(raw_frames)
+        common_duration = common_frames / float(sr)
+    elif durations:
+        common_duration = min(durations)
+        common_frames = int(round(common_duration * sr))
+    else:
+        raise ValueError("Selected audio layers have no readable frames")
+
+    return {
+        "id": _target_id(source),
+        "item_id": source.id,
+        "label": _title(source),
+        "filename": Path(source.absolute_path).name,
+        "type": source.type,
+        "media_kind": "audio",
+        "role": "source",
+        "storage_mode": getattr(source, "storage_mode", "managed"),
+        "is_multitrack": True,
+        "layer_count": len(layers),
+        "layers": layers,
+        "realtime_graph": None,
+        "stream_url": None,
+        "waveform_url": None,
+        "duration_seconds": common_duration,
+        "sample_rate": sr,
+        "channels": max_channels,
+        "frames": common_frames,
+        "cut_origin_summary": _cut_origin_summary(item),
+    }
+
+
 def _resolve_export_source(db: Session, request: schemas.MediaExportRequest) -> tuple[models.Item, dict[str, Any]]:
     source = crud.get_item(db, request.source_item_id)
     if not source:
         raise ValueError("Source item not found")
+    export_mode = getattr(request, "export_mode", "mix")
+    req_layers = list(request.layers or [])
+
     if isinstance(source, models.MultitrackItem):
         parsed = _parse_target_item_id(request.target_id)
-        if parsed is not None and parsed != source.id:
+        if parsed is not None and parsed != source.id and export_mode != "multitrack":
             stem = crud.get_item(db, parsed)
             if not stem or stem.parent_id != source.id or stem.type not in AUDIO_TYPES:
                 raise ValueError("Selected stem is not part of this multitrack")
@@ -676,6 +971,9 @@ def _resolve_export_source(db: Session, request: schemas.MediaExportRequest) -> 
             if not descriptor.get("layers") or not descriptor.get("frames"):
                 raise ValueError(f"Multitrack '{_title(source)}' has no playable audio stems on disk")
             return source, descriptor
+    elif len(req_layers) >= 2:
+        # Allow exporting aligned sibling audio stems from any ProjectItem, FolderItem, or audio item
+        return source, _describe_explicit_layers_target(db, source, req_layers)
     elif isinstance(source, models.FolderItem) and request.target_id:
         parsed = _parse_target_item_id(request.target_id)
         if parsed is not None:
@@ -687,6 +985,9 @@ def _resolve_export_source(db: Session, request: schemas.MediaExportRequest) -> 
                     if not descriptor.get("layers") or not descriptor.get("frames"):
                         raise ValueError(f"Multitrack '{_title(source)}' has no playable audio stems on disk")
                     return source, descriptor
+
+    if export_mode == "multitrack":
+        raise ValueError("Multitrack export requires a multitrack source or at least two audio layers")
     if source.type not in SINGLE_MEDIA_TYPES:
         raise ValueError("Choose one playable audio or video file to export")
     source_path = Path(source.absolute_path).resolve()
@@ -775,8 +1076,21 @@ def _resolve_export_destination_dir(
         project = db.query(models.ProjectItem).filter(models.ProjectItem.id == destination.project_id).first()
         if not project:
             raise ValueError("Project not found")
+        vault = vaults.get_vault(db, project.vault_id)
+        if destination.folder_id is not None:
+            folder = db.query(models.FolderItem).filter(models.FolderItem.id == destination.folder_id).first()
+            if not folder or folder.vault_id != project.vault_id:
+                raise ValueError("Destination folder was not found in the selected project")
+            owning = project_service._find_owning_project(db, folder)
+            if folder.id != project.id and (owning is None or owning.id != project.id):
+                raise ValueError("Destination folder does not belong to the selected project")
+            if getattr(folder, "storage_mode", "managed") != "managed":
+                raise ValueError("Cannot export into an external reference folder")
+            output_dir = Path(folder.absolute_path).resolve()
+            output_dir.mkdir(parents=True, exist_ok=True)
+            return output_dir, vault, folder.id, project
         output_dir = project_service.project_stage_directory(project, "cuts")
-        return output_dir, vaults.get_vault(db, project.vault_id), project.id, project
+        return output_dir, vault, project.id, project
 
     if mode == "external_folder":
         raw_dir = (destination.directory_path or "").strip()
@@ -834,7 +1148,19 @@ def _plan_export_outputs(
     request: schemas.MediaExportRequest,
 ) -> dict[str, Any]:
     media_kind = descriptor["media_kind"]
+    export_mode = getattr(request, "export_mode", "mix")
+    is_virtual = bool(getattr(request, "virtual", False))
     output_format = str(request.output_format or _default_output_format(media_kind)).lower()
+    if is_virtual:
+        if media_kind != "audio":
+            raise ValueError("Virtual cuts are only supported for audio sources")
+        if request.destination.mode == "external_folder":
+            raise ValueError("External folder exports must render real audio files (disable Virtual cut)")
+    if export_mode == "multitrack":
+        if media_kind != "audio" or not descriptor.get("is_multitrack"):
+            raise ValueError("Multitrack export requires a multitrack source or at least two audio layers")
+        if not is_virtual and output_format != "wav":
+            raise ValueError("Multitrack layer export only supports WAV output")
     allowed = VIDEO_OUTPUT_FORMATS if media_kind == "video" else AUDIO_OUTPUT_FORMATS
     if output_format not in allowed:
         raise ValueError(f"Output format '{output_format}' is not supported for {media_kind}")
@@ -866,7 +1192,7 @@ def _plan_export_outputs(
     else:
         base_name = media_editor._clean_name(f"{default_base}_export", "export")
 
-    extension = f".{output_format}"
+    extension = virtual_cut.VIRTUAL_CUT_EXT if is_virtual else ("" if export_mode == "multitrack" else f".{output_format}")
     is_multi = len(segments) > 1 or bool(request.segments)
     plans: list[dict[str, Any]] = []
     for index, segment in enumerate(segments, start=1):
@@ -889,6 +1215,7 @@ def _plan_export_outputs(
         "source": source,
         "descriptor": descriptor,
         "media_kind": media_kind,
+        "export_mode": export_mode,
         "output_format": output_format,
         "segments": segments,
         "output_dir": output_dir,
@@ -920,9 +1247,16 @@ def export_conflicts(db: Session, request: schemas.MediaExportRequest) -> list[d
     return conflicts
 
 
-def _next_export_version_path(db: Session, base_path: Path, reserved: set[str], mode: str) -> Path:
-    stem = base_path.stem or "export"
-    suffix = base_path.suffix
+def _next_export_version_path(
+    db: Session,
+    base_path: Path,
+    reserved: set[str],
+    mode: str,
+    *,
+    is_dir: bool = False,
+) -> Path:
+    stem = base_path.name if is_dir else (base_path.stem or "export")
+    suffix = "" if is_dir else base_path.suffix
     counter = 2
     while True:
         candidate = base_path.with_name(f"{stem}.{counter}{suffix}")
@@ -1176,11 +1510,647 @@ def _render_single_channel_output(
         converted_path.unlink(missing_ok=True)
 
 
+def _render_multitrack_cut_dir(
+    db: Session,
+    descriptor: dict[str, Any],
+    segment: dict[str, Any],
+    target_dir: Path,
+    request: schemas.MediaExportRequest,
+) -> list[dict[str, Any]]:
+    """Slice active layers into a phase-aligned directory with uniform relative normalization."""
+    resolved_layers = _resolve_multitrack_export_layers(descriptor, request)
+    active_layers = [layer for layer in resolved_layers if not layer["muted"]]
+    if not active_layers:
+        raise ValueError("Unmute or solo at least one track before exporting")
+
+    sample_rate = int(descriptor.get("sample_rate") or 44100)
+    start_frame = int(segment["start_frame"])
+    end_frame = int(segment["end_frame"])
+    frame_count = max(1, end_frame - start_frame)
+    start_sec = float(start_frame) / float(sample_rate)
+    end_sec = float(end_frame) / float(sample_rate)
+    global_vol = max(0.0, min(1.0, float(request.volume)))
+    global_gain = (10.0 ** (float(request.pre_gain_db) / 20.0)) * global_vol
+
+    desc_by_id = {int(d["item_id"]): d for d in (descriptor.get("layers") or [])}
+    buffers: list[tuple[dict[str, Any], np.ndarray]] = []
+    max_peak = 0.0
+
+    for layer in active_layers:
+        with sf.SoundFile(str(layer["path"]), "r") as reader:
+            src_sr = int(reader.samplerate)
+            src_ch = int(reader.channels)
+            if src_sr == sample_rate:
+                reader.seek(max(0, min(len(reader), start_frame)))
+                data = reader.read(frame_count, dtype="float32", always_2d=True)
+                if len(data) < frame_count:
+                    padded = np.zeros((frame_count, src_ch), dtype=np.float32)
+                    padded[: len(data)] = data
+                    data = padded
+            else:
+                src_start = max(0, min(len(reader), int(round(start_sec * src_sr))))
+                src_end = max(src_start, min(len(reader), int(round(end_sec * src_sr))))
+                reader.seek(src_start)
+                raw = reader.read(max(0, src_end - src_start), dtype="float32", always_2d=True)
+                data = np.zeros((frame_count, src_ch), dtype=np.float32)
+                if len(raw) > 0:
+                    x_old = np.linspace(0.0, 1.0, num=len(raw), dtype=np.float64)
+                    x_new = np.linspace(0.0, 1.0, num=frame_count, dtype=np.float64)
+                    for ch_idx in range(src_ch):
+                        data[:, ch_idx] = np.interp(x_new, x_old, raw[:, ch_idx]).astype(np.float32)
+
+        gain = float(layer.get("pre_gain_linear", 1.0)) * float(layer.get("volume", 1.0)) * global_gain
+        data = data * gain
+        if data.size:
+            max_peak = max(max_peak, float(np.max(np.abs(data))))
+        buffers.append((layer, data))
+
+    scale = 1.0
+    if bool(request.normalize) and max_peak > 0.0:
+        scale = (10.0 ** (float(request.target_peak_db) / 20.0)) / max_peak
+
+    disk_guard.assert_disk_write_allowed(db, target_dir, reason="media_export_multitrack")
+    target_dir.mkdir(parents=True, exist_ok=True)
+    written: list[dict[str, Any]] = []
+    for idx, (layer, data) in enumerate(buffers, start=1):
+        desc = desc_by_id.get(int(layer["item_id"])) or {}
+        raw_stem = Path(str(desc.get("filename") or layer["path"].name)).stem
+        clean_label = media_editor._clean_name(raw_stem, f"layer_{idx:02d}")
+        out_path = target_dir / f"{idx:02d}_{clean_label}.wav"
+        scaled = np.clip(data * scale, -1.0, 1.0)
+        sf.write(str(out_path), scaled, sample_rate, subtype="PCM_24")
+        written.append({
+            "path": out_path,
+            "source_item_id": int(layer["item_id"]),
+            "label": str(desc.get("label") or raw_stem),
+            "sample_rate": sample_rate,
+            "channels": int(scaled.shape[1]) if scaled.ndim == 2 else 1,
+            "frames": int(scaled.shape[0]),
+            "duration_seconds": float(scaled.shape[0]) / float(sample_rate),
+        })
+    return written
+
+
+def _item_portable_ref(db: Session, item: models.Item) -> tuple[str | None, str | None, str | None]:
+    v = vaults.get_vault(db, item.vault_id) if item.vault_id else None
+    if not v:
+        return None, None, None
+    store = vaults.vault_store(v).resolve()
+    try:
+        uri = portable_paths.to_portable_uri(Path(item.absolute_path).resolve(), vault_store=store)
+    except Exception:
+        uri = str(item.absolute_path)
+    return getattr(v, "vault_uid", None), v.name, uri
+
+
+def _build_cut_origin(
+    db: Session,
+    source: models.Item,
+    descriptor: dict[str, Any],
+    segment: dict[str, Any],
+    request: schemas.MediaExportRequest,
+    export_mode: str,
+) -> dict[str, Any]:
+    src_uid, src_vname, src_uri = _item_portable_ref(db, source)
+    layers_meta: list[dict[str, Any]] = []
+    if descriptor.get("is_multitrack"):
+        req_by_id = {int(l.item_id): l for l in (request.layers or [])}
+        for dlayer in descriptor.get("layers") or []:
+            lid = int(dlayer["item_id"])
+            l_item = crud.get_item(db, lid)
+            l_uid, _, l_uri = _item_portable_ref(db, l_item) if l_item else (None, None, None)
+            rl = req_by_id.get(lid)
+            layers_meta.append({
+                "item_id": lid,
+                "vault_uid": l_uid,
+                "portable_uri": l_uri,
+                "label": str(dlayer.get("label") or Path(str(dlayer.get("filename") or "")).stem),
+                "pre_gain_db": float(rl.pre_gain_db if rl is not None else dlayer.get("pre_gain_db", 0.0)),
+                "volume": float(rl.volume if (rl is not None and rl.volume is not None) else dlayer.get("volume", 1.0)),
+                "muted": bool(rl.muted) if rl is not None else bool(dlayer.get("default_muted", False)),
+            })
+    return {
+        "schema": 1,
+        "export_mode": export_mode,
+        "source_item_id": int(source.id),
+        "source_vault_id": int(source.vault_id) if source.vault_id else None,
+        "source_vault_uid": src_uid,
+        "source_vault_name": src_vname,
+        "source_portable_uri": src_uri,
+        "start_frame": int(segment.get("start_frame") or 0),
+        "end_frame": int(segment.get("end_frame") or 0),
+        "sample_rate": int(descriptor.get("sample_rate") or 48000),
+        "normalize": bool(request.normalize),
+        "target_peak_db": float(request.target_peak_db),
+        "pre_gain_db": float(request.pre_gain_db),
+        "volume": float(request.volume),
+        "output_format": str(request.output_format),
+        "layers": layers_meta,
+    }
+
+
+def _resolve_origin_item(
+    db: Session,
+    item_id: int | None,
+    vault_uid: str | None,
+    portable_uri: str | None,
+) -> tuple[models.Item | None, Path | None, str | None, str | None]:
+    """Resolve an origin item across vaults and portable drive mounts."""
+    if item_id is not None:
+        it = crud.get_item(db, int(item_id))
+        if it and it.type in AUDIO_TYPES:
+            p = Path(it.absolute_path).resolve()
+            if p.is_file():
+                v = vaults.get_vault(db, it.vault_id) if it.vault_id else None
+                return it, p, (v.name if v else None), None
+
+    target_vault = None
+    if vault_uid:
+        target_vault = db.query(models.Vault).filter(models.Vault.vault_uid == vault_uid).first()
+    if target_vault is not None and not portable_vaults.is_vault_online(target_vault):
+        return None, None, target_vault.name, f"Source vault '{target_vault.name}' is offline"
+
+    if target_vault is not None and portable_uri:
+        try:
+            store = vaults.vault_store(target_vault).resolve()
+            resolved = portable_paths.resolve_portable_path(portable_uri, vault_store=store)
+            if resolved and resolved.is_file():
+                matched = db.query(models.Item).filter(models.Item.absolute_path == str(resolved)).first()
+                if matched:
+                    return matched, resolved, target_vault.name, None
+        except Exception:
+            pass
+    return None, None, (target_vault.name if target_vault else None), "Source audio file is missing or its vault is offline"
+
+
+def _resolve_origin_layers(db: Session, origin: dict[str, Any]) -> tuple[list[dict[str, Any]], str | None, str | None]:
+    raw_layers = origin.get("layers") or []
+    resolved: list[dict[str, Any]] = []
+    vname: str | None = origin.get("source_vault_name")
+    if raw_layers:
+        for rl in raw_layers:
+            it, p, found_vname, err = _resolve_origin_item(
+                db, rl.get("item_id"), rl.get("vault_uid"), rl.get("portable_uri")
+            )
+            if err or it is None or p is None:
+                return [], found_vname or vname, err or "A source layer is unavailable"
+            vname = found_vname or vname
+            info = sf.info(str(p))
+            resolved.append({
+                "item": it,
+                "item_id": int(it.id),
+                "path": p,
+                "label": rl.get("label") or _title(it),
+                "filename": p.name,
+                "sample_rate": int(info.samplerate),
+                "channels": int(info.channels),
+                "frames": int(info.frames),
+                "duration_seconds": float(info.duration),
+                "pre_gain_db": float(rl.get("pre_gain_db", 0.0)),
+                "volume": float(rl.get("volume", 1.0)),
+                "muted": bool(rl.get("muted", False)),
+            })
+        return resolved, vname, None
+
+    it, p, found_vname, err = _resolve_origin_item(
+        db, origin.get("source_item_id"), origin.get("source_vault_uid"), origin.get("source_portable_uri")
+    )
+    if err or it is None or p is None:
+        return [], found_vname or vname, err or "Source audio is unavailable"
+    info = sf.info(str(p))
+    return [{
+        "item": it,
+        "item_id": int(it.id),
+        "path": p,
+        "label": _title(it),
+        "filename": p.name,
+        "sample_rate": int(info.samplerate),
+        "channels": int(info.channels),
+        "frames": int(info.frames),
+        "duration_seconds": float(info.duration),
+        "pre_gain_db": float(origin.get("pre_gain_db", 0.0)),
+        "volume": float(origin.get("volume", 1.0)),
+        "muted": False,
+    }], found_vname or vname, None
+
+
+def get_cut_origin_context(db: Session, item_id: int, context_sec: float = 10.0) -> dict[str, Any]:
+    """Return a bounded ±context_sec waveform & playback slice of a cut's original source(s)."""
+    item = crud.get_item(db, item_id)
+    if not item:
+        raise ValueError("Item not found")
+    origin = (getattr(item, "attributes", None) or {}).get("cut_origin")
+    if not isinstance(origin, dict):
+        return {"has_origin": False, "available": False, "item_id": item.id}
+
+    resolved_layers, vname, err = _resolve_origin_layers(db, origin)
+    if err or not resolved_layers:
+        return {
+            "has_origin": True,
+            "available": False,
+            "item_id": item.id,
+            "source_vault_name": vname,
+            "reason": err or "Source unavailable",
+            "cut_origin": origin,
+        }
+
+    sr = int(resolved_layers[0]["sample_rate"])
+    total_frames = min(int(l["frames"]) for l in resolved_layers)
+    s_frame = max(0, min(total_frames, int(origin.get("start_frame") or 0)))
+    e_frame = max(s_frame + 1, min(total_frames, int(origin.get("end_frame") or total_frames)))
+    ctx_f = int(round(max(1.0, min(60.0, float(context_sec))) * sr))
+    ctx_start = max(0, s_frame - ctx_f)
+    ctx_end = min(total_frames, e_frame + ctx_f)
+    ctx_frames = max(1, ctx_end - ctx_start)
+    ctx_dur = ctx_frames / float(sr)
+
+    is_mt = len(resolved_layers) > 1
+    ctx_layers = [
+        {
+            "item_id": l["item_id"],
+            "label": l["label"],
+            "filename": l["filename"],
+            "filepath": str(l["path"]),
+            "type": l["item"].type,
+            "waveform_url": f"/items/{l['item_id']}/waveform?start_frame={ctx_start}&end_frame={ctx_end}",
+            "stream_url": f"/items/{l['item_id']}/slice-stream?start_frame={ctx_start}&end_frame={ctx_end}",
+            "duration_seconds": ctx_dur,
+            "sample_rate": sr,
+            "channels": l["channels"],
+            "frames": ctx_frames,
+            "is_mixdown": False,
+            "default_muted": l["muted"],
+            "pre_gain_db": l["pre_gain_db"],
+            "volume": l["volume"],
+            "muted": l["muted"],
+            "solo": False,
+        }
+        for l in resolved_layers
+    ]
+    primary = ctx_layers[0]
+    context_target = {
+        "id": f"origin:{item.id}:{ctx_start}:{ctx_end}",
+        "item_id": primary["item_id"],
+        "label": f"{_title(item)} (Original Context)",
+        "filename": primary["filename"],
+        "type": "multitrack" if is_mt else primary["type"],
+        "media_kind": "audio",
+        "role": "origin_context",
+        "storage_mode": "external_reference",
+        "is_multitrack": is_mt,
+        "layer_count": len(ctx_layers) if is_mt else 0,
+        "layers": ctx_layers if is_mt else [],
+        "stream_url": None if is_mt else primary["stream_url"],
+        "waveform_url": None if is_mt else primary["waveform_url"],
+        "duration_seconds": ctx_dur,
+        "sample_rate": sr,
+        "channels": max(l["channels"] for l in resolved_layers),
+        "frames": ctx_frames,
+    }
+    return {
+        "has_origin": True,
+        "available": True,
+        "item_id": item.id,
+        "source_vault_name": vname,
+        "context_sec": float(context_sec),
+        "context_start_frame": ctx_start,
+        "context_end_frame": ctx_end,
+        "source_total_frames": total_frames,
+        "selection_start_frame": s_frame - ctx_start,
+        "selection_end_frame": e_frame - ctx_start,
+        "cut_origin": origin,
+        "context_target": context_target,
+    }
+
+
+def recut_item(db: Session, item_id: int, req: schemas.RecutRequest) -> dict[str, Any]:
+    """Re-slice an exported SampleItem or MultitrackItem from its original source stem(s)."""
+    item = crud.get_item(db, item_id)
+    if not item:
+        raise ValueError("Item not found")
+    origin = (getattr(item, "attributes", None) or {}).get("cut_origin")
+    if not isinstance(origin, dict):
+        raise ValueError("This item has no stored cut_origin metadata")
+
+    resolved_layers, vname, err = _resolve_origin_layers(db, origin)
+    if err or not resolved_layers:
+        raise ValueError(err or f"Source vault '{vname or ''}' is offline")
+
+    sr = int(resolved_layers[0]["sample_rate"])
+    common_frames = min(int(l["frames"]) for l in resolved_layers)
+    s_frame = int(req.start_frame)
+    e_frame = int(req.end_frame)
+    if s_frame < 0 or e_frame <= s_frame or e_frame > common_frames:
+        raise ValueError("Recut frame range is outside the available source audio")
+
+    is_mt_origin = len(resolved_layers) > 1
+    export_mode = str(origin.get("export_mode") or ("multitrack" if isinstance(item, models.MultitrackItem) else "mix"))
+    req_layer_map = {int(l.item_id): l for l in (req.layers or [])}
+    merged_layers = [
+        schemas.MediaEditLayer(
+            item_id=l["item_id"],
+            pre_gain_db=float(req_layer_map[l["item_id"]].pre_gain_db if l["item_id"] in req_layer_map else l["pre_gain_db"]),
+            volume=float(
+                req_layer_map[l["item_id"]].volume
+                if (l["item_id"] in req_layer_map and req_layer_map[l["item_id"]].volume is not None)
+                else l["volume"]
+            ),
+            muted=bool(req_layer_map[l["item_id"]].muted if l["item_id"] in req_layer_map else l["muted"]),
+            solo=bool(req_layer_map[l["item_id"]].solo) if l["item_id"] in req_layer_map else False,
+        )
+        for l in resolved_layers
+    ]
+    pre_gain_db = float(req.pre_gain_db if req.pre_gain_db is not None else origin.get("pre_gain_db", 0.0))
+    volume = float(req.volume if req.volume is not None else origin.get("volume", 1.0))
+    normalize = bool(req.normalize if req.normalize is not None else origin.get("normalize", False))
+    target_peak_db = float(req.target_peak_db if req.target_peak_db is not None else origin.get("target_peak_db", -1.0))
+    output_format = str(origin.get("output_format") or "wav").lower()
+
+    owning_proj = project_service._find_owning_project(db, item)
+    if req.mode == "new_version":
+        exp_req = schemas.MediaExportRequest(
+            source_item_id=int(origin.get("source_item_id") or resolved_layers[0]["item_id"]),
+            segments=[schemas.MediaEditSegment(id="cut-01", label=Path(item.absolute_path).stem, start_frame=s_frame, end_frame=e_frame)],
+            layers=merged_layers if is_mt_origin else [],
+            pre_gain_db=pre_gain_db,
+            volume=volume,
+            normalize=normalize,
+            target_peak_db=target_peak_db,
+            output_format=output_format,
+            export_mode=export_mode,
+            destination=schemas.MediaExportDestination(
+                mode="project" if owning_proj else "vault",
+                project_id=owning_proj.id if owning_proj else None,
+                vault_id=item.vault_id,
+                folder_id=item.parent_id if (item.parent_id and item.parent_id != (owning_proj.id if owning_proj else None)) else None,
+                filename=Path(item.absolute_path).stem,
+                existing_output="new_version",
+                set_master=False,
+                link_sources=False,
+            ),
+        )
+        res = export_media(db, exp_req)
+        if res.get("items"):
+            new_id = int(res["items"][0]["id"])
+            ctx_id = owning_proj.id if owning_proj else item.parent_id
+            if ctx_id:
+                reference_service.create_reference(
+                    db,
+                    schemas.ProjectReferenceCreate(
+                        from_item_id=item.id,
+                        to_item_id=new_id,
+                        relation_kind=link_kinds.KIND_VERSION,
+                        visible_in_folder=False,
+                    ),
+                    context_id=ctx_id,
+                    commit=True,
+                )
+        return {"mode": "new_version", "item_id": item.id, "result": res}
+
+    # mode == "replace": atomically re-render in place preserving ID, folder, title, tags, BPM, and derived link
+    segment = {"id": "recut", "label": Path(item.absolute_path).stem, "start_frame": s_frame, "end_frame": e_frame}
+    fake_req = schemas.MediaExportRequest(
+        source_item_id=int(origin.get("source_item_id") or resolved_layers[0]["item_id"]),
+        segments=[schemas.MediaEditSegment(**segment)],
+        layers=merged_layers if is_mt_origin else [],
+        pre_gain_db=pre_gain_db,
+        volume=volume,
+        normalize=normalize,
+        target_peak_db=target_peak_db,
+        output_format=output_format,
+        export_mode=export_mode,
+    )
+    desc_layers = [
+        {
+            "item_id": l["item_id"],
+            "label": l["label"],
+            "filename": l["filename"],
+            "filepath": str(l["path"]),
+            "sample_rate": l["sample_rate"],
+            "channels": l["channels"],
+            "frames": l["frames"],
+            "pre_gain_db": l["pre_gain_db"],
+            "volume": l["volume"],
+            "default_muted": l["muted"],
+        }
+        for l in resolved_layers
+    ]
+    descriptor = {
+        "media_kind": "audio",
+        "is_multitrack": is_mt_origin,
+        "sample_rate": sr,
+        "channels": max(l["channels"] for l in resolved_layers),
+        "frames": common_frames,
+        "layers": desc_layers if is_mt_origin else [],
+    }
+    new_origin = _build_cut_origin(
+        db,
+        crud.get_item(db, int(origin.get("source_item_id") or resolved_layers[0]["item_id"])) or resolved_layers[0]["item"],
+        descriptor,
+        segment,
+        fake_req,
+        export_mode,
+    )
+
+    target_path = Path(item.absolute_path).resolve()
+    if _is_virtual_cut_item(item):
+        v_store_res = _vault_store_resolver_for_db(db)
+        layer_specs_for_norm = (
+            [
+                {
+                    "portable_uri": l.get("portable_uri"),
+                    "vault_uid": l.get("vault_uid"),
+                    "filepath": str(l["path"]),
+                    "label": l.get("label"),
+                    "pre_gain_db": l["pre_gain_db"],
+                    "volume": l["volume"],
+                    "muted": l["muted"],
+                    "solo": False,
+                }
+                for l in new_origin["layers"]
+            ]
+            if new_origin.get("layers")
+            else [
+                {
+                    "portable_uri": new_origin.get("source_portable_uri"),
+                    "vault_uid": new_origin.get("source_vault_uid"),
+                    "filepath": str(resolved_layers[0]["path"]),
+                    "label": _title(resolved_layers[0]["item"]),
+                    "pre_gain_db": 0.0,
+                    "volume": 1.0,
+                    "muted": False,
+                    "solo": False,
+                }
+            ]
+        )
+        # Attach resolved filepaths for measurement
+        for idx_l, ls in enumerate(layer_specs_for_norm):
+            if idx_l < len(resolved_layers):
+                ls["filepath"] = str(resolved_layers[idx_l]["path"])
+        norm_db, meas_sr, meas_ch = virtual_cut.measure_cut_norm_gain_db(
+            layer_specs_for_norm,
+            s_frame,
+            e_frame,
+            normalize=normalize,
+            target_peak_db=target_peak_db,
+            export_mode=export_mode,
+            pre_gain_db=pre_gain_db,
+            volume=volume,
+            vault_store_for_uid=v_store_res,
+        )
+        dur_sec = float(e_frame - s_frame) / float(max(1, meas_sr))
+        new_origin.update({
+            "kind": virtual_cut.VIRTUAL_CUT_KIND,
+            "sample_rate": int(meas_sr),
+            "channels": int(meas_ch),
+            "duration_seconds": dur_sec,
+            "norm_gain_db": norm_db,
+        })
+        virtual_cut.write_cut_file(target_path, new_origin)
+        item.size_bytes = target_path.stat().st_size
+        item.file_hash = integrity.calculate_file_hash(str(target_path))
+        if isinstance(item, models.MultitrackItem):
+            item.stems_json = json.dumps([
+                {
+                    "filename": str(l.get("label") or f"layer_{idx_l + 1:02d}"),
+                    "relative_path": f"layer_{idx_l + 1:02d}",
+                    "absolute_path": str(target_path),
+                    "duration_seconds": dur_sec,
+                    "sample_rate": int(meas_sr),
+                    "channels": 1,
+                    "frames": int(e_frame - s_frame),
+                    "stem_type": str(l.get("label") or f"layer_{idx_l + 1:02d}"),
+                }
+                for idx_l, l in enumerate(new_origin.get("layers") or [])
+            ])
+        attrs = dict(item.attributes or {})
+        analysis = dict(attrs.get("analysis") or {})
+        analysis["duration_seconds"] = dur_sec
+        attrs["analysis"] = analysis
+        attrs["virtual_cut"] = True
+        attrs["cut_origin"] = new_origin
+        item.attributes = attrs
+        db.commit()
+    elif export_mode == "multitrack" and isinstance(item, models.MultitrackItem):
+        tmp_dir = target_path.parent / f".gaia-recut-{item.id}-{uuid.uuid4().hex}"
+        backup_dir = target_path.parent / f".gaia-recut-backup-{item.id}-{uuid.uuid4().hex}"
+        swapped = False
+        try:
+            written = _render_multitrack_cut_dir(db, descriptor, segment, tmp_dir, fake_req)
+            if target_path.exists():
+                target_path.replace(backup_dir)
+            tmp_dir.replace(target_path)
+            swapped = True
+            # Remap written paths to final target_path
+            final_written = []
+            for w in written:
+                fp = target_path / w["path"].name
+                final_written.append({**w, "path": fp})
+
+            existing_children = {
+                Path(c.absolute_path).name: c
+                for c in db.query(models.Item).filter(models.Item.parent_id == item.id).all()
+            }
+            kept_names = set()
+            for w in final_written:
+                fname = w["path"].name
+                kept_names.add(fname)
+                ch_schema, ch_tags = media_editor._artifact_schema(w["path"], item.vault_id, item.id, "sample")
+                ch = existing_children.get(fname)
+                if ch is not None:
+                    ch.absolute_path = str(w["path"].resolve())
+                    ch.file_hash = ch_schema.file_hash
+                    ch.size_bytes = ch_schema.size_bytes
+                    ch.mime_type = ch_schema.mime_type
+                    ch.attributes = dict(ch_schema.attributes or {})
+                else:
+                    new_ch = crud.create_item(db, ch_schema, commit=False)
+                    if ch_tags:
+                        crud.set_item_tags(db, new_ch.id, ch_tags, commit=False)
+            for fname, old_ch in existing_children.items():
+                if fname not in kept_names:
+                    db.delete(old_ch)
+
+            item.stems_json = json.dumps([
+                {
+                    "filename": w["path"].name,
+                    "relative_path": w["path"].name,
+                    "absolute_path": str(w["path"].resolve()),
+                    "duration_seconds": w["duration_seconds"],
+                    "sample_rate": w["sample_rate"],
+                    "channels": w["channels"],
+                    "frames": w["frames"],
+                    "stem_type": w["label"],
+                }
+                for w in final_written
+            ])
+            item.is_valid_length = True
+            item.length_variance = 0.0
+            attrs = dict(item.attributes or {})
+            attrs["cut_origin"] = new_origin
+            item.attributes = attrs
+            db.commit()
+            shutil.rmtree(backup_dir, ignore_errors=True)
+        except Exception:
+            db.rollback()
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            if swapped and backup_dir.exists():
+                shutil.rmtree(target_path, ignore_errors=True)
+                backup_dir.replace(target_path)
+            raise
+    else:
+        tmp_path = target_path.parent / f".gaia-recut-{item.id}-{uuid.uuid4().hex}{target_path.suffix}"
+        backup_path = target_path.parent / f".gaia-recut-backup-{item.id}-{uuid.uuid4().hex}{target_path.suffix}"
+        replaced = False
+        try:
+            _render_single_channel_output(resolved_layers[0]["item"], descriptor, segment, tmp_path, fake_req)
+            try:
+                os.link(target_path, backup_path)
+            except OSError:
+                shutil.copy2(target_path, backup_path)
+            os.replace(tmp_path, target_path)
+            replaced = True
+            info = sf.info(str(target_path))
+            item.size_bytes = target_path.stat().st_size
+            item.file_hash = integrity.calculate_file_hash(str(target_path))
+            attrs = dict(item.attributes or {})
+            analysis = dict(attrs.get("analysis") or {})
+            analysis["duration_seconds"] = float(info.duration)
+            attrs["analysis"] = analysis
+            attrs["cut_origin"] = new_origin
+            item.attributes = attrs
+            db.commit()
+            backup_path.unlink(missing_ok=True)
+        except Exception:
+            db.rollback()
+            tmp_path.unlink(missing_ok=True)
+            if replaced and backup_path.exists():
+                os.replace(backup_path, target_path)
+            else:
+                backup_path.unlink(missing_ok=True)
+            raise
+
+    db.refresh(item)
+    if owning_proj is not None:
+        try:
+            project_service.sync_project_manifest(db, owning_proj.id)
+        except Exception:
+            db.rollback()
+    try:
+        portable_vaults.sync_after_mutation(db, item.vault_id)
+    except Exception:
+        pass
+    return {"mode": "replace", "item_id": item.id, "item": crud.item_summary(item), "cut_origin": new_origin}
+
+
 def export_media(db: Session, request: schemas.MediaExportRequest) -> dict[str, Any]:
     """Non-destructively export audio or video cuts to a Vault folder, external disk path, or Project."""
     source, descriptor = _resolve_export_source(db, request)
     planned = _plan_export_outputs(db, source, descriptor, request)
     mode = request.destination.mode
+    export_mode = planned["export_mode"]
+    is_mt_export = export_mode == "multitrack"
+    is_virtual = bool(getattr(request, "virtual", False))
     policy = request.destination.existing_output
     vault = planned["vault"]
     project = planned["project"]
@@ -1195,7 +2165,7 @@ def export_media(db: Session, request: schemas.MediaExportRequest) -> dict[str, 
         exists = key in reserved or _path_exists_for_mode(db, base_path, mode)
         if exists:
             if policy == "new_version":
-                final_path = _next_export_version_path(db, base_path, reserved, mode)
+                final_path = _next_export_version_path(db, base_path, reserved, mode, is_dir=(is_mt_export and not is_virtual))
             else:
                 raise ValueError(f"{base_path.name} already exists. Choose a new name or New version.")
         else:
@@ -1211,9 +2181,267 @@ def export_media(db: Session, request: schemas.MediaExportRequest) -> dict[str, 
 
     try:
         if mode == "project" and project is not None:
-            media_editor._ensure_project_source_link(db, project, source)
+            if not is_mt_export and request.destination.link_sources:
+                media_editor._ensure_project_source_link(db, project, source)
 
+        v_store_res = _vault_store_resolver_for_db(db) if is_virtual else None
         for index, (segment, out_path) in enumerate(resolved_plans, start=1):
+            if is_virtual:
+                disk_guard.assert_disk_write_allowed(db, out_path, reason="virtual_cut_export")
+                cut_origin = _build_cut_origin(db, source, descriptor, segment, request, export_mode)
+                s_f = int(segment.get("start_frame") or 0)
+                e_f = int(segment.get("end_frame") or 0)
+                if descriptor.get("is_multitrack") and cut_origin.get("layers"):
+                    desc_by_id = {int(d["item_id"]): d for d in (descriptor.get("layers") or [])}
+                    req_by_id = {int(l.item_id): l for l in (request.layers or [])}
+                    layer_specs = [
+                        {
+                            "portable_uri": l.get("portable_uri"),
+                            "vault_uid": l.get("vault_uid"),
+                            "filepath": (desc_by_id.get(int(l["item_id"])) or {}).get("filepath"),
+                            "label": l.get("label"),
+                            "pre_gain_db": l["pre_gain_db"],
+                            "volume": l["volume"],
+                            "muted": l["muted"],
+                            "solo": bool(req_by_id[int(l["item_id"])].solo) if int(l["item_id"]) in req_by_id else False,
+                        }
+                        for l in cut_origin["layers"]
+                    ]
+                else:
+                    layer_specs = [
+                        {
+                            "portable_uri": cut_origin.get("source_portable_uri"),
+                            "vault_uid": cut_origin.get("source_vault_uid"),
+                            "filepath": str(source.absolute_path),
+                            "label": _title(source),
+                            "pre_gain_db": 0.0,
+                            "volume": 1.0,
+                            "muted": False,
+                            "solo": False,
+                        }
+                    ]
+                norm_db, meas_sr, meas_ch = virtual_cut.measure_cut_norm_gain_db(
+                    layer_specs,
+                    s_f,
+                    e_f,
+                    normalize=bool(request.normalize),
+                    target_peak_db=float(request.target_peak_db),
+                    export_mode=export_mode,
+                    pre_gain_db=float(request.pre_gain_db),
+                    volume=float(request.volume),
+                    vault_store_for_uid=v_store_res,
+                )
+                dur_sec = float(e_f - s_f) / float(max(1, meas_sr))
+                cut_origin.update({
+                    "kind": virtual_cut.VIRTUAL_CUT_KIND,
+                    "sample_rate": int(meas_sr),
+                    "channels": int(meas_ch),
+                    "duration_seconds": dur_sec,
+                    "norm_gain_db": norm_db,
+                })
+                virtual_cut.write_cut_file(out_path, cut_origin)
+                created_paths.append(out_path)
+                exported_paths.append(str(out_path.resolve()))
+
+                target_parent_id = parent_id if (mode == "project" and parent_id is not None) else (project.id if (mode == "project" and project is not None) else parent_id)
+                folder_label = None
+                if mode == "project" and project is not None and target_parent_id != project.id:
+                    pf_item = db.query(models.FolderItem).filter(models.FolderItem.id == target_parent_id).first()
+                    if pf_item is not None:
+                        folder_label = project_service._folder_label(pf_item, project)
+
+                file_hash = integrity.calculate_file_hash(str(out_path))
+                size_bytes = out_path.stat().st_size
+                cut_label = str(segment.get("label") or out_path.stem)
+                common_attrs = {
+                    "virtual_cut": True,
+                    "is_folder": False,
+                    "stage": "cut",
+                    "cut_label": cut_label,
+                    "export_mode": export_mode,
+                    "cut_origin": cut_origin,
+                    "analysis": {"duration_seconds": dur_sec},
+                }
+
+                if is_mt_export:
+                    stems = [
+                        schemas.StemInfo(
+                            filename=str(l.get("label") or f"layer_{idx_l + 1:02d}"),
+                            relative_path=f"layer_{idx_l + 1:02d}",
+                            absolute_path=str(out_path.resolve()),
+                            duration_seconds=dur_sec,
+                            sample_rate=int(meas_sr),
+                            channels=1,
+                            frames=max(0, e_f - s_f),
+                            stem_type=str(l.get("label") or f"layer_{idx_l + 1:02d}"),
+                        )
+                        for idx_l, l in enumerate(cut_origin.get("layers") or [])
+                    ]
+                    mt_schema = schemas.MultitrackItemCreate(
+                        absolute_path=str(out_path.resolve()),
+                        vault_id=vault.id,
+                        parent_id=target_parent_id,
+                        title=cut_label,
+                        file_hash=file_hash,
+                        size_bytes=size_bytes,
+                        mime_type=virtual_cut.VIRTUAL_CUT_MIME,
+                        source_kind="managed",
+                        source_path=str(out_path.resolve()),
+                        stems=stems,
+                        is_valid_length=True,
+                        length_variance=0.0,
+                        contents=[],
+                        warnings=[],
+                        attributes=common_attrs,
+                    )
+                    artifact = crud.create_item(db, mt_schema, commit=False)
+                else:
+                    sample_schema = schemas.SampleItemCreate(
+                        absolute_path=str(out_path.resolve()),
+                        vault_id=vault.id,
+                        parent_id=target_parent_id,
+                        title=cut_label,
+                        file_hash=file_hash,
+                        size_bytes=size_bytes,
+                        mime_type=virtual_cut.VIRTUAL_CUT_MIME,
+                        is_loop=False,
+                        attributes=common_attrs,
+                    )
+                    artifact = crud.create_item(db, sample_schema, commit=False)
+
+                if mode == "project" and project is not None:
+                    ref_from_item = source
+                    if is_mt_export and cut_origin.get("layers"):
+                        src_items_for_links: list[models.Item] = []
+                        for l in cut_origin["layers"]:
+                            src_layer = crud.get_item(db, int(l["item_id"]))
+                            if src_layer is not None:
+                                if request.destination.link_sources:
+                                    media_editor._ensure_project_source_link(db, project, src_layer)
+                                src_items_for_links.append(src_layer)
+                        if isinstance(source, models.ProjectItem) and src_items_for_links:
+                            ref_from_item = src_items_for_links[0]
+                    if ref_from_item.id != artifact.id:
+                        ref_base_attrs = {"stage": "cut"}
+                        if folder_label:
+                            ref_base_attrs["folder"] = folder_label
+                        canonical_kind, visible, ref_attrs = link_kinds.normalize_kind_and_defaults(
+                            link_kinds.ROLE_DERIVED,
+                            attributes=ref_base_attrs,
+                            default_kind=link_kinds.KIND_LINK,
+                        )
+                        reference_service.create_reference(
+                            db,
+                            schemas.ProjectReferenceCreate(
+                                from_item_id=ref_from_item.id,
+                                to_item_id=artifact.id,
+                                relation_kind=canonical_kind,
+                                visible_in_folder=visible,
+                                revision_label="CUT",
+                                is_master=bool(request.destination.set_master and index == 1),
+                                attributes=ref_attrs,
+                            ),
+                            context_id=project.id,
+                            commit=False,
+                        )
+                items_out.append(artifact)
+                continue
+
+            if is_mt_export:
+                written_layers = _render_multitrack_cut_dir(db, descriptor, segment, out_path, request)
+                created_paths.append(out_path)
+                exported_paths.append(str(out_path.resolve()))
+                if mode == "external_folder":
+                    continue
+
+                mt_parent_id = parent_id if (mode == "project" and parent_id is not None) else (project.id if (mode == "project" and project is not None) else parent_id)
+                mt_folder_label = None
+                if mode == "project" and project is not None and mt_parent_id != project.id:
+                    mt_folder_item = db.query(models.FolderItem).filter(models.FolderItem.id == mt_parent_id).first()
+                    if mt_folder_item is not None:
+                        mt_folder_label = project_service._folder_label(mt_folder_item, project)
+                cut_origin = _build_cut_origin(db, source, descriptor, segment, request, export_mode)
+                stems = [
+                    schemas.StemInfo(
+                        filename=w["path"].name,
+                        relative_path=w["path"].name,
+                        absolute_path=str(w["path"].resolve()),
+                        duration_seconds=w["duration_seconds"],
+                        sample_rate=w["sample_rate"],
+                        channels=w["channels"],
+                        frames=w["frames"],
+                        stem_type=w["label"],
+                    )
+                    for w in written_layers
+                ]
+                mt_schema = schemas.MultitrackItemCreate(
+                    absolute_path=str(out_path.resolve()),
+                    vault_id=vault.id,
+                    parent_id=mt_parent_id,
+                    title=out_path.name,
+                    source_kind="managed",
+                    source_path=str(out_path.resolve()),
+                    stems=stems,
+                    is_valid_length=True,
+                    length_variance=0.0,
+                    contents=[],
+                    warnings=[],
+                    attributes={
+                        "is_folder": True,
+                        "stage": "cut",
+                        "cut_label": str(segment.get("label") or out_path.name),
+                        "export_mode": "multitrack",
+                        "cut_origin": cut_origin,
+                    },
+                )
+                mt_item = crud.create_item(db, mt_schema, commit=False)
+                for w in written_layers:
+                    child_schema, child_tags = media_editor._artifact_schema(
+                        w["path"], vault.id, mt_item.id, "sample"
+                    )
+                    child_item = crud.create_item(db, child_schema, commit=False)
+                    if child_tags:
+                        crud.set_item_tags(db, child_item.id, child_tags, commit=False)
+
+                if mode == "project" and project is not None:
+                    src_items_for_links: list[models.Item] = []
+                    for w in written_layers:
+                        src_layer = crud.get_item(db, w["source_item_id"])
+                        if src_layer is not None:
+                            if request.destination.link_sources:
+                                media_editor._ensure_project_source_link(db, project, src_layer)
+                            src_items_for_links.append(src_layer)
+                    ref_from_item = (
+                        source
+                        if not isinstance(source, models.ProjectItem)
+                        else (src_items_for_links[0] if src_items_for_links else source)
+                    )
+                    if ref_from_item.id != mt_item.id:
+                        ref_base_attrs = {"stage": "cut"}
+                        if mt_folder_label:
+                            ref_base_attrs["folder"] = mt_folder_label
+                        canonical_kind, visible, ref_attrs = link_kinds.normalize_kind_and_defaults(
+                            link_kinds.ROLE_DERIVED,
+                            attributes=ref_base_attrs,
+                            default_kind=link_kinds.KIND_LINK,
+                        )
+                        reference_service.create_reference(
+                            db,
+                            schemas.ProjectReferenceCreate(
+                                from_item_id=ref_from_item.id,
+                                to_item_id=mt_item.id,
+                                relation_kind=canonical_kind,
+                                visible_in_folder=visible,
+                                revision_label="CUT",
+                                is_master=bool(request.destination.set_master and index == 1),
+                                attributes=ref_attrs,
+                            ),
+                            context_id=project.id,
+                            commit=False,
+                        )
+                items_out.append(mt_item)
+                continue
+
             rendered = _render_single_channel_output(source, descriptor, segment, out_path, request)
             created_paths.append(rendered)
             exported_paths.append(str(rendered.resolve()))
@@ -1222,12 +2450,19 @@ def export_media(db: Session, request: schemas.MediaExportRequest) -> dict[str, 
                 # External disk exports are deliberately NOT registered in GAIA DB.
                 continue
 
+            cut_origin = _build_cut_origin(db, source, descriptor, segment, request, export_mode)
             if mode == "project" and project is not None:
                 target_type = (
                     "video"
                     if media_kind == "video"
                     else ("sample" if len(resolved_plans) > 1 else (source.type if source.type in AUDIO_TYPES else "audio"))
                 )
+                proj_parent_id = parent_id if parent_id is not None else project.id
+                proj_folder_label = None
+                if proj_parent_id != project.id:
+                    pf_item = db.query(models.FolderItem).filter(models.FolderItem.id == proj_parent_id).first()
+                    if pf_item is not None:
+                        proj_folder_label = project_service._folder_label(pf_item, project)
                 artifact, _ = media_editor._register_project_artifact(
                     db,
                     project,
@@ -1239,6 +2474,9 @@ def export_media(db: Session, request: schemas.MediaExportRequest) -> dict[str, 
                     "CUT",
                     bool(request.destination.set_master and index == 1),
                     replace_existing=False,
+                    parent_id=proj_parent_id,
+                    folder_label=proj_folder_label,
+                    extra_attributes={"cut_origin": cut_origin},
                 )
                 items_out.append(artifact)
             elif mode == "vault" and vault is not None:
@@ -1248,6 +2486,9 @@ def export_media(db: Session, request: schemas.MediaExportRequest) -> dict[str, 
                     else ("sample" if len(resolved_plans) > 1 else (source.type if source.type in AUDIO_TYPES else "audio"))
                 )
                 schema, tags = media_editor._artifact_schema(rendered, vault.id, parent_id, target_type)
+                merged_attrs = dict(getattr(schema, "attributes", {}) or {})
+                merged_attrs["cut_origin"] = cut_origin
+                schema.attributes = merged_attrs
                 artifact = crud.create_item(db, schema, commit=False)
                 if tags:
                     crud.set_item_tags(db, artifact.id, tags, commit=False)
@@ -1258,7 +2499,10 @@ def export_media(db: Session, request: schemas.MediaExportRequest) -> dict[str, 
     except Exception:
         db.rollback()
         for p in created_paths:
-            p.unlink(missing_ok=True)
+            if p.is_dir():
+                shutil.rmtree(p, ignore_errors=True)
+            else:
+                p.unlink(missing_ok=True)
         raise
 
     warnings: list[str] = []
@@ -1268,15 +2512,284 @@ def export_media(db: Session, request: schemas.MediaExportRequest) -> dict[str, 
         except Exception as exc:
             db.rollback()
             warnings.append(f"Project manifest could not be refreshed: {exc}")
+    if mode != "external_folder" and vault is not None:
+        try:
+            portable_vaults.sync_after_mutation(db, vault.id)
+        except Exception as exc:
+            warnings.append(f"Portable vault manifest could not be refreshed: {exc}")
 
     return {
         "mode": mode,
+        "export_mode": export_mode,
+        "virtual": is_virtual,
         "project_id": project.id if project else None,
         "vault_id": vault.id if vault else None,
         "registered": mode != "external_folder",
         "exported_paths": exported_paths,
         "items": [crud.item_summary(item) for item in items_out],
         "warnings": warnings,
+    }
+
+
+def _collect_virtual_cut_descendants(db: Session, item_ids: list[int], *, recursive: bool = False) -> list[models.Item]:
+    results: list[models.Item] = []
+    seen: set[int] = set()
+    stack = [int(i) for i in item_ids]
+    while stack:
+        iid = stack.pop(0)
+        if iid in seen:
+            continue
+        seen.add(iid)
+        it = crud.get_item(db, iid)
+        if not it:
+            continue
+        if _is_virtual_cut_item(it):
+            results.append(it)
+            continue
+        if recursive and isinstance(it, models.FolderItem):
+            children = db.query(models.Item.id).filter(models.Item.parent_id == it.id).order_by(models.Item.id.asc()).all()
+            for (cid,) in children:
+                if int(cid) not in seen:
+                    stack.append(int(cid))
+    return results
+
+
+def materialize_item(
+    db: Session,
+    item_id: int,
+    *,
+    output_format: str = "wav",
+    sync_sidecars: bool = True,
+) -> dict[str, Any]:
+    """Render a virtual `.gcut` item into real WAV / multitrack WAV folder in place, preserving ID & metadata."""
+    item = crud.get_item(db, int(item_id))
+    if not item:
+        raise ValueError("Item not found")
+    if not _is_virtual_cut_item(item):
+        raise ValueError(f"'{_title(item)}' is not a virtual cut")
+
+    old_gcut = Path(item.absolute_path).resolve()
+    attrs = dict(item.attributes or {})
+    origin = dict(attrs.get("cut_origin") or {})
+    if old_gcut.is_file():
+        origin = {**origin, **virtual_cut.read_cut_file(old_gcut)}
+
+    owning_proj = project_service._find_owning_project(db, item)
+    # Merge any saved SimpleMediaEditor session edits for this item
+    t_state = None
+    if owning_proj is not None:
+        stored = project_manifest.read_project_session(owning_proj)
+        if isinstance(stored, dict) and stored.get("engine") == "simple_media":
+            cand = ((stored.get("data") or {}).get("targets") or {}).get(f"item:{item.id}")
+            if isinstance(cand, dict):
+                t_state = cand
+
+    resolved_layers, vname, err = _resolve_origin_layers(db, origin)
+    if err or not resolved_layers:
+        raise ValueError(err or f"Source vault '{vname or ''}' is offline")
+
+    base_start = int(origin.get("start_frame") or 0)
+    base_end = int(origin.get("end_frame") or base_start)
+    base_frames = max(1, base_end - base_start)
+    s_frame, e_frame = base_start, base_end
+    if t_state:
+        ts_start = t_state.get("main_start_frame")
+        ts_end = t_state.get("main_end_frame")
+        if ts_start is not None or ts_end is not None:
+            rel_s = max(0, min(base_frames - 1, int(ts_start or 0)))
+            rel_e = max(rel_s + 1, min(base_frames, int(base_frames if ts_end is None else ts_end)))
+            s_frame = base_start + rel_s
+            e_frame = base_start + rel_e
+
+    is_mt = isinstance(item, models.MultitrackItem) or (str(origin.get("export_mode") or "") == "multitrack" and len(resolved_layers) > 1)
+    eff_fmt = "wav" if is_mt else str(output_format or origin.get("output_format") or "wav").lower()
+    if eff_fmt not in AUDIO_OUTPUT_FORMATS:
+        eff_fmt = "wav"
+
+    t_layers_map = {
+        int(l["item_id"]): l
+        for l in ((t_state or {}).get("layers") or [])
+        if isinstance(l, dict) and l.get("item_id") is not None
+    }
+    req_layers = [
+        schemas.MediaEditLayer(
+            item_id=l["item_id"],
+            pre_gain_db=float(t_layers_map[l["item_id"]].get("pre_gain_db", l["pre_gain_db"]) if l["item_id"] in t_layers_map else l["pre_gain_db"]),
+            volume=float(
+                t_layers_map[l["item_id"]].get("volume", l["volume"])
+                if (l["item_id"] in t_layers_map and t_layers_map[l["item_id"]].get("volume") is not None)
+                else l["volume"]
+            ),
+            muted=bool(t_layers_map[l["item_id"]].get("muted", l["muted"]) if l["item_id"] in t_layers_map else l["muted"]),
+            solo=bool(t_layers_map[l["item_id"]].get("solo", False) if l["item_id"] in t_layers_map else False),
+        )
+        for l in resolved_layers
+    ]
+    pre_gain_db = float((t_state or {}).get("pre_gain_db", origin.get("pre_gain_db", 0.0)))
+    volume = float((t_state or {}).get("volume", origin.get("volume", 1.0)))
+    normalize = bool(origin.get("normalize", False))
+    target_peak_db = float(origin.get("target_peak_db", -1.0))
+
+    segment = {"id": "materialize", "label": old_gcut.stem, "start_frame": s_frame, "end_frame": e_frame}
+    fake_req = schemas.MediaExportRequest(
+        source_item_id=int(origin.get("source_item_id") or resolved_layers[0]["item_id"]),
+        segments=[schemas.MediaEditSegment(**segment)],
+        layers=req_layers if is_mt else [],
+        pre_gain_db=pre_gain_db,
+        volume=volume,
+        normalize=normalize,
+        target_peak_db=target_peak_db,
+        output_format=eff_fmt,
+        export_mode="multitrack" if is_mt else "mix",
+    )
+    desc_layers = [
+        {
+            "item_id": l["item_id"],
+            "label": l["label"],
+            "filename": l["filename"],
+            "filepath": str(l["path"]),
+            "sample_rate": l["sample_rate"],
+            "channels": l["channels"],
+            "frames": l["frames"],
+            "pre_gain_db": l["pre_gain_db"],
+            "volume": l["volume"],
+            "default_muted": l["muted"],
+        }
+        for l in resolved_layers
+    ]
+    descriptor = {
+        "media_kind": "audio",
+        "is_multitrack": len(resolved_layers) > 1,
+        "sample_rate": resolved_layers[0]["sample_rate"],
+        "channels": max(l["channels"] for l in resolved_layers),
+        "frames": min(l["frames"] for l in resolved_layers),
+        "layers": desc_layers if len(resolved_layers) > 1 else [],
+    }
+
+    src_item = crud.get_item(db, int(origin.get("source_item_id") or resolved_layers[0]["item_id"])) or resolved_layers[0]["item"]
+    new_origin = _build_cut_origin(db, src_item, descriptor, segment, fake_req, "multitrack" if is_mt else "mix")
+
+    if is_mt and isinstance(item, models.MultitrackItem):
+        target_dir = (old_gcut.parent / old_gcut.stem).resolve()
+        disk_guard.assert_disk_write_allowed(db, target_dir, reason="materialize_virtual_cut")
+        written = _render_multitrack_cut_dir(db, descriptor, segment, target_dir, fake_req)
+        try:
+            item.absolute_path = str(target_dir)
+            item.mime_type = None
+            item.size_bytes = sum(w["path"].stat().st_size for w in written)
+            item.file_hash = None
+            item.stems_json = json.dumps([
+                {
+                    "filename": w["path"].name,
+                    "relative_path": w["path"].name,
+                    "absolute_path": str(w["path"].resolve()),
+                    "duration_seconds": w["duration_seconds"],
+                    "sample_rate": w["sample_rate"],
+                    "channels": w["channels"],
+                    "frames": w["frames"],
+                    "stem_type": w["label"],
+                }
+                for w in written
+            ])
+            item.is_valid_length = True
+            item.length_variance = 0.0
+            attrs["virtual_cut"] = False
+            attrs["is_folder"] = True
+            attrs["cut_origin"] = new_origin
+            item.attributes = attrs
+            for w in written:
+                ch_schema, ch_tags = media_editor._artifact_schema(w["path"], item.vault_id, item.id, "sample")
+                ch_item = crud.create_item(db, ch_schema, commit=False)
+                if ch_tags:
+                    crud.set_item_tags(db, ch_item.id, ch_tags, commit=False)
+            db.commit()
+        except Exception:
+            db.rollback()
+            shutil.rmtree(target_dir, ignore_errors=True)
+            raise
+    else:
+        target_file = (old_gcut.parent / f"{old_gcut.stem}.{eff_fmt}").resolve()
+        disk_guard.assert_disk_write_allowed(db, target_file, reason="materialize_virtual_cut")
+        rendered = _render_single_channel_output(resolved_layers[0]["item"], descriptor, segment, target_file, fake_req)
+        try:
+            info = sf.info(str(rendered))
+            item.absolute_path = str(rendered.resolve())
+            item.size_bytes = rendered.stat().st_size
+            item.file_hash = integrity.calculate_file_hash(str(rendered))
+            item.mime_type = "audio/mpeg" if eff_fmt == "mp3" else "audio/wav"
+            analysis = dict(attrs.get("analysis") or {})
+            analysis["duration_seconds"] = float(info.duration)
+            attrs["analysis"] = analysis
+            attrs["virtual_cut"] = False
+            attrs["is_folder"] = False
+            attrs["cut_origin"] = new_origin
+            item.attributes = attrs
+            db.commit()
+        except Exception:
+            db.rollback()
+            rendered.unlink(missing_ok=True)
+            raise
+
+    old_gcut.unlink(missing_ok=True)
+    virtual_cut.invalidate_cut_cache(old_gcut)
+    db.refresh(item)
+    if sync_sidecars:
+        if owning_proj is not None:
+            try:
+                project_service.sync_project_manifest(db, owning_proj.id)
+            except Exception:
+                db.rollback()
+        try:
+            portable_vaults.sync_after_mutation(db, item.vault_id)
+        except Exception:
+            pass
+    return {"item_id": item.id, "path": item.absolute_path, "item": crud.item_summary(item)}
+
+
+def materialize_items(
+    db: Session,
+    item_ids: list[int],
+    *,
+    recursive: bool = False,
+    output_format: str = "wav",
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    targets = _collect_virtual_cut_descendants(db, item_ids, recursive=recursive)
+    if dry_run:
+        return {
+            "dry_run": True,
+            "count": len(targets),
+            "items": [{"id": t.id, "title": _title(t), "type": t.type, "path": t.absolute_path} for t in targets],
+        }
+    results = []
+    errors = []
+    touched_projects: set[int] = set()
+    touched_vaults: set[int] = set()
+    for t in targets:
+        try:
+            proj = project_service._find_owning_project(db, t)
+            if proj is not None:
+                touched_projects.add(proj.id)
+            touched_vaults.add(t.vault_id)
+            results.append(materialize_item(db, t.id, output_format=output_format, sync_sidecars=False))
+        except Exception as exc:
+            errors.append({"item_id": t.id, "title": _title(t), "error": str(exc)})
+    for pid in sorted(touched_projects):
+        try:
+            project_service.sync_project_manifest(db, pid)
+        except Exception:
+            db.rollback()
+    for vid in sorted(touched_vaults):
+        try:
+            portable_vaults.sync_after_mutation(db, vid)
+        except Exception:
+            pass
+    return {
+        "dry_run": False,
+        "count": len(results),
+        "failed": len(errors),
+        "results": results,
+        "errors": errors,
     }
 
 

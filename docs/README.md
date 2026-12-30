@@ -1,6 +1,6 @@
 # SIN + GAIA Documentation
 
-**SIN** is the visual audio-node workspace and composition editor; **GAIA** is the standalone library manager that imports, indexes, previews, and organizes your audio vaults. Together they form one workflow—and SIN starter patches also support loading local audio samples directly onto nodes without a GAIA connection.
+**SIN** (`:8000`) is the visual audio-node workspace and DSP/ML rendering engine; **GAIA** (`:8001`) is the standalone library manager that imports, indexes, previews, and organizes audio vaults. SIN nodes also accept local audio files directly without a GAIA connection.
 
 ---
 
@@ -8,22 +8,21 @@
 
 | Section | Purpose | Start Here |
 | :--- | :--- | :--- |
-| **Beginner First Start Guide** | Linear 6-step workshop pairing short lessons with 4 progressive starter patches *(Phase 2)*. | [Start the Guide](./start/README.md) |
-| **GAIA Library Guide** | Managing vaults, mirrored folders, metadata analysis, playlists, and projects. | [GAIA Guide](./gaia/README.md) |
-| **SIN Node Editor Reference** | Tab-by-tab Node Reference, Field Operators & Pseudo-Language, and Shortcuts & UI. | [SIN Reference](./sin/README.md) |
+| **Beginner First Start Guide** | 6-step hands-on workshop from launch to beat variations and WAV export. | [Start the Guide](./start/README.md) |
+| **GAIA Library Guide** | Vaults, mirrored folders, links, metadata analysis, playlists, and projects. | [GAIA Guide](./gaia/README.md) |
+| **SIN Node Editor Reference** | Node Reference, Field Operators & Pseudo-Language, and Shortcuts & UI. | [SIN Reference](./sin/README.md) |
+| **CLI & Environment Reference** | `sin`, `gaia`, and `gaia.metadata_cli` commands plus `SIN_*` / `GAIA_*` env vars. | [CLI Reference](./cli.md) |
 
 ### Quick Links
 
-- **First time here?** Read [00 — Launch & Mental Model](./start/00-mental-model.md).
-- **Full node parameters by tab:** Read [Nodes Reference](./sin/nodes-reference.md).
-- **Dynamic patterns & seeds:** Read [Field Operators & Pseudo-Language](./sin/fieldoperators.md).
-- **Starter patches overview:** See [Tutorial Patches](./start/patches/README.md).
+- **First time here?** [00 — Launch & Mental Model](./start/00-mental-model.md)
+- **Full node parameters by tab:** [Nodes Reference](./sin/nodes-reference.md)
+- **Dynamic patterns & seeds:** [Field Operators & Pseudo-Language](./sin/fieldoperators.md)
+- **Workspace patches & presets:** [Patches & Presets](./start/patches/README.md)
 
 ---
 
 ## For Developers
-
-Technical architecture, canonical schema, and repository setup live across the root and `docs/architecture/`:
 
 - [Project Setup & Run Guide](../README.md)
 - [SIN Architecture & Technical Documentation](./architecture/ARCHITECTURE.md)

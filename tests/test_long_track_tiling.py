@@ -323,7 +323,8 @@ class TestLongTrackTiling(unittest.TestCase):
         from api import get_audio_peaks
 
         wav = _write_test_wav(self.tmp_dir / "api_peaks_24s.wav", dur_sec=24.0, sr=8000)
-        res = get_audio_peaks(filepath=str(wav), columns=128, start_sec=12.0, end_sec=24.0)
+        with mock.patch.dict(os.environ, {"SIN_ALLOWED_AUDIO_ROOTS": str(self.tmp_dir)}):
+            res = get_audio_peaks(filepath=str(wav), columns=128, start_sec=12.0, end_sec=24.0)
         self.assertEqual(res["columns"], 128)
         self.assertEqual(len(res["peaks"]), 256)
         self.assertAlmostEqual(res["duration_seconds"], 24.0, places=2)

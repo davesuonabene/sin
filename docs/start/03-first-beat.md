@@ -1,7 +1,5 @@
 # 03 — First Beat
 
-<!-- Outline scaffold — Phase 2 fills full prose -->
-
 Trigger one-shot drum samples with 16-step `Sequence` nodes, balance levels with `CHAIN` Gain Staging, and sum them into a `Master Track`.
 
 ---
@@ -10,12 +8,13 @@ Trigger one-shot drum samples with 16-step `Sequence` nodes, balance levels with
 
 - Switching `Sample` nodes to `One Shot` mode for drums and percussion.
 - Programming triggers and per-step micro-timing in `Sequence`.
-- Balancing drum levels via `CHAIN` (`Pre Gain` / `Post Gain`) and summing into `Master Track`.
+- Balancing levels via `CHAIN` (`Pre Gain` / `Post Gain`) into `Master Track`.
 
-## Open & Play
+## Build & Play
 
-- Target patch *(Phase 2)*: `02_first_beat.json` — see [Patches Directory](./patches/README.md).
-- Ensure Kick, Snare, and Hi-Hat slots have starter or local one-shot hits loaded, then press `Space`.
+1. Add three `Sample` nodes (`One Shot` mode) loaded with Kick, Snare, and Hi-Hat hits.
+2. Wire each `Sample` into its own `Sequence` node, then wire all three `Sequence` nodes into `Master Track`.
+3. Press `Space` to audition as you program steps.
 
 ## Read the Graph
 
@@ -27,13 +26,13 @@ Trigger one-shot drum samples with 16-step `Sequence` nodes, balance levels with
 
 ## Hands-On Tweaks
 
-1. Open the `Sequence` Inspector (`P`) and toggle steps on the 16-step grid; check `Step Length` (`0.25` beats = 16th note).
-2. Shape dynamics and groove per step using `Velocity`, `Offset` (push/pull timing), `Probability`, and `Subdivisions` (ratchets).
-3. Test `Voice Mode` (`Mono` vs `Multivoice`), `Gate Length`, `Sample Start`, and `Release`, then open the `CHAIN` tab to balance `Pre Gain` / `Post Gain`.
+1. Open the `Sequence` Inspector (`P`) and toggle steps on the 16-step grid (`Step Length = 0.25` beats = 16th note).
+2. Shape groove per step using `Velocity`, `Offset` (push/pull timing), `Probability`, and `Subdivisions` (ratchets).
+3. Test `Voice Mode` (`Mono` vs `Multivoice`), `Gate Length`, `Sample Start`, and `Release`, then balance `Pre Gain` / `Post Gain` in the `CHAIN` tab.
 
 ## Try It Yourself
 
-- Add a ghost snare hit with `Velocity` around `0.35` and `Probability` around `0.5`, then nudge its `Offset` slightly late (`+0.1`).
+Add a ghost snare hit with `Velocity` around `0.35` and `Probability` around `0.5`, then nudge its `Offset` slightly late (`+0.1`).
 
 ---
 

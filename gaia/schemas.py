@@ -1000,6 +1000,7 @@ class MediaExportDestination(BaseModel):
     filename: Optional[str] = None
     existing_output: Literal["cancel", "new_version"] = "cancel"
     set_master: bool = True
+    link_sources: bool = True
     bitrate_kbps: int = 192
 
 
@@ -1017,7 +1018,27 @@ class MediaExportRequest(BaseModel):
     normalize: bool = False
     target_peak_db: float = -1.0
     output_format: Literal["wav", "mp3", "mp4", "mkv", "webm", "mov"] = "wav"
+    export_mode: Literal["mix", "multitrack"] = "mix"
+    virtual: bool = False
     destination: MediaExportDestination = Field(default_factory=MediaExportDestination)
+
+
+class MaterializeRequest(BaseModel):
+    item_ids: List[int] = Field(default_factory=list)
+    recursive: bool = False
+    output_format: Literal["wav", "mp3"] = "wav"
+    dry_run: bool = False
+
+
+class RecutRequest(BaseModel):
+    start_frame: int
+    end_frame: int
+    layers: Optional[List[MediaEditLayer]] = None
+    pre_gain_db: Optional[float] = None
+    volume: Optional[float] = None
+    normalize: Optional[bool] = None
+    target_peak_db: Optional[float] = None
+    mode: Literal["replace", "new_version"] = "replace"
 
 
 class TagUpdate(BaseModel):

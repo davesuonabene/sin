@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 from typing import List
 
@@ -17,13 +17,26 @@ def list_playlists(db: Session = Depends(database.get_db)):
 
 
 @router.post("/", response_model=schemas.PlaylistSummary, status_code=status.HTTP_201_CREATED)
-def create_playlist(req: schemas.PlaylistCreate, db: Session = Depends(database.get_db)):
-    """Create a new horizontal playlist."""
+def create_playlist(
+    req: schemas.PlaylistCreate,
+    db: Session = Depends(database.get_db),
+    if_not_exists: bool = False,
+):
+    """Create a new horizontal playlist (idempotent when `if_not_exists=true`)."""
     clean_name = req.name.strip()
     if not clean_name:
         raise HTTPException(status_code=400, detail="Playlist name cannot be empty")
     existing = crud.get_playlist_by_name(db, clean_name)
     if existing:
+        if if_not_exists:
+            count = db.query(models.PlaylistItem).filter(models.PlaylistItem.playlist_id == existing.id).count()
+            return {
+                "id": existing.id,
+                "name": existing.name,
+                "item_count": count,
+                "created_at": existing.created_at,
+                "updated_at": existing.updated_at,
+            }
         raise HTTPException(status_code=400, detail="A playlist with this name already exists")
     playlist = crud.create_playlist(db, clean_name)
     return {

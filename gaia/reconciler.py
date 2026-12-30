@@ -230,9 +230,18 @@ def _establish_project_reference(
     return ref
 
 
-def infer_file_type(filename: str) -> str:
+def infer_file_type(filename: str, full_path: str | Path | None = None) -> str:
     """Infer the default GAIA item polymorphic type from the file extension."""
     ext = Path(filename).suffix.lower()
+    if ext == ".gcut":
+        if full_path:
+            try:
+                from core import virtual_cut
+                meta = virtual_cut.cut_metadata(full_path)
+                return "multitrack" if meta.get("is_multitrack") else "sample"
+            except Exception:
+                pass
+        return "sample"
     if ext in collection_importer.AUDIO_EXTENSIONS:
         return "sample"
     if ext in collection_importer.VIDEO_EXTENSIONS:
@@ -299,7 +308,7 @@ def _walk_vault_store_files(
             "filename": name,
             "relative_path": rel_p,
             "size_bytes": st_size,
-            "type": infer_file_type(name),
+            "type": infer_file_type(name, norm_p),
             "extension": ext,
             "vault_id": vault_id,
             "vault_name": vault_name,
@@ -454,8 +463,10 @@ def scan_vault_discrepancies(
 
     for row in preloaded_rows:
         item_id, abs_path, item_type, storage_mode, availability, size_bytes, _file_hash, metadata_json = row
-        if item_type in {"folder", "collection", "project", "multitrack", "zoom_h4"}:
-            # Containers/directories are not leaf files in disk_files
+        if item_type in {"folder", "collection", "project"} or (
+            item_type in {"multitrack", "zoom_h4"} and not str(abs_path or "").lower().endswith(".gcut")
+        ):
+            # Containers/directories are not leaf files in disk_files (virtual `.gcut` multitracks ARE leaf files)
             continue
 
         norm_abs = os.path.normpath(abs_path)

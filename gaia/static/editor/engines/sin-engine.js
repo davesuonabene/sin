@@ -1,6 +1,6 @@
 import { GraphView } from '/packages/graph-view/src/GraphView.js';
-import { RealtimeAudioClient } from '/packages/media-client/src/realtime-client.js';
-import { formatPreciseTime } from '../transport.js?v=6';
+import { RealtimeAudioClient } from '/packages/media-client/src/realtime-client.js?v=4';
+import { formatPreciseTime } from '../transport.js?v=9';
 
 function escapeHtml(text) {
     return String(text ?? '')
@@ -62,6 +62,7 @@ export class SinEngine {
         this._telemetryRaf = null;
         this._unsubRealtime = [];
         this._unsubCue = null;
+        this._unsubVolume = null;
         this._lastServerPlaying = false;
         this._syncAbort = null;
 
@@ -130,6 +131,7 @@ export class SinEngine {
             }
         }
         this._unsubCue = window.gaiaTransport?.onCueChange?.(() => this.requestDraw(false)) || null;
+        this._unsubVolume = window.gaiaTransport?.onVolumeChange?.(() => this._applyMonitorVolume()) || null;
         void this.loadLayerWaveforms();
         void this.initRealtimeEngine();
         if (this.activeViewMode !== 'timeline') {
@@ -194,6 +196,10 @@ export class SinEngine {
         if (this._unsubCue) {
             try { this._unsubCue(); } catch { /* ignore */ }
             this._unsubCue = null;
+        }
+        if (this._unsubVolume) {
+            try { this._unsubVolume(); } catch { /* ignore */ }
+            this._unsubVolume = null;
         }
         this._lastServerPlaying = false;
         if (this._telemetryRaf !== null) {
@@ -332,10 +338,30 @@ export class SinEngine {
             try { this._unsubCue(); } catch { /* ignore */ }
         }
         this._unsubCue = window.gaiaTransport?.onCueChange?.(() => this.requestDraw(false)) || null;
+        if (this._unsubVolume) {
+            try { this._unsubVolume(); } catch { /* ignore */ }
+        }
+        this._unsubVolume = window.gaiaTransport?.onVolumeChange?.(() => this._applyMonitorVolume()) || null;
         void this.loadLayerWaveforms();
         void this.syncRealtimePlan(this.selectedSnapshot() || null, { force: true });
         if (this.activeViewMode !== 'timeline') {
             this.mountGraphView();
+        }
+    }
+
+    _applyMonitorVolume() {
+        const t = window.gaiaTransport;
+        const volume = (t && typeof t.getVolume === 'function')
+            ? Math.max(0, Math.min(1, Number(t.getVolume()) || 0))
+            : 1;
+        const muted = Boolean(t && typeof t.isMuted === 'function' && t.isMuted());
+        if (this.realtime?.connected && this.realtime?.available) {
+            this.realtime.setParam('__monitor__', 'volume', volume, 5);
+            this.realtime.setParam('__monitor__', 'mute', muted ? 1 : 0, 5);
+        }
+        if (this.previewAudio) {
+            this.previewAudio.volume = volume;
+            this.previewAudio.muted = muted;
         }
     }
 
@@ -733,12 +759,15 @@ export class SinEngine {
         this._seekLockUntil = performance.now() + 240;
         this.playheadSec = effectiveTl;
         if (this.liveAvailable && this.realtime) {
+            const loopOn = Boolean(window.gaiaTransport?.isLoopEnabled?.());
             this.livePlaying = Boolean(playing);
             this.realtime.setTransport({
                 playing: Boolean(playing),
                 seekSec: clampedEng,
                 bpm: Number(this.session?.session_data?.graph?.settings?.bpm || 120),
-                loop: false,
+                loop: loopOn,
+                loopStartSec: 0,
+                loopEndSec: loopOn ? engDur : 0,
             });
         } else if (this.previewAudio) {
             const audioSec = clamp(requestedTl - this._previewOriginSec, 0, this.previewAudio.duration || Math.max(0, requestedTl));
@@ -776,6 +805,9 @@ export class SinEngine {
                 this.realtime.onStatusChange(st => {
                     this.liveAvailable = Boolean(st.available);
                     this.updateLiveEngineBadge();
+                    if (st.connected && st.available) {
+                        this._applyMonitorVolume();
+                    }
                 }),
                 this.realtime.onTelemetry(tel => {
                     this._latestTelemetry = tel;
@@ -829,6 +861,7 @@ export class SinEngine {
         this.liveAvailable = Boolean(ok);
         this.updateLiveEngineBadge();
         if (ok) {
+            this._applyMonitorVolume();
             await this.syncRealtimePlan(this.selectedSnapshot() || null, { force: true });
         }
     }
@@ -1220,13 +1253,17 @@ export class SinEngine {
                         self._auditionStopSec = null;
                         self._dispatchSeekTransport(cueSec, false);
                     } else {
+                        const loopOn = Boolean(window.gaiaTransport?.isLoopEnabled?.());
+                        const engDur = Math.max(0, self.liveDurationSec || (self.maxTimelineDurationSec() - self._planOriginSec));
                         self._auditionStopSec = null;
                         self.livePlaying = false;
                         self.realtime.setTransport({
                             playing: false,
                             seekSec: -1,
                             bpm: Number(self.session?.session_data?.graph?.settings?.bpm || 120),
-                            loop: false,
+                            loop: loopOn,
+                            loopStartSec: 0,
+                            loopEndSec: loopOn ? engDur : 0,
                         });
                     }
                     self.requestDraw(false);
@@ -1313,6 +1350,26 @@ export class SinEngine {
                     breathMs: 42,
                 });
                 self.requestDraw(false);
+            },
+            setLoop(enabled) {
+                const loopOn = Boolean(enabled);
+                if (self.liveAvailable && self.realtime) {
+                    const engDur = Math.max(0, self.liveDurationSec || (self.maxTimelineDurationSec() - self._planOriginSec));
+                    self.realtime.setTransport({
+                        playing: self.livePlaying,
+                        seekSec: -1,
+                        bpm: Number(self.session?.session_data?.graph?.settings?.bpm || 120),
+                        loop: loopOn,
+                        loopStartSec: 0,
+                        loopEndSec: loopOn ? engDur : 0,
+                    });
+                }
+                if (self.previewAudio) {
+                    self.previewAudio.loop = loopOn;
+                }
+            },
+            setVolume() {
+                self._applyMonitorVolume();
             },
             selectTarget(targetId) {
                 self.handleTargetSelect(targetId);
@@ -2213,6 +2270,13 @@ export class SinEngine {
             this.stopPreviewAudio(false);
 
             const audio = new Audio(data.audio_url);
+            const t = window.gaiaTransport;
+            if (t && typeof t.getVolume === 'function') {
+                audio.volume = Math.max(0, Math.min(1, Number(t.getVolume()) || 0));
+            }
+            if (t && typeof t.isMuted === 'function') {
+                audio.muted = Boolean(t.isMuted());
+            }
             audio.addEventListener('timeupdate', () => {
                 this.playheadSec = clamp(this._previewOriginSec + (audio.currentTime || 0), 0, this.maxTimelineDurationSec());
                 this.drawTimeline();

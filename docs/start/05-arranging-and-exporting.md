@@ -1,8 +1,6 @@
 # 05 — Arranging & Exporting
 
-<!-- Outline scaffold — Phase 2 fills full prose -->
-
-Structure multi-bar sections with an `Arrangement` node, render nodes cleanly, save your workspace, and export a WAV master.
+Structure multi-bar sections with an `Arrangement` node, render cleanly, save your workspace, and export a WAV master.
 
 ---
 
@@ -10,12 +8,12 @@ Structure multi-bar sections with an `Arrangement` node, render nodes cleanly, s
 
 - Splitting a timeline into sections inside `Arrangement` and addressing upstream `[0][1]` slots per section.
 - Using `Quantize`, `Anchor`, and `Probability` per section for turnarounds and fills.
-- Exporting via a node's `EXPORT` tab, the top `Render` menu, saving workspaces, and downloading audio.
+- Rendering and exporting via the `EXPORT` tab, `Render` menu, Save, and WAV download.
 
-## Open & Play
+## Build & Play
 
-- Target patch *(Phase 2)*: `04_mini_arrangement.json` — see [Patches Directory](./patches/README.md).
-- Press `Space` and watch the playhead move across sections `A`, `B`, and `Fill`.
+1. Create a multi-slot `Sequence` (`[0]` main groove, `[1]` fill), wire it into an `Arrangement` node, and wire `Arrangement` into `Master Track`.
+2. Press `Space` and watch the playhead step across sections.
 
 ## Read the Graph
 
@@ -25,16 +23,16 @@ Structure multi-bar sections with an `Arrangement` node, render nodes cleanly, s
 
 ## Hands-On Tweaks
 
-1. Select the `Arrangement` node (`P`) and click sections to inspect `Slot` (`section_slots`), `Probability`, `Quantize` (`Continuous` / `1 Bar` / `½ Bar` / `Beat` / `Once`), and `Anchor` (`Start` / `End`).
+1. Select `Arrangement` (`P`) and inspect section `Slot` (`section_slots`), `Probability`, `Quantize` (`Continuous` / `1 Bar` / `½ Bar` / `Beat` / `Once`), and `Anchor` (`Start` / `End`).
 2. Toggle `Edit` mode on the timeline to split a 1-bar turnaround at the end of the loop and point it to slot `1` or `rand`.
-3. Explore the `EXPORT` tab (`Pattern`, `Variables`, `Render`), the top `Render` menu (`Render Flagged Nodes`, `Render Selected Nodes`, `Render Most Parent Nodes`, `Render All Nodes`), `File → Save As…` (`Ctrl/Cmd+S`), and `File → Download selected audio`.
+3. Open the `EXPORT` tab (`Pattern`, `Variables`, `Render`), try the top `Render` menu (`Render Flagged Nodes`, `Render Selected Nodes`, `Render Most Parent Nodes`, `Render All Nodes`), then save with `File → Save As…` (`Ctrl/Cmd+S`) or `File → Download selected audio`.
 
-## Try It Yourself & Workshop Recap
+## Try It Yourself & Next Steps
 
-- **Challenge:** Combine a `Sample` loop, a 3-part beat balanced via `CHAIN` Gain Staging, and a 2-section `Arrangement`, then export a clean `< 0 dBFS` WAV file.
-- **Next Steps:**
-  - Explore full library features in the [GAIA Library Guide](../gaia/README.md).
-  - Keep the [Nodes Reference](../sin/nodes-reference.md) and [Field Operators & Pseudo-Language](../sin/fieldoperators.md) handy as your cheat sheet.
+Combine a `Sample` loop, a 3-part beat balanced via `CHAIN` Gain Staging, and a 2-section `Arrangement`, then export a clean `< 0 dBFS` WAV.
+
+- **Library workflows:** [GAIA Library Guide](../gaia/README.md)
+- **Full references:** [Nodes Reference](../sin/nodes-reference.md) · [Field Operators](../sin/fieldoperators.md) · [CLI Reference](../cli.md)
 
 ---
 

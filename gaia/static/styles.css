@@ -5260,6 +5260,37 @@ dialog:not([open]),
     flex: 0 0 auto;
 }
 
+.virtual-cut-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 0 5px;
+    margin-left: 4px;
+    border-radius: 999px;
+    font-size: 9px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    line-height: 15px;
+    color: #0284c7;
+    background: rgba(2, 132, 199, 0.1);
+    border: 1px solid rgba(2, 132, 199, 0.3);
+    vertical-align: middle;
+    flex: 0 0 auto;
+}
+
+.media-transport-loop-btn.is-active,
+.media-transport-loop-btn[aria-pressed='true'] {
+    color: #0284c7;
+    border-color: rgba(2, 132, 199, 0.45);
+    background: rgba(2, 132, 199, 0.12);
+}
+
+.media-transport-loop-btn.is-active:hover:not(:disabled),
+.media-transport-loop-btn[aria-pressed='true']:hover:not(:disabled) {
+    color: #0369a1;
+    border-color: rgba(3, 105, 161, 0.55);
+    background: rgba(2, 132, 199, 0.18);
+}
+
 .media-transport-cue-btn {
     flex: 0 0 auto;
 }
@@ -5271,6 +5302,59 @@ dialog:not([open]),
 
 .media-editor-toggle-button {
     flex: 0 0 auto;
+}
+
+.media-transport-volume {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    flex: 0 0 auto;
+}
+
+.media-transport-volume-btn.is-muted:not([aria-expanded='true']) {
+    color: var(--ui-text-faint);
+    opacity: 0.72;
+}
+
+.media-transport-volume-popover {
+    position: absolute;
+    right: 0;
+    bottom: calc(100% + 6px);
+    z-index: 60;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 7px;
+    background: var(--ui-surface);
+    border: 1px solid var(--ui-border);
+    border-radius: var(--ui-radius-md);
+    box-shadow: var(--ui-shadow-popover);
+}
+
+.media-transport-volume-popover.hidden {
+    display: none;
+}
+
+.media-transport-volume-popover .ui-slider {
+    width: 84px;
+    flex: 0 0 84px;
+    min-width: 84px;
+}
+
+.media-transport-mute-btn {
+    flex: 0 0 auto;
+}
+
+.media-transport-volume-value {
+    min-width: 28px;
+    text-align: right;
+    font-family: var(--ui-font-mono);
+    font-size: 9.5px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+    color: var(--ui-text-muted);
+    user-select: none;
 }
 
 .media-destination-dialog {
@@ -5365,6 +5449,12 @@ dialog:not([open]),
 
     .media-transport-time {
         display: none;
+    }
+
+    .media-transport-volume-popover .ui-slider {
+        width: 72px;
+        flex-basis: 72px;
+        min-width: 72px;
     }
 
     .media-editor-cut {

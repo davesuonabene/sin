@@ -1,21 +1,20 @@
 # 02 — First Sound
 
-<!-- Outline scaffold — Phase 2 fills full prose -->
-
-Load a single loop, get familiar with playback and the Inspector (`P`), and stretch or transpose it to fit your project tempo and key.
+Load a loop, use playback and the Inspector (`P`), and stretch or transpose it to fit your project tempo and key.
 
 ---
 
 ## What You'll Learn
 
-- Opening a starter patch and using the global transport (`Space`).
-- Selecting a `Sample` node (`Loop` mode) wired into a Master `Track`.
+- Wiring a `Sample` node (`Loop` mode) into a Master `Track`.
+- Using the global transport (`Space`) and Inspector (`P`).
 - Cropping audio and adjusting `Target BPM`, `Key Matching`, and `Transpose`.
 
-## Open & Play
+## Build & Play
 
-- Target patch *(Phase 2)*: `01_first_sound.json` — see [Patches Directory](./patches/README.md) (`File → Open… → Browse local file…`).
-- Load a loop from the GAIA Library (`L`) or a local audio file onto the `Sample` node, then press `Space` to start playback.
+1. In SIN (`:8000`), start with **`File → New`**.
+2. Add a `Sample` node (set to `Loop` mode) and wire its output into the Master `Track` node.
+3. Drag a loop from the Library panel (`L`)—or drop a local audio file—onto the `Sample` node, then press `Space`.
 
 ## Read the Graph
 
@@ -25,13 +24,13 @@ Load a single loop, get familiar with playback and the Inspector (`P`), and stre
 
 ## Hands-On Tweaks
 
-1. Open the Inspector (`P`) on the `Sample` node and drag `Crop Start` / `Crop End` handles on the waveform.
-2. Change `Target BPM` (from `global` or adjust the project BPM) to hear Rubber Band time-stretching keep the loop locked.
+1. Open the Inspector (`P`) on `Sample` and drag `Crop Start` / `Crop End` handles on the waveform.
+2. Change `Target BPM` (or the project BPM) to hear Rubber Band time-stretching keep the loop locked.
 3. Adjust `Transpose` (semitones) or `Key Matching` (`Off` / `Follow` / `Lead`).
 
 ## Try It Yourself
 
-- Swap the audio file for a different loop from your Library (`L`) or disk and trim a 1-bar slice using `Crop Start` and `Crop End`.
+Swap the audio file for another loop from your Library (`L`) or disk and trim a 1-bar slice using `Crop Start` and `Crop End`.
 
 ---
 

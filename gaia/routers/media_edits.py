@@ -36,10 +36,22 @@ def read_item_waveform(
     start_frame: int | None = Query(default=None, ge=0),
     end_frame: int | None = Query(default=None, ge=0),
 ):
+    from core import virtual_cut
     with database.SessionLocal() as db:
         item = crud.get_item(db, item_id)
         if not item:
             raise HTTPException(status_code=404, detail="Item not found")
+        if virtual_cut.is_virtual_cut_path(item.absolute_path):
+            cut_path = Path(item.absolute_path).resolve()
+            try:
+                return virtual_cut.cut_waveform_pairs(
+                    cut_path,
+                    resolution=resolution,
+                    start_frame=start_frame,
+                    end_frame=end_frame,
+                )
+            except Exception as exc:
+                _bad_request(exc)
         try:
             audio_path = media_editor._audio_path(item)
         except ValueError as exc:
@@ -55,6 +67,70 @@ def read_item_waveform(
         _bad_request(exc)
 
 
+@router.get("/items/{item_id}/slice-stream")
+def stream_item_slice(
+    item_id: int,
+    request: Request,
+    start_frame: int = Query(..., ge=0),
+    end_frame: int = Query(..., gt=0),
+):
+    """Stream a bounded slice [start_frame, end_frame) as WAV with Range support."""
+    import io
+    import re
+    import soundfile as sf
+    from fastapi import Response
+
+    with database.SessionLocal() as db:
+        item = crud.get_item(db, item_id)
+        if not item:
+            raise HTTPException(status_code=404, detail="Item not found")
+        try:
+            audio_path = media_editor._audio_path(item)
+        except ValueError as exc:
+            _bad_request(exc)
+    if end_frame <= start_frame:
+        raise HTTPException(status_code=400, detail="end_frame must be greater than start_frame")
+    try:
+        with sf.SoundFile(str(audio_path), "r") as reader:
+            sr = int(reader.samplerate)
+            total = len(reader)
+            s = max(0, min(total, int(start_frame)))
+            e = max(s, min(total, int(end_frame)))
+            if e - s > sr * 120:
+                raise HTTPException(status_code=400, detail="Slice stream is limited to 120 seconds")
+            reader.seek(s)
+            data = reader.read(e - s, dtype="float32", always_2d=True)
+        buf = io.BytesIO()
+        sf.write(buf, data, sr, format="WAV", subtype="PCM_16")
+        wav_bytes = buf.getvalue()
+    except HTTPException:
+        raise
+    except Exception as exc:
+        _bad_request(exc)
+
+    total_size = len(wav_bytes)
+    range_header = request.headers.get("range")
+    common_headers = {"Accept-Ranges": "bytes", "Cache-Control": "private, max-age=60"}
+    if not range_header:
+        return Response(
+            content=wav_bytes,
+            media_type="audio/wav",
+            headers={**common_headers, "Content-Length": str(total_size)},
+        )
+    match = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header.strip())
+    if not match:
+        return Response(status_code=416, headers={**common_headers, "Content-Range": f"bytes */{total_size}"})
+    r_start = int(match.group(1)) if match.group(1) else 0
+    r_end = min(int(match.group(2)) if match.group(2) else total_size - 1, total_size - 1)
+    chunk = wav_bytes[r_start : r_end + 1]
+    return Response(
+        content=chunk,
+        status_code=206,
+        media_type="audio/wav",
+        headers={**common_headers, "Content-Range": f"bytes {r_start}-{r_end}/{total_size}", "Content-Length": str(len(chunk))},
+    )
+
+
 @router.get("/items/{item_id}/stems/{stem_index}/waveform")
 def read_stem_waveform(
     item_id: int,
@@ -63,7 +139,21 @@ def read_stem_waveform(
     start_frame: int | None = Query(default=None, ge=0),
     end_frame: int | None = Query(default=None, ge=0),
 ):
+    from core import virtual_cut
     with database.SessionLocal() as db:
+        item = crud.get_item(db, item_id)
+        if item is not None and virtual_cut.is_virtual_cut_path(item.absolute_path):
+            cut_path = Path(item.absolute_path).resolve()
+            try:
+                return virtual_cut.cut_waveform_pairs(
+                    cut_path,
+                    resolution=resolution,
+                    start_frame=start_frame,
+                    end_frame=end_frame,
+                    layer_index=stem_index,
+                )
+            except Exception as exc:
+                _bad_request(exc)
         try:
             path = media_editor.multitrack_stem_path(db, item_id, stem_index)
         except ValueError as exc:

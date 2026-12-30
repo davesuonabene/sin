@@ -276,6 +276,25 @@ def parse_portable_uri(raw_path: str | None) -> tuple[str, str, str]:
     return "relative", "", s.replace("\\", "/")
 
 
+def infer_vault_store(path: Path | str | None) -> Path | None:
+    """Walk up from a project/item path to find its owning GAIA vault store."""
+    if not path:
+        return None
+    try:
+        cur = Path(path).expanduser().resolve()
+    except OSError:
+        return None
+    for cand in (cur, *cur.parents):
+        if (cand / ".gaia" / "portable_vault.json").is_file():
+            return cand
+        if (cand / ".gaia").is_dir() and cand.name != ".gaia":
+            # Skip nested project `.gaia` dirs that only hold project manifests/checkpoints
+            if (cand / "project.json").is_file():
+                continue
+            return cand
+    return None
+
+
 def resolve_portable_path(
     raw_path: str | Path | None,
     *,
@@ -293,9 +312,10 @@ def resolve_portable_path(
     kind, scope, rel = parse_portable_uri(s)
 
     if kind == "vault":
-        if vault_store is None:
+        effective_store = vault_store if vault_store is not None else infer_vault_store(project_root)
+        if effective_store is None:
             return None
-        base = Path(vault_store).expanduser().resolve()
+        base = Path(effective_store).expanduser().resolve()
         return (base / rel).resolve() if rel else base
 
     if kind == "volume":

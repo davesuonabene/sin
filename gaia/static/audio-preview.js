@@ -7,7 +7,7 @@
  * + fast `/items/{id}/stream` HTMLAudioElement (long tracks or when native DLL is absent).
  */
 
-import { RealtimeAudioClient } from '/packages/media-client/src/realtime-client.js?v=2';
+import { RealtimeAudioClient } from '/packages/media-client/src/realtime-client.js?v=4';
 
 const MAX_WEBAUDIO_CACHE = 32;
 const MAX_WEBAUDIO_BYTES = 8 * 1024 * 1024; // 8 MB (~45s stereo 16-bit WAV)
@@ -22,6 +22,7 @@ class InstantAudioPreview {
         this._connectStarted = false;
 
         this._audioCtx = null;
+        this._gainNode = null;
         this._bufferCache = new Map(); // url -> AudioBuffer
         this._inFlightDecodes = new Map(); // url -> Promise<AudioBuffer|null>
         this._activeSource = null;
@@ -57,7 +58,8 @@ class InstantAudioPreview {
                 this._nativeDuration = Number(tel.duration_sec);
             }
             window.gaiaTransport?.render?.();
-            if (!footerSeeking && wasPlaying && !this._nativePlaying && this._nativeDuration > 0 && this._nativePlayhead >= this._nativeDuration - 0.05) {
+            const isLooping = Boolean(window.gaiaTransport?.isLoopEnabled?.());
+            if (!footerSeeking && !isLooping && wasPlaying && !this._nativePlaying && this._nativeDuration > 0 && this._nativePlayhead >= this._nativeDuration - 0.05) {
                 this._activeMode = null;
                 this._activeKey = null;
                 this._activeItemId = null;
@@ -90,9 +92,14 @@ class InstantAudioPreview {
                 }
                 if (this._activeMode === 'webaudio') {
                     const ctx = this._audioCtx;
-                    const nowPos = this._waPlaying && ctx
-                        ? Math.min(this._waDuration, this._waOffset + (ctx.currentTime - this._waStartTime))
+                    let nowPos = this._waPlaying && ctx
+                        ? this._waOffset + (ctx.currentTime - this._waStartTime)
                         : this._waOffset;
+                    if (this._waDuration > 0) {
+                        nowPos = (this._activeSource?.loop)
+                            ? (nowPos % this._waDuration)
+                            : Math.min(this._waDuration, nowPos);
+                    }
                     return {
                         hasPlayback: Boolean(this._activeEntry),
                         playing: this._waPlaying,
@@ -118,9 +125,29 @@ class InstantAudioPreview {
             selectTarget: (targetId) => {
                 window.gaiaLibraryPreviewTargets?.selectTarget?.(targetId, { fromTransport: true });
             },
+            setVolume: () => {
+                this.syncMonitorVolume();
+            },
+            setLoop: (enabled) => {
+                const loopOn = Boolean(enabled);
+                if (this._activeMode === 'native') {
+                    this.realtime.setTransport({
+                        playing: this._nativePlaying,
+                        seekSec: -1,
+                        loop: loopOn,
+                        loopStartSec: 0,
+                        loopEndSec: loopOn ? this._nativeDuration : 0,
+                    });
+                } else if (this._activeMode === 'webaudio' && this._activeSource) {
+                    this._activeSource.loop = loopOn;
+                } else if (this._activeMode === 'html5' && this._activeAudioEl) {
+                    this._activeAudioEl.loop = loopOn;
+                }
+            },
             playPause: () => {
                 if (this._activeMode === 'native') {
                     const nextPlaying = !this._nativePlaying;
+                    const loopOn = Boolean(window.gaiaTransport?.isLoopEnabled?.());
                     this._nativePlaying = nextPlaying;
                     let seekSec = -1;
                     if (nextPlaying && this._nativeDuration > 0 && this._nativePlayhead >= this._nativeDuration - 0.05) {
@@ -130,6 +157,9 @@ class InstantAudioPreview {
                     this.realtime.setTransport({
                         playing: nextPlaying,
                         seekSec,
+                        loop: loopOn,
+                        loopStartSec: 0,
+                        loopEndSec: loopOn ? this._nativeDuration : 0,
                     });
                 } else if (this._activeMode === 'webaudio') {
                     if (this._waPlaying) this._pauseWebAudio();
@@ -177,9 +207,16 @@ class InstantAudioPreview {
                 const clamped = Math.max(0, dur > 0 ? Math.min(keepPlaying ? Math.max(0, dur - 0.02) : dur, Number(sec) || 0) : (Number(sec) || 0));
                 if (this._activeMode === 'native') {
                     const playing = keepPlaying !== null ? keepPlaying : this._nativePlaying;
+                    const loopOn = Boolean(window.gaiaTransport?.isLoopEnabled?.());
                     this._nativePlaying = playing;
                     this._nativePlayhead = clamped;
-                    this.realtime.setTransport({ playing, seekSec: clamped });
+                    this.realtime.setTransport({
+                        playing,
+                        seekSec: clamped,
+                        loop: loopOn,
+                        loopStartSec: 0,
+                        loopEndSec: loopOn ? this._nativeDuration : 0,
+                    });
                 } else if (this._activeMode === 'webaudio' && this._waBuffer) {
                     const wasPlaying = keepPlaying !== null ? keepPlaying : this._waPlaying;
                     this._stopWebAudioSourceOnly();
@@ -214,8 +251,54 @@ class InstantAudioPreview {
             }
         });
 
+        this.realtime.onStatusChange((st) => {
+            if (st.connected && st.available) {
+                this.syncMonitorVolume();
+            }
+        });
+        window.addEventListener('gaia:volume-change', () => this.syncMonitorVolume());
+
         // Proactively open WS connection on page load so first click is instant native playback
         queueMicrotask(() => this.warmUp());
+    }
+
+    _getMonitorVolumeState() {
+        const t = window.gaiaTransport;
+        if (t && typeof t.getVolume === 'function' && typeof t.isMuted === 'function') {
+            const volume = Math.max(0, Math.min(1, Number(t.getVolume()) || 0));
+            const muted = Boolean(t.isMuted());
+            return { volume, muted, effectiveVolume: muted ? 0 : volume };
+        }
+        let volume = 1;
+        let muted = false;
+        try {
+            const raw = window.localStorage?.getItem('gaia_transport_volume');
+            if (raw !== null && raw !== '') {
+                const parsed = Number(raw);
+                if (Number.isFinite(parsed)) volume = Math.max(0, Math.min(1, parsed));
+            }
+            muted = window.localStorage?.getItem('gaia_transport_muted') === '1';
+        } catch { /* ignore */ }
+        return { volume, muted, effectiveVolume: muted ? 0 : volume };
+    }
+
+    syncMonitorVolume() {
+        const { volume, muted, effectiveVolume } = this._getMonitorVolumeState();
+        if (this.realtime.connected && this.realtime.available) {
+            this.realtime.setParam('__monitor__', 'volume', volume, 5);
+            this.realtime.setParam('__monitor__', 'mute', muted ? 1 : 0, 5);
+        }
+        if (this._gainNode && this._audioCtx) {
+            try {
+                this._gainNode.gain.setTargetAtTime(effectiveVolume, this._audioCtx.currentTime, 0.005);
+            } catch {
+                this._gainNode.gain.value = effectiveVolume;
+            }
+        }
+        if (this._activeAudioEl) {
+            this._activeAudioEl.volume = volume;
+            this._activeAudioEl.muted = muted;
+        }
     }
 
     warmUp() {
@@ -229,6 +312,11 @@ class InstantAudioPreview {
         if (!this._audioCtx) {
             const Ctx = window.AudioContext || window.webkitAudioContext;
             if (Ctx) this._audioCtx = new Ctx();
+        }
+        if (this._audioCtx && !this._gainNode) {
+            this._gainNode = this._audioCtx.createGain();
+            this._gainNode.gain.value = this._getMonitorVolumeState().effectiveVolume;
+            this._gainNode.connect(this._audioCtx.destination);
         }
         if (this._audioCtx?.state === 'suspended') {
             void this._audioCtx.resume();
@@ -266,7 +354,13 @@ class InstantAudioPreview {
         this._stopWebAudioSourceOnly();
         const src = ctx.createBufferSource();
         src.buffer = buffer;
-        src.connect(ctx.destination);
+        src.loop = Boolean(window.gaiaTransport?.isLoopEnabled?.());
+        if (this._gainNode) {
+            this._gainNode.gain.value = this._getMonitorVolumeState().effectiveVolume;
+            src.connect(this._gainNode);
+        } else {
+            src.connect(ctx.destination);
+        }
         const token = this._playToken;
         src.onended = () => {
             if (this._playToken !== token || this._activeMode !== 'webaudio') return;
@@ -418,7 +512,8 @@ class InstantAudioPreview {
 
         // 1. Primary path: Existing native C++ libsin_dsp engine (< 5 ms from SSD / 0 ms C++ RAM LRU!)
         const durSec = entry?.content?.duration_seconds ?? entry?.item?.duration_seconds ?? 0;
-        if (Number.isFinite(numericId) && numericId > 0) {
+        const isMt = ['multitrack', 'zoom_h4'].includes(entry?.type || entry?.item?.type);
+        if (!isMt && Number.isFinite(numericId) && numericId > 0) {
             void window.gaiaTransport?.loadWaveformForItem?.(numericId, durSec, versionStamp);
         }
         const editorOpen = Boolean(window.gaiaEditorHost?.isOpen?.());
@@ -433,6 +528,10 @@ class InstantAudioPreview {
                 const res = await this.realtime.previewItem(numericId, {
                     play: Boolean(autoPlay),
                     seekSec: startSec,
+                    applyEdits: true,
+                    computePeaks: isMt,
+                    peakColumns: 400,
+                    loop: Boolean(window.gaiaTransport?.isLoopEnabled?.()),
                 });
                 if (this._playToken !== token) return;
                 if (res && res.ok) {
@@ -440,6 +539,13 @@ class InstantAudioPreview {
                     this._nativePlaying = Boolean(autoPlay);
                     this._nativePlayhead = Number(res.playhead_sec) || 0;
                     this._nativeDuration = Number(res.duration_sec) || 0;
+                    if (isMt && Array.isArray(res.master_peaks) && res.master_peaks.length >= 2) {
+                        const pairs = [];
+                        for (let i = 0; i + 1 < res.master_peaks.length; i += 2) {
+                            pairs.push([res.master_peaks[i], res.master_peaks[i + 1]]);
+                        }
+                        window.gaiaTransport?.setWaveformPeaks?.(pairs, this._nativeDuration);
+                    }
                     window.gaiaTransport?.setCustomDriver?.(this._transportDriver);
                     window.gaiaTransport?.render?.();
                     return;
@@ -477,6 +583,10 @@ class InstantAudioPreview {
 
         // 3. HTML5 streaming fallback (long audio tracks / unsupported Web Audio codecs)
         const audio = new Audio(streamUrl);
+        audio.loop = Boolean(window.gaiaTransport?.isLoopEnabled?.());
+        const mon = this._getMonitorVolumeState();
+        audio.volume = mon.volume;
+        audio.muted = mon.muted;
         this._activeAudioEl = audio;
         this._activeMode = 'html5';
         let appliedInitialSeek = false;

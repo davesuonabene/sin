@@ -5,11 +5,11 @@ description: Minimal CLI and HTTP workflow for inspecting GAIA vaults, searching
 
 # GAIA Manager CLI Skill
 
-Use `gaia` (`python -m gaia.cli`) against the running GAIA server (`http://127.0.0.1:8001` or `GAIA_URL`). Pass `--actor <name>` (or `GAIA_ACTOR`) so changes appear with attribution in GAIA's live History & activity toast. Add `--json` for structured output or `--ids` for pipe-friendly IDs.
+Use `gaia` (`python -m gaia.cli`) against the running GAIA server (`http://127.0.0.1:8001` or `GAIA_URL`). Pass `--actor <name>` (or `GAIA_ACTOR`) so changes appear with attribution in GAIA's live History & activity toast. Add `--json` for structured output (structured errors with `hint` go to `stderr`), `--ids` / `--ids-only` for ID lists, `--fields <f1,f2,...|compact|full>` to trim payloads, and `--dry-run` before mutating commands. See [`docs/cli.md`](../../../docs/cli.md) or run `python -m gaia.cli schema --json` for the live command/flag tree.
 
 ## 1. Orient & Search
-- Check daemon health, vaults, trash count, and playlists:
-  `python -m gaia.cli status`
+- One-call bootstrap (GAIA + SIN health, vaults, projects, trash, playlists, discovery pointers):
+  `python -m gaia.cli status --json` (or `python -m gaia.cli schema --json` for live flags)
 - Inspect folder hierarchy cheaply:
   `python -m gaia.cli tree --depth 2`
 - List root or folder contents (`vault_key:/rel/path` or folder ID):
@@ -30,7 +30,7 @@ Use `gaia` (`python -m gaia.cli`) against the running GAIA server (`http://127.0
   - `link-exports <exports_folder> [--scope <folder or vault:/>] [--dry-run | --apply] [--batch-size 100] [--csv FILE]` (proposes/applies visible `role=export` links from Ableton `.als` project folders to matching exports; dry-run by default; defaults to the exports folder's own vault unless `--scope` is given; excludes Ableton `Backup` folders and timestamped backup `.als` files; exports already linked to any candidate folder in either direction or visibly linked from any `.als` folder report `already_linked` and are never re-proposed; weak matched keys with `<3` alphanumeric chars, purely numeric, or symbols+digits only are flagged `needs_review` with `reason="weak_key"` and never applied by `--apply`; `.als`-stem matches whose folder title differs get lowered confidence; every proposal includes a `reason` string)
   - `rename <folder_or_item> <new_name>` (renames managed folders 1-1 on disk)
   - `dissolve <folder>` (moves children and aliases up one level and removes the folder)
-- Bulk tags & metadata:
+- Bulk tags & metadata (`tag create <name> --if-not-exists` and `playlist create <name> --if-not-exists` are safe to retry):
   - `tag add <item_or_folder> Kick Drums --recursive`
   - `tag rm <item_or_folder> OldTag --recursive`
   - `meta set <items...> bpm=128 key=Am --recursive`
@@ -58,5 +58,21 @@ Use `gaia` (`python -m gaia.cli`) against the running GAIA server (`http://127.0
   - `python -m gaia.cli undo` (reverses the latest reversible op or `undo <op_id>`)
 - **Vault structure export**: `python -m gaia.cli vault structure <vault> --json`
 
-## 4. SIN Metadata Proposals
+## 4. Projects, Portable Vaults & Cut/Export
+- Create a portable vault:
+  `python -m gaia.cli vault create "YANAMA" --portable --path "/Volumes/Crucial X10"`
+- Create a managed project inside a vault:
+  `python -m gaia.cli project create "yanama (vol.1)" --vault yanama --kind audio --engine simple_media`
+- Export single cuts (flattened mix or phase-aligned layered multitrack; add `--virtual` to store a zero-WAV `.gcut` recipe, `--no-source-links` to keep only `derived` lineage, and `--project <proj> --folder <subbin>` to export directly into a project subfolder):
+  `python -m gaia.cli export <source> --mode mix|multitrack [--virtual] [--layers ID1,ID2,...] --segment label:start:end --project <proj> [--folder <subbin>] --name PREFIX --normalize --target-peak-db -1.0 [--no-source-links]`
+- Materialize virtual `.gcut` cut(s) into real WAV / multitrack WAV files in place (preserving ID, tags, BPM, and `cut_origin`):
+  `python -m gaia.cli render <items|folders|projects...> [--recursive] [--format wav|mp3] [--dry-run]`
+- Inspect or re-slice a cut from its original source stem(s) (works cross-vault via portable `cut_origin`):
+  `python -m gaia.cli origin <cut_item> [--context-sec 10]`
+  `python -m gaia.cli recut <cut_item> [--start-frame N --end-frame N | --nudge-start-ms -5 --nudge-end-ms 10] [--new-version]`
+- Batch export from a JSON manifest (array or `{"exports": [...]}`):
+  `python -m gaia.cli export --manifest exports.json --dry-run`
+  `python -m gaia.cli export --manifest exports.json --actor agent --json`
+
+## 5. SIN Metadata Proposals
 - From SIN, propose BPM/key edits via `POST http://127.0.0.1:8001/sin-proposals/` and review/accept in GAIA (`python -m gaia.cli proposals list|accept|reject`).

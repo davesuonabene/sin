@@ -128,7 +128,7 @@ def infer_role_key(name: str) -> str:
     low = name.lower()
     if "kick" in low or "kk" in low:
         return "kick"
-    if "snare" in low and ("bottom" in low or "btm" in low):
+    if ("snare" in low or "snr" in low or low.startswith("sn ") or " sn " in low or "sn_" in low or "sn-" in low) and ("bottom" in low or "btm" in low):
         return "snare_btm"
     if "snare" in low or "snr" in low:
         return "snare"

@@ -1,180 +1,145 @@
 # SIN Architecture & Technical Documentation
 
-This document maintains high-level structural notes on how data, classes, execution pipelines, and components operate within the SIN platform. It outlines the architecture of **SIN** (the node editor workspace), **ERMES** (serialization engine), and **GAIA** (asset manager & backend). Note: IRIDE will be a future project.
+High-level architecture of **SIN** (node editor + DSP/ML rendering backend on `:8000`), **ERMES** (dual-language serialization & slot engine), **GAIA** (standalone physical vault library manager on `:8001`), and shared workspace packages including **IRIDE** (`packages/iride/`, live canvas visuals and probes).
 
 ---
 
 ## 1. High-Level Architecture Overview
 
-The SIN platform is divided into three distinct, specialized subsystem layers:
-
-```
+```text
 ┌────────────────────────────────────────────────────────────────────────┐
-│                         SIN (Node Editor Frontend)                     │
-│   Canvas UI, BaseNode Polymorphism, Inspector Panels & UI Widgets      │
+│                       SIN Editor Frontend (editor/)                    │
+│   LiteGraph Canvas, BaseNode Polymorphism, Inspector UI, packages/*    │
 └───────────────────────────────────┬────────────────────────────────────┘
                                     │ Visual Graph State
                                     ▼
 ┌────────────────────────────────────────────────────────────────────────┐
-│                     ERMES (Serialization Engine)                       │
-│   Subtree Traversal, Seed Evaluation, Dynamic Asset Resolver, Schemas  │
-└───────────────────────────────────┬────────────────────────────────────┘
-                                    │ Canonical JSON Payload (AudioNodeModel)
-                                    ▼
-┌────────────────────────────────────────────────────────────────────────┐
-│                      GAIA (Backend & DSP Engine)                       │
-│   ┌──────────────────────────────┐  ┌──────────────────────────────┐   │
-│   │   GAIA Asset Library Vaults  │  │     GAIA Audio DSP Engine    │   │
-│   │   (Indexing, DB, Vaults)     │  │   (DSP, FX, AudioObjects)    │   │
-│   └──────────────────────────────┘  └──────────────────────────────┘   │
-└────────────────────────────────────────────────────────────────────────┘
+│                     ERMES Serialization Engine (ermes/)                │
+│   Subtree Traversal, Mulberry32/FNV-1a Slot Language, Asset Resolver   │
+└──────────────┬───────────────────────────────────────────┬─────────────┘
+               │ Canonical sin-graph JSON                  │ Read-only catalog
+               ▼                                           ▼
+┌──────────────────────────────────────┐  ┌──────────────────────────────┐
+│   SIN Backend & DSP Engine (:8000)   │  │   GAIA Library Mgr (:8001)   │
+│ api.py · core/ · engine/ · dsp_mod/  │  │ gaia/ · gaia.db · vaults     │
+│ Offline Render + C++ Realtime WS     │  │ 1-1 Vaults, Mirrors, Projects│
+└──────────────────────────────────────┘  └──────────────────────────────┘
 ```
 
-### Subsystem Boundaries & Responsibilities
+### Subsystem Boundaries
 
-| Subsystem | Folder / Location | Responsibilities | Key Modules |
+| Subsystem | Location | Port / Runtime | Responsibilities |
 | :--- | :--- | :--- | :--- |
-| **SIN Editor** | `editor/` | Visual graph editing, drag-and-drop links, LiteGraph canvas rendering, polymorphic `BaseNode` classes, parameter field schemas, inspector UI controls. | `nodes/*`, `fields/*`, `ui/*`, `main.ts` |
-| **ERMES** | `ermes/` | Interop & serialization engine. Pre-serialization node subtree traversal (`visit`), random seed generation, dynamic asset pool resolution, Pydantic schemas, payload compilation. | `ermes/ts/*` (TS engine), `ermes/py/*` (Python models) |
-| **GAIA** | `gaia/` & `core/` | Python backend platform housing **GAIA Asset Library Vaults** (asset indexing, SQLite database, metadata extraction) and **GAIA Audio DSP Engine** (synthesis renderers, FX chains, pitch shifting, `AudioObject` trees, WAV rendering). | `gaia/*` (Vaults/DB), `core/*` (DSP Engine), `api.py` |
+| **SIN Frontend** | `editor/` -> `static/` | Served by SIN `:8000` | LiteGraph canvas, polymorphic `BaseNode` subclasses, declarative `FieldSchema` panels, Inspector UI. |
+| **Workspace Packages** | `packages/` | Imported by `editor/` & `gaia/static/` | `iride` (canvas visuals/probes), `ui`, `media-client` (realtime WS client), `graph-view`, `gaia-catalog-client`. |
+| **ERMES** | `ermes/ts/`, `ermes/py/` | Browser + Python | Bit-identical Mulberry32/FNV-1a slot micro-language, asset/random resolvers, Pydantic schemas, canonical `sin-graph` compiler. |
+| **SIN Backend & DSP** | `api.py`, `core/`, `engine/`, `dsp_modules/` | FastAPI `:8000` + native C++ | `/api/render`, `/api/preview`, offline Python/ML DSP renderers, tiled long-track cache, WebSocket realtime host, native C++ audio engine. |
+| **GAIA Library Manager** | `gaia/`, `gaia.db` | FastAPI `:8001` | Sole owner of vaults, mirrors, imports, SQLite asset graph, projects, playlists, metadata analysis, and `gaia` CLI. |
+
+### Single-Backend, Multi-View Contract
+
+- **One Backend, Three Thin Views:** Classical web UIs (`editor/`, `gaia/static/`), HTTP APIs (`:8000` / `:8001`), and CLIs (`sin`, `gaia`) all sit over the same FastAPI/domain contract—no duplicated business logic and no direct-SQLite CLI bypasses (`gaia/cli/*` is AST-guarded against DB/ORM imports).
+- **Shared Error Envelope:** Pure-stdlib [`core/api_errors.py`](../../core/api_errors.py) formats `{ ok: false, error, message, hint, detail }` across both FastAPI services while preserving `detail` for existing web UI callers.
+- **Live UI Sync & Undo:** Every GAIA CLI mutation routes through `:8001` with `X-Gaia-Actor`, bumping catalog `rev` and recording `VaultHistory` so agent actions appear live in the web UI and undo normally.
+- **Zero-Drift Discovery:** `gaia schema --json` (`gaia/cli/schema.py`) and `sin schema --json` introspect live parsers and `/openapi.json` dynamically.
 
 ---
 
-## 2. Component Layout & Directory Structure
+## 2. Repository & Component Layout
 
-```
+```text
 sin/
-├── gaia/                     # [GAIA Backend, Library Manager & DSP Engine]
-│   ├── dsp/ (or core/)       # Audio DSP operations, FX modules, AudioObjects, renderers
-│   │   ├── dsp.py            # Resampling, pitch shifting, gain, stretching
-│   │   ├── fx.py             # Equalizer, Compressor, Reverb, Saturation
-│   │   ├── engines.py        # Sample, Sequence, Track & Arrangement renderers
-│   │   └── audio_object.py   # Audio tree structure & graph execution
-│   ├── vaults/               # Asset management & DB controllers
-│   ├── main.py               # GAIA service entry point (Port 8001)
-│   └── routers/              # GAIA & DSP API endpoints
-│
-├── ermes/                    # [ERMES Serialization Engine]
-│   ├── ts/                   # TypeScript serialization, slot micro-language & resolvers
-│   │   ├── slotLanguage.ts   # Shared Mulberry32 PRNG, step_slots, cycle_seeds & modulo wrapping
-│   │   ├── assetResolver.ts  # Dynamic asset pool multi-slot population & GAIA hydration
-│   │   ├── randomResolver.ts # Random modifier multi-slot modulation & armed seed rolling
-│   │   └── serializer.ts     # Subtree compiler into canonical AudioNodeModel payload
-│   └── py/                   # Python serialization models, slot micro-language & validation
-│       ├── slot_language.py  # Bit-identical Python PRNG, slot pattern & seed evaluation
-│       ├── schemas.py        # Ermes AudioNodeModel, NodeSlotModel & FxModuleModel schemas
-│       └── compiler.py       # Headless graph compiler & auto-layout engine
-│
-└── editor/                   # [SIN Node Editor Frontend]
-    ├── src/
-    │   ├── nodes/            # BaseNode hierarchy & polymorphic custom nodes
-    │   ├── fields/           # FieldSchema & NodePanelSchema declarations
-    │   ├── ui/               # Inspector components (WidgetFactory, PropertiesWindow)
-    │   └── main.ts           # LiteGraph canvas setup & main UI event loop
-    ├── package.json
-    └── vite.config.ts
+├── api.py, run.py, cli.py    # SIN FastAPI app (:8000), server runner, Typer CLI
+├── core/                     # SIN Python DSP/ML engine & realtime host
+│   ├── base_object.py        # BaseObject root for backend graph execution
+│   ├── audio_object.py       # AudioObject hierarchy (Sample, Sequence, Track, Arrangement, Pool)
+│   ├── engines.py            # Offline synthesis renderers
+│   ├── dsp.py, fx.py         # Resampling, Rubber Band stretch, pitch, FX chains
+│   ├── realtime_host.py      # WebSocket bridge to native C++ realtime engine
+│   ├── plan_packer.py        # Compiles graph plans for realtime execution
+│   ├── env_config.py         # Cross-OS .env & typed DSP/model config loader
+│   ├── api_errors.py         # Shared pure-stdlib HTTP/CLI error envelope
+│   └── processors/           # ML/ONNX processors (DeepFilterNet3, Demucs/voice isolator, preamp denoise, tile_cache)
+├── engine/                   # Native C++ realtime audio engine (CMake -> libsin_dsp.dylib / sin_dsp.dll)
+├── dsp_modules/              # Header-only C++ DSP modules & manifest.json
+├── gaia/                     # GAIA standalone library manager (:8001)
+│   ├── main.py               # GAIA FastAPI entry point
+│   ├── models.py, database.py# SQLAlchemy models & SQLite DB + test isolation guard
+│   ├── vaults.py             # 1-1 physical vault operations
+│   ├── disk_guard.py         # MirrorWriteError protection for reference_1to1 mirrors
+│   ├── routers/              # 15 FastAPI routers (items, vaults, links, projects, mirrors, etc.)
+│   ├── cli/                  # `gaia` HTTP CLI (commands.py, client.py, formatters.py, schema.py)
+│   ├── metadata_cli.py       # Deprecated track metadata CLI (HTTP-first, offline parity)
+│   └── static/               # GAIA vanilla JS frontend & embedded editors
+├── ermes/                    # Dual-language serialization & slot engine
+│   ├── ts/                   # slotLanguage.ts, assetResolver.ts, randomResolver.ts, serializer.ts
+│   └── py/                   # slot_language.py, schemas.py, compiler.py
+├── editor/                   # SIN TypeScript/Vite/LiteGraph frontend (builds into static/)
+│   └── src/                  # nodes/, fields/, ui/, timeline/, irideProbeRegistry.ts, main.ts
+├── packages/                 # Shared JS/TS packages (iride, ui, media-client, graph-view, gaia-catalog-client)
+├── presets/                  # Built-in presets (drums/, field_loops/)
+├── tools/                    # build-engine.sh, build-engine.ps1, install-rubberband.ps1, generate_default_irs.py
+├── tests/                    # Python test runner (tests/run.py) & suites
+└── scratch/                  # Local scratch space
 ```
 
 ---
 
-## 3. Node Editor & Subtree Traversal (SIN ➔ ERMES)
+## 3. Node Editor & Serialization Pipeline (SIN ➔ ERMES ➔ SIN API)
 
-Before graph data is transmitted to the backend for preview or DSP rendering, **SIN** delegates state processing to **ERMES**.
+### 3.1 Frontend Classes (`editor/src/`)
 
-### 3.1 Core Classes & Roles
+- **Nodes (`editor/src/nodes/`):**
+  - [`BaseNode`](../../editor/src/nodes/BaseNode.ts) — abstract `LiteGraph.LGraphNode` base encapsulating square canvas rendering, badges, slots, and [`CanvasButton`](../../editor/src/ui/CanvasButton.ts).
+  - Concrete nodes: [`SampleNode`](../../editor/src/nodes/SampleNode.ts), [`SequenceNode`](../../editor/src/nodes/SequenceNode.ts), [`TrackNode`](../../editor/src/nodes/TrackNode.ts), [`ArrangementNode`](../../editor/src/nodes/ArrangementNode.ts), [`AssetFilterNode`](../../editor/src/nodes/AssetFilterNode.ts), [`RandomNode`](../../editor/src/nodes/RandomNode.ts), [`DisabledNode`](../../editor/src/nodes/DisabledNode.ts).
+- **Declarative Inspector (`editor/src/fields/` & `editor/src/ui/`):**
+  - [`FieldSchema`](../../editor/src/fields/FieldSchema.ts), [`NodePanelSchema`](../../editor/src/fields/NodePanelSchema.ts), [`SectionRendererFactory`](../../editor/src/ui/SectionRendererFactory.ts), [`WidgetFactory`](../../editor/src/ui/WidgetFactory.ts), [`PropertiesWindow`](../../editor/src/ui/PropertiesWindow.ts).
 
-#### **Frontend Canvas & Nodes (`editor/src/nodes/`)**
-* **[`BaseNode`](file:///c:/web-projects/sin/editor/src/nodes/BaseNode.ts)**: Abstract base class extending `LiteGraph.LGraphNode`.
-  * Declares static metadata defaults (`defaultColor`, `defaultIcon`, `badgeLabel`, `nodeType`, `defaultTab`, `tabs`) and dynamic fallback getters (`nodeColor`, `nodeIcon`, `badgeLabel`, `nodeType`, `propertiesTabs`, `defaultPropertiesTab`).
-  * Encapsulates square canvas node rendering (`drawCanvas()`) with sub-methods (`drawSelectionRing()`, `drawBody()`, `drawIcon()`, `drawSlots()`, `drawBadges()`, `drawNameBadge()`).
-  * Integrates canvas action buttons ([`CanvasButton`](file:///c:/web-projects/sin/editor/src/ui/CanvasButton.ts)).
-* **Concrete Node Implementations**:
-  * **[`SampleNode`](file:///c:/web-projects/sin/editor/src/nodes/SampleNode.ts)** (`Audio/Sample`): Multi-slot audio sample playback unit (`slots[0..S-1]`). Supports attached Asset Pools that deterministically populate all sample slots per seed.
-  * **[`SequenceNode`](file:///c:/web-projects/sin/editor/src/nodes/SequenceNode.ts)** (`Audio/Sequence`): Multi-slot step sequencer pattern generator (`slots[0..S-1]`). Evaluates a global `sample_slot` pattern field (e.g., `"0"`, `"0 1"`, `"rand"`) across steps with modulo wrapping (`idx % S`) against the connected upstream `SampleNode`, plus armed `seed` / `seed_refresh` control.
-  * **[`TrackNode`](file:///c:/web-projects/sin/editor/src/nodes/TrackNode.ts)** (`Audio/Track`): Track mixing & output routing node.
-  * **[`ArrangementNode`](file:///c:/web-projects/sin/editor/src/nodes/ArrangementNode.ts)** (`Audio/Arrangement`): Timeline arrangement & section quantizer with independent per-section `section_slots` addressing upstream `SequenceNode` or `SampleNode` slots (`idx % S`).
-  * **[`AssetFilterNode`](file:///c:/web-projects/sin/editor/src/nodes/AssetFilterNode.ts)** (`Audio/AssetFilter`): Asset Pool modifier with armed `seed` / `seed_refresh` control.
-  * **[`RandomNode`](file:///c:/web-projects/sin/editor/src/nodes/RandomNode.ts)** (`Audio/Random`): Relative parameter & step modulator with armed `seed` / `seed_refresh` control.
-  * **[`DisabledNode`](file:///c:/web-projects/sin/editor/src/nodes/DisabledNode.ts)** (`Audio/Disabled`): Bypass state indicator node.
+### 3.2 ERMES Pipeline
 
-#### **UI Controls, Panel Schemas & Component Renderers (`editor/src/fields/` & `editor/src/ui/`)**
-* **[`FieldSchema`](file:///c:/web-projects/sin/editor/src/fields/FieldSchema.ts)**: Declarative parameter schema interface (`key`, `label`, `type`, `default`, `min`, `max`, `step`, `unit`, `options`).
-* **[`NodePanelSchema`](file:///c:/web-projects/sin/editor/src/fields/NodePanelSchema.ts)**: Declarative inspector layout blueprint interface.
-* **[`SectionRendererFactory`](file:///c:/web-projects/sin/editor/src/ui/SectionRendererFactory.ts)**: Reusable UI component builder.
-* **[`WidgetFactory`](file:///c:/web-projects/sin/editor/src/ui/WidgetFactory.ts)**: Centralized field widget builder service (`.td-param-row`).
-* **[`PropertiesWindow`](file:///c:/web-projects/sin/editor/src/ui/PropertiesWindow.ts)**: Inspector host resolving `node.getPanelSchema()`.
+1. **Sync & Normalize:** Sync `node.properties` and normalize pin connections.
+2. **Subtree Traversal:** `visit(rootNodeId)` walks connected upstream inputs, skipping `Audio/Disabled` nodes.
+3. **Asset & Seed Resolution:** Queries GAIA (`:8001`) read-only for `AssetFilterNode` pools, advances armed seeds via Mulberry32/FNV-1a, and injects resolved audio paths & `original_bpm`.
+4. **Canonical Payload:** Emits an `AudioNodeModel` JSON payload (see [GRAPH_SCHEMA.md](./GRAPH_SCHEMA.md)) to **SIN API (`:8000`: `/api/render`, `/api/preview`)**.
 
 ---
 
-### 3.2 ERMES Serialization Pipeline
+## 4. SIN Backend, Native Engine & ML Stack (`api.py`, `core/`, `engine/`)
 
-When a render/preview is requested, ERMES executes the following pipeline:
+### 4.1 Offline DSP Graph (`core/`)
 
-```
-[ User Action / Property Edit ]
-              │
-              ▼
-[ Properties Sync & Connection Validation ]
-  - LiteGraph Node properties synced (node.properties)
-  - Pin links normalized (normalizeInputs)
-              │
-              ▼
-[ ERMES Subtree Traversal (visit(rootNodeId)) ]
-  - Recursive traversal of connected upstream input pins
-  - Exclude disabled/Audio/Disabled nodes
-              │
-              ▼
-[ ERMES Asset & Seed Resolution ]
-  - Query GAIA database for assigned asset pool filters (AssetFilterNode)
-  - Advance dynamic random seeds (moving vs self_render)
-  - Inject resolved audio file paths & original_bpm into payload
-              │
-              ▼
-[ ERMES Canonical JSON Serialization ]
-  - Output AudioNodeModel payload dictionary to GAIA API (/api/render, /api/preview)
-```
+- [`BaseObject`](../../core/base_object.py) and [`AudioObject`](../../core/audio_object.py) (`SampleObject`, `SequenceObject`, `TrackObject`, `ArrangementObject`, `ItemPoolObject`).
+- [`core/engines.py`](../../core/engines.py) — offline renderers (`SampleRenderer`, `SequenceRenderer`, `TrackRenderer`, `ArrangementRenderer`).
+- [`core/dsp.py`](../../core/dsp.py) & [`core/fx.py`](../../core/fx.py) — resampling, Rubber Band time-stretching, pitch shifting, EQ, compressor, reverb, gain, and convolution.
+
+### 4.2 Native C++ Realtime Engine & WebSocket Host
+
+- `engine/` compiles a native shared library (`engine/bin/libsin_dsp.dylib` on macOS/Linux via `tools/build-engine.sh`, `engine/bin/sin_dsp.dll` on Windows via `tools/build-engine.ps1`) using header-only modules from `dsp_modules/`.
+- `core/plan_packer.py` packs graph state into realtime execution plans; `core/realtime_host.py` streams control/audio state over WebSocket to `packages/media-client/`.
+
+### 4.3 ML Processors & Tiled Long-Track Cache (`core/processors/`)
+
+- **ONNX / Torch ML processors:** `deepfilternet3_onnx.py` (speech/noise suppression), `voice_isolator.py` (Demucs/stem isolation), `preamp_denoise.py` + `preamp_profiles.py` (hardware noise calibration), `chunked_inference.py`, and `model_manager.py` (`models_manifest.json`, configured via `core/env_config.py`).
+- **Background cooking & tiled streaming:** `cook_scheduler.py`, `tile_cache.py`, and `tile_scheduler.py` stream and cache 1h+ audio tracks in bounded float16 RAM/disk tiles (`SIN_TILE_RAM_MB`, `SIN_TILE_SEC`).
 
 ---
 
-## 4. Backend Processing & DSP Engine (ERMES ➔ GAIA)
+## 5. GAIA Asset Hierarchy, Links & Managed Projects (`gaia/`)
 
-Upon receiving an `AudioNodeModel` payload from ERMES, GAIA converts graph dictionaries into execution objects for DSP rendering:
-
-### 4.1 GAIA Object Hierarchy (`core/`)
-
-* **[`BaseObject`](file:///c:/web-projects/sin/core/base_object.py)**: Root class for all backend graph execution objects.
-* **[`AudioObject`](file:///c:/web-projects/sin/core/audio_object.py)**: Base class for audio rendering units. Subclasses include:
-  * `SampleObject`
-  * `TrackObject`
-  * `SequenceObject`
-  * `ArrangementObject`
-  * `ItemPoolObject`
-
-### 4.2 GAIA DSP Modules
-
-* **[`core/engines.py`](file:///c:/web-projects/sin/core/engines.py)**: Node synthesis renderers (`SampleRenderer`, `SequenceRenderer`, `TrackRenderer`, `ArrangementRenderer`).
-* **[`core/dsp.py`](file:///c:/web-projects/sin/core/dsp.py)**: DSP operations (resampling, pitch shifting, time stretching, gain scaling).
-* **[`core/fx.py`](file:///c:/web-projects/sin/core/fx.py)**: Audio FX chain modules (equalizer, compressor, gain, reverb).
-
----
-
-## 5. GAIA Asset Hierarchy and Managed Imports
-
-GAIA stores each library entry in one polymorphic Asset hierarchy. `audio` is the concrete raw-audio type; `track` and `sample` inherit from it. `sample.is_loop` is metadata, so loop and one-shot are not library types. MIDI, sequences, and generic files stay separate. Folder items keep their imported child rows and manifest projection; `ProjectItem` is the folder subtype used for project-owned files and the project state manifest.
-
-Folder types are generic collections, sample packs, multitracks, and managed Projects. `multitrack` is a folder interpretation: its children remain generic audio files. A device profile, such as Zoom H4, is a shareable JSON bundle in `.gaia/profiles/`; it supplies labels and a default preview without creating a database subtype.
-
-`POST /items/import` accepts a file, folder, or ZIP. Folder analysis selects collections, sample packs, or multitracks; a directly selected audio file is registered as raw `audio`. Projects are explicit creation workflows and are never auto-detected. Explicit multitrack imports retain validation warnings when lengths or filename roles look inconsistent.
-
-All folder-to-item and item-to-item relationships use GAIA's unified link model in `item_references`: any `FolderItem` (standard folder, collection, multitrack, or managed `ProjectItem`) can own a `context_id` (a non-folder item's context is its parent folder, or an explicit `FolderItem` `context_id`). Canonical `relation_kind` values are `link` (with `visible_in_folder` boolean and optional `attributes.role` such as `"export"`, `"derived"`, or `"member"`), `version` (base/older -> newer version with optional `revision_label`), `use`, `component`, `source`, and `supersedes`. `link` and `version` are DB-only, never copy or move files, and never block deleting or trashing either endpoint; `use`, `component`, `source`, and `supersedes` preserve deletion blocking semantics. Visible folder links (`visible_in_folder=true`) are scoped to the context folder's vault (cross-vault visible links return HTTP 409; hidden `link` and `version` edges may cross vaults). Unique tuples `(context_id, from_item_id, to_item_id, relation_kind)` are enforced by `uq_item_references_ctx_from_to_kind`, and `reference_service.create_reference` / `link_service.create_links` behave idempotently on duplicates. A disk write guard (`gaia/disk_guard.py`) blocks GAIA-generated files (`project.json`, checkpoints, history sidecars, derived copies) from being written inside `reference_1to1` mirrors or `external_reference` paths (`MirrorWriteError`). Creating a project from a file, folder, multitrack, sample pack, or another project leaves the source untouched and creates a `use` reference; `POST /projects/{id}/derived` (`register_derived_path`) keeps its legacy copy-into-`files/<stage>/` behavior for backward compatibility while storing canonical `relation_kind="link"` with `visible_in_folder=false` and `attributes.role="derived"`.
-
-Each managed `ProjectItem` keeps one `project.json` document at the project root (migrated from legacy `files/edit/current.json`). It carries the editor session state and a compact snapshot of project reference rows and paths. The SQLite graph remains canonical; `project.json` is an atomic, human-readable filesystem view, not a second relationship authority. GAIA creates no Markdown reference placeholders or stage/version documents, and never writes manifests for plain `FolderItem` contexts or external mirrors.
+- **Polymorphic Assets:** `audio` is the concrete base audio type; `track` and `sample` inherit from it (`sample.is_loop` is metadata). Folder interpretations cover generic folders, collections, sample packs, multitracks, and managed `ProjectItem` folders. Zoom H4 combines a portable device profile in `.gaia/profiles/zoom-recorders.json` with the `ZoomH4Item(MultitrackItem)` SQLAlchemy subtype (`polymorphic_identity="zoom_h4"` in `gaia/models.py`).
+- **Managed Imports:** `POST /items/import` accepts files, folders, or ZIPs; folder analysis detects collections, sample packs, or multitracks (never projects).
+- **Unified Link Model (`item_references`):** Any `FolderItem` can own a `context_id`. Canonical `relation_kind` values are `link` (with `visible_in_folder` and optional `attributes.role`), `version`, `use`, `component`, `source`, and `supersedes`.
+  - `link` and `version` are DB-only, never copy/move files, and never block delete/trash; `use`, `component`, `source`, and `supersedes` block deletion of referenced targets.
+  - Visible folder links (`visible_in_folder=true`) stay within the context folder's vault (HTTP 409 cross-vault); hidden `link` and `version` edges may cross vaults.
+  - `uq_item_references_ctx_from_to_kind` enforces uniqueness; link creation is idempotent.
+- **Disk Write Guard:** `gaia/disk_guard.py` raises `MirrorWriteError` if any GAIA-generated file (`project.json`, checkpoints, sidecars, derived copies) targets a `reference_1to1` mirror or `external_reference` path.
+- **Managed Projects:** Each `ProjectItem` keeps one `project.json` at the project root (migrated from legacy `files/edit/current.json`) with editor state and a compact reference snapshot. SQLite remains canonical; GAIA writes no Markdown placeholders or manifests for plain folders/mirrors. `POST /projects/{id}/derived` copies renders into `files/<stage>/` and records `relation_kind="link"`, `visible_in_folder=false`, `attributes.role="derived"`.
 
 ---
 
 ## 6. Architectural Compliance Rules
 
-As outlined in `AGENTS.md`:
-1. **GAIA Library Ownership**: GAIA is the sole library-management application. The SIN editor is a read-only consumer of GAIA assets (browsing, previewing, and using assets in nodes).
-2. **Polymorphic Node Architecture**: All node rendering, styling, badges, default properties, and panel schemas are encapsulated within `BaseNode` subclasses in `editor/src/nodes/`. External `if (node.type === ...)` conditionals are strictly prohibited.
-3. **Declarative Fields & Widget Factory**: Node parameters must be declared via `FieldSchema[]` arrays and rendered via `WidgetFactory.createRow()`.
+Per [`AGENTS.md`](../../AGENTS.md):
+1. **GAIA Library Ownership:** GAIA is the sole library-management app; SIN is a read-only asset consumer.
+2. **Polymorphic Node Architecture:** Node rendering, badges, defaults, and panel schemas live inside `BaseNode` subclasses in `editor/src/nodes/` (no external `if (node.type === ...)` switches).
+3. **Declarative Fields & Widget Factory:** Parameters are declared via `FieldSchema[]` and rendered via `WidgetFactory.createRow()`.

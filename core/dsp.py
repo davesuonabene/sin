@@ -213,6 +213,24 @@ def load_sample(filepath: Union[str, Path], target_sr: int = 44100) -> Tuple[np.
     loader = "SoundFile"
     source_sr = target_sr
     resampled = False
+    from core import virtual_cut
+    if virtual_cut.is_virtual_cut_path(path_obj):
+        loader = "VirtualCut"
+        pcm, source_sr, _ = virtual_cut.load_cut_layer_pcm(
+            path_obj,
+            layer_index=None,
+            target_sr=int(target_sr),
+            apply_layer_gains=True,
+        )
+        audio_array = np.asarray(pcm, dtype=np.float32)
+        duration_seconds = float(audio_array.shape[-1]) / float(target_sr) if target_sr else 0.0
+        channel_count = 1 if audio_array.ndim == 1 else int(audio_array.shape[0])
+        trace_runtime(
+            f"File loaded via {loader}: {path_obj.name}, {channel_count} ch, "
+            f"{audio_array.shape[-1]} frames ({(perf_counter() - load_started_at) * 1000.0:.1f} ms)"
+        )
+        set_runtime_cache(cache_key, (audio_array, duration_seconds))
+        return audio_array, duration_seconds
     try:
         # SoundFile is the direct, low-overhead path for the WAV/FLAC assets
         # managed by GAIA. Keep Librosa only as a compatibility fallback and

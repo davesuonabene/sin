@@ -998,7 +998,9 @@ def resolve_stream_target(db: Session, item_id: int) -> dict[str, Any] | None:
     eff_avail = "ready" if availability in {"ready", "available", None, ""} else availability
     target_path = abs_path
     resolved_mime = mime_type
-    if itype in {"multitrack", "zoom_h4"} and stems_json:
+    if str(abs_path or "").lower().endswith(".gcut"):
+        resolved_mime = "audio/wav"
+    elif itype in {"multitrack", "zoom_h4"} and stems_json:
         try:
             stems = json.loads(stems_json)
             if isinstance(stems, list) and stems and stems[0].get("absolute_path"):
@@ -1422,7 +1424,16 @@ def query_catalog(
                 alias_info_by_item.setdefault(int(to_id), (int(ref_id), int(ctx_id), role))
 
     items_out: list[dict[str, Any]] = []
-    include_full = str(fields).lower() == "full"
+    raw_fields = str(fields or "compact").strip()
+    raw_fields_low = raw_fields.lower()
+    requested_fields: list[str] | None = None
+    if raw_fields_low not in ("", "compact", "full"):
+        requested_fields = [f.strip() for f in raw_fields.split(",") if f.strip()]
+    full_only_keys = {
+        "updated_at", "source_kind", "source_path", "project_kind",
+        "editor_engine", "content_count", "audio_metadata", "extra",
+    }
+    include_full = raw_fields_low == "full" or bool(requested_fields and full_only_keys.intersection(requested_fields))
     for iid in page_ids:
         row = packed_by_id.get(iid)
         if not row:
@@ -1477,6 +1488,8 @@ def query_catalog(
             item_dict["content_count"] = row[19]
             item_dict["audio_metadata"] = row[21]
             item_dict["extra"] = row[22]
+        if requested_fields is not None:
+            item_dict = {k: item_dict.get(k) for k in requested_fields if k in item_dict or k in full_only_keys}
         items_out.append(item_dict)
 
     return {
@@ -1808,9 +1821,35 @@ def execute_batch(
                     missing = [x for x in numeric_ids if x not in found]
                     if missing:
                         raise LookupError(f"Step {idx} {op}: missing items {missing}")
-                if op == "trash":
-                    warnings.append(f"Step {idx}: {len(raw_ids)} item(s) will be moved to Virtual Trash (restorable)")
-                planned.append({"step": idx, "op": op, "count": len(raw_ids)})
+                if op == "patch":
+                    raw_fields_patch = dict(step.get("fields") or {})
+                    if not raw_fields_patch:
+                        raise ValueError(f"Step {idx} patch: no metadata fields provided")
+                    try:
+                        schemas.ItemUpdate(**raw_fields_patch)
+                    except Exception as exc:
+                        raise ValueError(f"Step {idx} patch: invalid fields ({exc})") from exc
+                    planned.append({
+                        "step": idx,
+                        "op": op,
+                        "count": len(raw_ids),
+                        "item_ids": raw_ids,
+                        "fields": sorted(raw_fields_patch.keys()),
+                        "recursive": bool(step.get("recursive", False)),
+                    })
+                elif op in {"tag_add", "tag_remove", "tag_set"}:
+                    planned.append({
+                        "step": idx,
+                        "op": op,
+                        "count": len(raw_ids),
+                        "item_ids": raw_ids,
+                        "tags": list(step.get("tags") or []),
+                        "recursive": bool(step.get("recursive", False)),
+                    })
+                else:
+                    if op == "trash":
+                        warnings.append(f"Step {idx}: {len(raw_ids)} item(s) will be moved to Virtual Trash (restorable)")
+                    planned.append({"step": idx, "op": op, "count": len(raw_ids), "item_ids": raw_ids})
             elif op in {"playlist_add", "playlist_remove"}:
                 pid = int(step["playlist_id"])
                 if not crud.get_playlist(db, pid):

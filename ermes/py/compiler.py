@@ -11,10 +11,12 @@ from __future__ import annotations
 import copy
 import math
 import re
-from typing import Any, Dict, List, Optional, Tuple, Set
+from typing import Any, Dict, List, Optional, Tuple, Set, Union
 from ermes.py.schemas import AudioNodeModel, FxModuleModel, NodeSlotModel
 from ermes.py.slot_language import (
+    hash_seed,
     mulberry32,
+    normalize_numeric_seed,
     resolve_cycle_seeds,
     resolve_modifier_slot_seeds,
     resolve_section_slot,
@@ -940,7 +942,12 @@ def _is_auto_bars(value: Any) -> bool:
     return False
 
 
-def compile_canonical_graph_to_audio_node_model(doc: Dict[str, Any], root_id: Optional[str] = None) -> AudioNodeModel:
+def compile_canonical_graph_to_audio_node_model(
+    doc: Dict[str, Any],
+    root_id: Optional[str] = None,
+    *,
+    lead_key_override: Optional[str] = None,
+) -> AudioNodeModel:
     """Compile a canonical sin-graph document directly to an AudioNodeModel tree."""
     valid, errors = validate_graph(doc)
     if not valid:
@@ -979,13 +986,14 @@ def compile_canonical_graph_to_audio_node_model(doc: Dict[str, Any], root_id: Op
     if not target_root or target_root not in nodes_by_id:
         raise ValueError(f"Root node '{target_root}' not found in graph.")
 
-    # Detect lead key for key matching
-    lead_key = None
-    for n in nodes:
-        n_props = n.get("properties", {})
-        if n_props.get("key_match_mode") == "lead" and n_props.get("key"):
-            lead_key = str(n_props.get("key")).strip()
-            break
+    # Detect lead key for key matching (explicit CLI/API override takes precedence)
+    lead_key = str(lead_key_override).strip() if lead_key_override else None
+    if not lead_key:
+        for n in nodes:
+            n_props = n.get("properties", {})
+            if n_props.get("key_match_mode") == "lead" and n_props.get("key"):
+                lead_key = str(n_props.get("key")).strip()
+                break
     if not lead_key:
         lead_key = str(settings.get("key", "C")).strip()
 
@@ -1130,6 +1138,8 @@ def compile_canonical_graph_to_audio_node_model(doc: Dict[str, Any], root_id: Op
             cycle_seeds=cycle_seeds_val,
             section_slots=section_slots_val,
             total_bars=float(total_bars) if total_bars is not None else None,
+            global_seed=settings.get("global_seed") if isinstance(settings, dict) else None,
+            field_seed=settings.get("field_seed") if isinstance(settings, dict) else None,
             probability=props.get("probability", 1.0),
             section_points=props.get("section_points", []),
             section_enabled=props.get("section_enabled", []),
@@ -1155,7 +1165,12 @@ def compile_canonical_graph_to_audio_node_model(doc: Dict[str, Any], root_id: Op
     return build_node(target_root)
 
 
-def compile_workspace_to_audio_node_model(preset: Dict[str, Any], root_num_id: Optional[int] = None) -> AudioNodeModel:
+def compile_workspace_to_audio_node_model(
+    preset: Dict[str, Any],
+    root_num_id: Optional[int] = None,
+    *,
+    lead_key_override: Optional[str] = None,
+) -> AudioNodeModel:
     """Compile a LiteGraph workspace preset dictionary directly to an AudioNodeModel tree."""
     graph = preset.get("graph") if "graph" in preset and "nodes" not in preset else preset
     nodes = graph.get("nodes", [])
@@ -1198,13 +1213,14 @@ def compile_workspace_to_audio_node_model(preset: Dict[str, Any], root_num_id: O
     if target_root_id not in nodes_by_num_id:
         raise ValueError(f"Root node {target_root_id} not found in workspace preset.")
 
-    # Detect lead key for key matching
-    lead_key = None
-    for n in nodes:
-        n_props = n.get("properties", {})
-        if n_props.get("key_match_mode") == "lead" and n_props.get("key"):
-            lead_key = str(n_props.get("key")).strip()
-            break
+    # Detect lead key for key matching (explicit CLI/API override takes precedence)
+    lead_key = str(lead_key_override).strip() if lead_key_override else None
+    if not lead_key:
+        for n in nodes:
+            n_props = n.get("properties", {})
+            if n_props.get("key_match_mode") == "lead" and n_props.get("key"):
+                lead_key = str(n_props.get("key")).strip()
+                break
     if not lead_key:
         lead_key = str(globals_params.get("key", "C")).strip()
 
@@ -1357,6 +1373,8 @@ def compile_workspace_to_audio_node_model(preset: Dict[str, Any], root_num_id: O
             cycle_seeds=cycle_seeds_val,
             section_slots=section_slots_val,
             total_bars=float(total_bars) if total_bars is not None else None,
+            global_seed=extra.get("global_seed") if isinstance(extra, dict) else None,
+            field_seed=extra.get("field_seed") if isinstance(extra, dict) else None,
             probability=props.get("probability", 1.0),
             section_points=props.get("section_points", []),
             section_enabled=props.get("section_enabled", []),
@@ -1382,14 +1400,500 @@ def compile_workspace_to_audio_node_model(preset: Dict[str, Any], root_num_id: O
     return build_node(target_root_id)
 
 
-def compile_any_to_audio_node_model(data: Dict[str, Any], isolate_target: Optional[str] = None) -> AudioNodeModel:
-    """Universal compiler: inspects format and produces canonical AudioNodeModel."""
-    if data.get("format") == "sin-graph":
-        return compile_canonical_graph_to_audio_node_model(data, root_id=isolate_target)
-    elif "graph" in data and "nodes" in data.get("graph", {}):
+VALID_REROLL_SCOPES = frozenset({"none", "global", "pools", "patterns"})
+
+
+def _derive_override_seed(base_seed: int, node_key: Any, salt: int = 0x5EED) -> int:
+    node_salt = normalize_numeric_seed(str(node_key), 1)
+    return int((hash_seed(base_seed, node_salt, salt) % 999999) + 1)
+
+
+def _advance_reroll_seed(current_seed: Any, node_key: Any, salt: int = 0x5245524F) -> int:
+    curr_int = normalize_numeric_seed(current_seed, 42)
+    node_salt = normalize_numeric_seed(str(node_key), 1)
+    nxt = int((hash_seed(curr_int, node_salt, salt) % 999999) + 1)
+    if nxt == (curr_int % 999999) + 1 or nxt == curr_int:
+        nxt = (nxt % 999999) + 1
+    return nxt
+
+
+def _pick_pool_item_for_seed(items: List[Any], seed_val: int, playback_mode: str = "Random") -> Optional[Dict[str, Any]]:
+    if not isinstance(items, list) or not items:
+        return None
+    n = len(items)
+    if n == 1:
+        return items[0] if isinstance(items[0], dict) else None
+    if str(playback_mode or "Random").strip().casefold() == "sequential":
+        idx = int(normalize_numeric_seed(seed_val, 0)) % n
+    else:
+        rng = mulberry32(hash_seed(normalize_numeric_seed(seed_val, 0), 0, 0x7001))
+        idx = min(n - 1, int(rng() * n))
+    chosen = items[idx]
+    return chosen if isinstance(chosen, dict) else None
+
+
+def _reselect_owner_from_pool(
+    owner_props: Dict[str, Any],
+    owner_type: str,
+    pool_props: Dict[str, Any],
+    new_seed: int,
+    node_key: Any,
+) -> None:
+    """Deterministically re-populate an owner's filepath/slots from an attached asset pool."""
+    selected_items = pool_props.get("selected_items")
+    if not isinstance(selected_items, list) or not selected_items:
+        return
+    playback_mode = str(pool_props.get("playbackMode") or "Random")
+    pool_props["seed"] = new_seed
+    pool_props.pop("output_value", None)
+    owner_props["seed"] = new_seed
+
+    node_salt = normalize_numeric_seed(str(node_key), 1)
+    raw_slots = owner_props.get("slots")
+    if isinstance(raw_slots, list) and raw_slots:
+        slot_seeds = resolve_modifier_slot_seeds(new_seed, len(raw_slots), node_salt)
+        for s_idx, slot_dict in enumerate(raw_slots):
+            if not isinstance(slot_dict, dict):
+                continue
+            chosen = _pick_pool_item_for_seed(selected_items, slot_seeds[s_idx % len(slot_seeds)], playback_mode)
+            if chosen is None:
+                continue
+            if owner_type == "sample":
+                fp = chosen.get("filepath") or chosen.get("absolute_path") or chosen.get("path")
+                if fp:
+                    slot_dict["filepath"] = fp
+                    if chosen.get("id") is not None:
+                        slot_dict["library_item_id"] = chosen["id"]
+                    if chosen.get("bpm") is not None or chosen.get("original_bpm") is not None:
+                        slot_dict["original_bpm"] = chosen.get("bpm") or chosen.get("original_bpm")
+                    if chosen.get("key") is not None:
+                        slot_dict["key"] = chosen.get("key")
+                else:
+                    slot_dict.pop("filepath", None)
+            elif owner_type == "sequence" and isinstance(chosen.get("sequence"), list):
+                slot_dict["sequence"] = list(chosen["sequence"])
+        active_idx = max(0, min(len(raw_slots) - 1, int(owner_props.get("active_slot", 0) or 0)))
+        active_slot = raw_slots[active_idx] if isinstance(raw_slots[active_idx], dict) else {}
+        if owner_type == "sample":
+            if active_slot.get("filepath"):
+                owner_props["filepath"] = active_slot["filepath"]
+                if active_slot.get("library_item_id") is not None:
+                    owner_props["library_item_id"] = active_slot["library_item_id"]
+            else:
+                owner_props.pop("filepath", None)
+        elif owner_type == "sequence" and isinstance(active_slot.get("sequence"), list):
+            owner_props["sequence"] = list(active_slot["sequence"])
+    else:
+        chosen = _pick_pool_item_for_seed(selected_items, new_seed, playback_mode)
+        if chosen is None:
+            return
+        if owner_type == "sample":
+            fp = chosen.get("filepath") or chosen.get("absolute_path") or chosen.get("path")
+            if fp:
+                owner_props["filepath"] = fp
+                if chosen.get("id") is not None:
+                    owner_props["library_item_id"] = chosen["id"]
+                if chosen.get("bpm") is not None or chosen.get("original_bpm") is not None:
+                    owner_props["original_bpm"] = chosen.get("bpm") or chosen.get("original_bpm")
+                if chosen.get("key") is not None:
+                    owner_props["key"] = chosen.get("key")
+            else:
+                owner_props.pop("filepath", None)
+        elif owner_type == "sequence" and isinstance(chosen.get("sequence"), list):
+            owner_props["sequence"] = list(chosen["sequence"])
+
+
+def _reseed_node_slots(props: Dict[str, Any], new_seed: int, node_key: Any) -> None:
+    raw_slots = props.get("slots")
+    if isinstance(raw_slots, list) and raw_slots:
+        slot_seeds = resolve_modifier_slot_seeds(new_seed, len(raw_slots), normalize_numeric_seed(str(node_key), 1))
+        for idx, slot in enumerate(raw_slots):
+            if isinstance(slot, dict):
+                slot["seed"] = slot_seeds[idx % len(slot_seeds)]
+
+
+def _bars_matches(raw_val: Any, old_global: Any) -> bool:
+    if raw_val is None or str(raw_val).strip().lower() == "global":
+        return True
+    if old_global is None:
+        return False
+    try:
+        return abs(float(raw_val) - float(old_global)) < 1e-6
+    except (TypeError, ValueError):
+        return False
+
+
+def _apply_model_dict_overrides(
+    node_dict: Dict[str, Any],
+    *,
+    bpm: Optional[float],
+    key: Optional[str],
+    bars: Optional[float],
+    old_global_bars: Any,
+    seed: Optional[Union[str, float, int]],
+    reroll: str,
+    is_root: bool,
+    path_key: str = "root",
+) -> None:
+    ntype = str(node_dict.get("node_type") or "track").lower()
+    if bpm is not None:
+        node_dict["bpm"] = float(bpm)
+        node_dict["target_bpm"] = float(bpm)
+    if key is not None:
+        if is_root and ntype != "sample":
+            node_dict["key"] = str(key).strip()
+        if node_dict.get("key_match_mode") == "follow":
+            src_key = str(node_dict.get("key") or "C").strip()
+            algo = str(node_dict.get("key_match_algorithm") or "nearest").strip()
+            node_dict["transpose"] = calculate_key_match_transpose(src_key, str(key).strip(), algo)
+    if bars is not None:
+        if is_root or (ntype in ("track", "sequence", "arrangement") and _bars_matches(node_dict.get("total_bars"), old_global_bars)):
+            node_dict["total_bars"] = float(bars)
+
+    affect_pools = seed is not None or reroll in ("global", "pools")
+    affect_patterns = seed is not None or reroll in ("global", "patterns")
+    if seed is not None:
+        base_seed = normalize_numeric_seed(seed, 0)
+        derived = base_seed if is_root else _derive_override_seed(base_seed, path_key)
+        node_dict["seed"] = derived
+        node_dict["global_seed"] = base_seed
+        node_dict["field_seed"] = base_seed
+        _reseed_node_slots(node_dict, derived, path_key)
+    if reroll != "none":
+        is_pool_node = bool(node_dict.get("selected_items")) or ntype == "sample"
+        is_pattern_node = ntype in ("sequence", "arrangement")
+        if (affect_pools and is_pool_node) or (affect_patterns and is_pattern_node) or (reroll == "global" and is_root):
+            nxt = _advance_reroll_seed(node_dict.get("seed"), path_key)
+            node_dict["seed"] = nxt
+            _reseed_node_slots(node_dict, nxt, path_key)
+        if affect_pools:
+            node_dict["global_seed"] = _advance_reroll_seed(node_dict.get("global_seed"), f"{path_key}:global")
+        if affect_patterns:
+            node_dict["field_seed"] = _advance_reroll_seed(node_dict.get("field_seed"), f"{path_key}:field")
+
+    if affect_pools and isinstance(node_dict.get("selected_items"), list) and node_dict["selected_items"]:
+        eff_seed = normalize_numeric_seed(node_dict.get("seed"), 42)
+        chosen = _pick_pool_item_for_seed(node_dict["selected_items"], eff_seed, str(node_dict.get("playbackMode") or "Random"))
+        if chosen and ntype == "sample":
+            fp = chosen.get("filepath") or chosen.get("absolute_path") or chosen.get("path")
+            if fp:
+                node_dict["filepath"] = fp
+            else:
+                node_dict.pop("filepath", None)
+
+    for idx, child in enumerate(node_dict.get("children") or []):
+        if isinstance(child, dict):
+            _apply_model_dict_overrides(
+                child,
+                bpm=bpm,
+                key=key,
+                bars=bars,
+                old_global_bars=old_global_bars,
+                seed=seed,
+                reroll=reroll,
+                is_root=False,
+                path_key=f"{path_key}.{child.get('node_id', idx)}",
+            )
+
+
+def apply_graph_overrides(
+    data: Dict[str, Any],
+    *,
+    bpm: Optional[float] = None,
+    key: Optional[str] = None,
+    bars: Optional[float] = None,
+    seed: Optional[Union[str, float, int]] = None,
+    reroll: str = "none",
+) -> Dict[str, Any]:
+    """Return a copy of a graph/workspace/model payload with CLI/render overrides applied BEFORE compilation."""
+    reroll_norm = str(reroll if reroll is not None else "none").strip().lower()
+    if reroll_norm not in VALID_REROLL_SCOPES:
+        raise ValueError(
+            f"Invalid reroll scope '{reroll}'. Expected one of: {', '.join(sorted(VALID_REROLL_SCOPES))}."
+        )
+    if bpm is None and key is None and bars is None and seed is None and reroll_norm == "none":
+        return data
+
+    doc = copy.deepcopy(data)
+    base_seed_int = normalize_numeric_seed(seed, 0) if seed is not None else None
+    reroll_pools = reroll_norm in ("global", "pools")
+    reroll_patterns = reroll_norm in ("global", "patterns")
+
+    # 1. Canonical sin-graph
+    if doc.get("format") == "sin-graph":
+        settings = doc.setdefault("settings", {})
+        old_bars = settings.get("total_bars")
+        if bpm is not None:
+            settings["bpm"] = float(bpm)
+        if key is not None:
+            settings["key"] = str(key).strip()
+        if bars is not None:
+            settings["total_bars"] = float(bars)
+        if base_seed_int is not None:
+            settings["seed"] = base_seed_int
+            settings["global_seed"] = base_seed_int
+            settings["field_seed"] = base_seed_int
+        if reroll_pools:
+            settings["global_seed"] = _advance_reroll_seed(settings.get("global_seed", settings.get("seed", 0)), "global_pool")
+        if reroll_patterns:
+            settings["field_seed"] = _advance_reroll_seed(settings.get("field_seed", settings.get("seed", 0)), "global_field")
+
+        nodes = doc.get("nodes", [])
+        nodes_by_id = {n["id"]: n for n in nodes if isinstance(n, dict) and "id" in n}
+        output_id = doc.get("output")
+        owner_by_modifier: Dict[str, str] = {}
+        for att in doc.get("attachments", []) or []:
+            if isinstance(att, dict) and att.get("modifier") and att.get("owner"):
+                owner_by_modifier[att["modifier"]] = att["owner"]
+
+        for node in nodes:
+            if not isinstance(node, dict):
+                continue
+            nid = node.get("id")
+            ntype = str(node.get("type") or "track").lower()
+            props = node.setdefault("properties", {})
+
+            if bpm is not None and ntype in AUDIO_NODE_TYPES:
+                props["bpm"] = float(bpm)
+                props["target_bpm"] = float(bpm)
+            if key is not None:
+                props.pop("key_match_transpose", None)
+                if nid == output_id and ntype != "sample":
+                    props["key"] = str(key).strip()
+            if bars is not None:
+                if nid == output_id:
+                    props["total_bars"] = float(bars)
+                elif ntype in ("track", "sequence", "arrangement") and _bars_matches(props.get("total_bars"), old_bars):
+                    props["total_bars"] = float(bars)
+
+            pool_seed_changed = False
+            if ntype == "asset_filter":
+                cur_seed = props.get("seed")
+                if base_seed_int is not None:
+                    cur_seed = _derive_override_seed(base_seed_int, nid, 0x7001)
+                    props["seed"] = cur_seed
+                    pool_seed_changed = True
+                if reroll_pools:
+                    cur_seed = _advance_reroll_seed(cur_seed, nid, 0x7002)
+                    props["seed"] = cur_seed
+                    pool_seed_changed = True
+                if pool_seed_changed:
+                    owner_id = owner_by_modifier.get(nid)
+                    owner_node = nodes_by_id.get(owner_id) if owner_id else None
+                    if owner_node is not None:
+                        _reselect_owner_from_pool(
+                            owner_node.setdefault("properties", {}),
+                            str(owner_node.get("type") or "sample").lower(),
+                            props,
+                            int(cur_seed),
+                            nid,
+                        )
+            elif ntype in ("random", "sequence", "arrangement"):
+                cur_seed = props.get("seed")
+                changed = False
+                if base_seed_int is not None:
+                    cur_seed = _derive_override_seed(base_seed_int, nid, 0x5EED)
+                    props["seed"] = cur_seed
+                    changed = True
+                if reroll_patterns:
+                    cur_seed = _advance_reroll_seed(cur_seed, nid, 0x5245524F)
+                    props["seed"] = cur_seed
+                    changed = True
+                if changed:
+                    _reseed_node_slots(props, int(cur_seed), nid)
+            elif ntype == "sample":
+                has_pool = isinstance(props.get("selected_items"), list) and bool(props.get("selected_items"))
+                if has_pool:
+                    cur_seed = props.get("seed")
+                    changed = False
+                    if base_seed_int is not None:
+                        cur_seed = _derive_override_seed(base_seed_int, nid, 0x7001)
+                        changed = True
+                    if reroll_pools:
+                        cur_seed = _advance_reroll_seed(cur_seed, nid, 0x7002)
+                        changed = True
+                    if changed:
+                        _reselect_owner_from_pool(props, "sample", props, int(cur_seed), nid)
+                elif base_seed_int is not None or reroll_patterns:
+                    cur_seed = props.get("seed")
+                    if base_seed_int is not None:
+                        cur_seed = _derive_override_seed(base_seed_int, nid, 0x5EED)
+                        props["seed"] = cur_seed
+                    if reroll_patterns:
+                        cur_seed = _advance_reroll_seed(cur_seed, nid, 0x5245524F)
+                        props["seed"] = cur_seed
+            elif nid == output_id and base_seed_int is not None:
+                props["seed"] = base_seed_int
+
+        return doc
+
+    # 2. LiteGraph workspace preset
+    if "graph" in doc and isinstance(doc.get("graph"), dict) and "nodes" in doc["graph"]:
+        graph = doc["graph"]
+        extra = graph.setdefault("extra", {})
+        globals_params = extra.setdefault("global_parameters", {})
+        old_bars = globals_params.get("total_bars")
+        if bpm is not None:
+            globals_params["bpm"] = float(bpm)
+        if key is not None:
+            globals_params["key"] = str(key).strip()
+        if bars is not None:
+            globals_params["total_bars"] = float(bars)
+        if base_seed_int is not None:
+            extra["global_seed"] = base_seed_int
+            extra["field_seed"] = base_seed_int
+        if reroll_pools:
+            extra["global_seed"] = _advance_reroll_seed(extra.get("global_seed", 0), "ws_global_pool")
+        if reroll_patterns:
+            extra["field_seed"] = _advance_reroll_seed(extra.get("field_seed", 0), "ws_global_field")
+
+        nodes = graph.get("nodes", [])
+        nodes_by_id = {n["id"]: n for n in nodes if isinstance(n, dict) and "id" in n}
+        root_num_id = extra.get("main_preview", {}).get("node_id")
+
+        for node in nodes:
+            if not isinstance(node, dict):
+                continue
+            nid = node.get("id")
+            props = node.setdefault("properties", {})
+            lite_type = node.get("type", "Audio/Track")
+            ntype = REVERSE_LITE_GRAPH_TYPE_MAP.get(lite_type, str(props.get("node_type") or "track").lower())
+
+            if bpm is not None and ntype in AUDIO_NODE_TYPES:
+                props["bpm"] = float(bpm)
+                props["target_bpm"] = float(bpm)
+            if key is not None:
+                props.pop("key_match_transpose", None)
+                if nid == root_num_id and ntype != "sample":
+                    props["key"] = str(key).strip()
+            if bars is not None:
+                if nid == root_num_id:
+                    props["total_bars"] = float(bars)
+                elif ntype in ("track", "sequence", "arrangement") and _bars_matches(props.get("total_bars"), old_bars):
+                    props["total_bars"] = float(bars)
+
+            if ntype == "asset_filter":
+                cur_seed = props.get("seed")
+                changed = False
+                if base_seed_int is not None:
+                    cur_seed = _derive_override_seed(base_seed_int, nid, 0x7001)
+                    props["seed"] = cur_seed
+                    changed = True
+                if reroll_pools:
+                    cur_seed = _advance_reroll_seed(cur_seed, nid, 0x7002)
+                    props["seed"] = cur_seed
+                    changed = True
+                if changed:
+                    parent_id = props.get("parentId")
+                    owner_node = nodes_by_id.get(parent_id)
+                    if owner_node is None:
+                        for cand in nodes:
+                            if isinstance(cand, dict) and cand.get("properties", {}).get("asset_modifier_id") == nid:
+                                owner_node = cand
+                                break
+                    if owner_node is not None:
+                        o_props = owner_node.setdefault("properties", {})
+                        o_type = REVERSE_LITE_GRAPH_TYPE_MAP.get(owner_node.get("type", ""), str(o_props.get("node_type") or "sample").lower())
+                        _reselect_owner_from_pool(o_props, o_type, props, int(cur_seed), nid)
+            elif ntype in ("random", "sequence", "arrangement"):
+                cur_seed = props.get("seed")
+                changed = False
+                if base_seed_int is not None:
+                    cur_seed = _derive_override_seed(base_seed_int, nid, 0x5EED)
+                    props["seed"] = cur_seed
+                    changed = True
+                if reroll_patterns:
+                    cur_seed = _advance_reroll_seed(cur_seed, nid, 0x5245524F)
+                    props["seed"] = cur_seed
+                    changed = True
+                if changed:
+                    _reseed_node_slots(props, int(cur_seed), nid)
+            elif ntype == "sample":
+                has_pool = isinstance(props.get("selected_items"), list) and bool(props.get("selected_items"))
+                if has_pool:
+                    cur_seed = props.get("seed")
+                    changed = False
+                    if base_seed_int is not None:
+                        cur_seed = _derive_override_seed(base_seed_int, nid, 0x7001)
+                        changed = True
+                    if reroll_pools:
+                        cur_seed = _advance_reroll_seed(cur_seed, nid, 0x7002)
+                        changed = True
+                    if changed:
+                        _reselect_owner_from_pool(props, "sample", props, int(cur_seed), nid)
+                elif base_seed_int is not None or reroll_patterns:
+                    cur_seed = props.get("seed")
+                    if base_seed_int is not None:
+                        cur_seed = _derive_override_seed(base_seed_int, nid, 0x5EED)
+                        props["seed"] = cur_seed
+                    if reroll_patterns:
+                        cur_seed = _advance_reroll_seed(cur_seed, nid, 0x5245524F)
+                        props["seed"] = cur_seed
+            elif nid == root_num_id and base_seed_int is not None:
+                props["seed"] = base_seed_int
+
+        return doc
+
+    # 3. Direct AudioNodeModel dict
+    if "node_name" in doc and ("children" in doc or "node_type" in doc):
+        _apply_model_dict_overrides(
+            doc,
+            bpm=bpm,
+            key=key,
+            bars=bars,
+            old_global_bars=doc.get("total_bars"),
+            seed=seed,
+            reroll=reroll_norm,
+            is_root=True,
+        )
+        return doc
+
+    return doc
+
+
+def compile_any_to_audio_node_model(
+    data: Dict[str, Any],
+    isolate_target: Optional[str] = None,
+    *,
+    bpm: Optional[float] = None,
+    key: Optional[str] = None,
+    bars: Optional[float] = None,
+    seed: Optional[Union[str, float, int]] = None,
+    reroll: str = "none",
+) -> AudioNodeModel:
+    """Universal compiler: inspects format, applies pre-compile overrides, and produces canonical AudioNodeModel."""
+    effective_data = apply_graph_overrides(
+        data,
+        bpm=bpm,
+        key=key,
+        bars=bars,
+        seed=seed,
+        reroll=reroll,
+    )
+    key_override = str(key).strip() if key is not None else None
+    if effective_data.get("format") == "sin-graph":
+        model = compile_canonical_graph_to_audio_node_model(
+            effective_data,
+            root_id=isolate_target,
+            lead_key_override=key_override,
+        )
+    elif "graph" in effective_data and "nodes" in effective_data.get("graph", {}):
         num_target = int(isolate_target) if isolate_target and isolate_target.isdigit() else None
-        return compile_workspace_to_audio_node_model(data, root_num_id=num_target)
-    elif "node_name" in data and ("children" in data or "node_type" in data):
-        return AudioNodeModel(**data)
+        model = compile_workspace_to_audio_node_model(
+            effective_data,
+            root_num_id=num_target,
+            lead_key_override=key_override,
+        )
+    elif "node_name" in effective_data and ("children" in effective_data or "node_type" in effective_data):
+        model = AudioNodeModel(**effective_data)
     else:
         raise ValueError("Unrecognized graph payload: must be 'sin-graph', workspace preset, or AudioNodeModel.")
+
+    if key_override is not None and model.node_type != "sample":
+        model.key = key_override
+    if bars is not None:
+        model.total_bars = float(bars)
+    if bpm is not None:
+        model.bpm = float(bpm)
+        model.target_bpm = float(bpm)
+    return model

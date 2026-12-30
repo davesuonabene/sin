@@ -1,24 +1,33 @@
 # Organizing & Playlists
 
-<!-- Outline scaffold — Phase 2+ fills full prose -->
-
-Browse, analyze, group, and curate sounds across vaults without breaking physical directory ownership.
+Import, analyze, group, link, and curate audio across vaults without breaking physical directory ownership.
 
 ---
 
-## Outline
+## Managed Imports
 
-- **Managed Import Inspector**: Importing individual files, folders, or ZIPs (`Import assets` or drag & drop); auto-detection of collections, sample packs, and multitracks.
-- **Folders vs. Dissolve Folder**:
-  - Normal vault folders map 1-1 to directories on disk; `Delete` removes the folder and its contents (safely preserving external references and project-referenced items).
-  - **Dissolve folder** (`Selection` / context menu) moves direct children and visible folder links into the parent folder and removes only the folder container.
-- **Unified Links & Virtual Memberships**:
-  - Link items across folders (and across vaults for hidden `link` or `version` edges) without copying or moving files (`POST /links`, `gaia link`, `gaia mv --reference`); visible folder links (`visible_in_folder=true`) stay within the context folder's vault (cross-vault visible links return HTTP 409).
-  - Visible `link` rows (`visible_in_folder=true`) surface items inside virtual folders (`ls`, `tree`, `search --under`, folder badge with role/origin tooltip) while hidden `link` rows and `version` chains remain inspectable in the item **Links** panel (`GET /items/{id}/links`, `gaia links`) without cluttering folder listings.
-  - **Export Matching (`gaia link-exports`)**: Dry-run-first matcher pairing audio/video exports back to Ableton `.als` project folders within the exports folder's vault by default (unless `--scope` is passed), excluding Ableton `Backup` folders/files, reporting existing `.als`-folder or candidate-folder links as `already_linked`, flagging weak matched keys (`<3` alphanumeric chars, purely numeric, or symbols+digits only) as `needs_review` (`reason="weak_key"`, excluded from `--apply`), lowering confidence when an `.als` stem differs from its folder title, exposing a `reason` on every proposal, and applying only `unique` matches as visible `role="export"` links in undoable batches with `--apply`.
-  - Links (`link`, `version`) are DB-only, never write inside `reference_1to1` mirrors, and never block `Delete` / Trash; `gaia unlink` / `gaia unref` / Trash restore preserve exact link kind, visibility, role, and revision.
-- **Filtering & Metadata Analysis**: Type chips (`audio`, `track`, `sample`, `folder`, `project`, etc.), tag chips, search bar, and **Analyze metadata** (BPM, key, duration).
-- **Cross-Vault Playlists**: Creating ordered horizontal playlists (`Playlists → New playlist…` or sidebar `+`) that span vaults without moving files or changing vault ownership.
+- Use **Import assets** (or drag & drop files, folders, or ZIPs onto the list, or `gaia import`).
+- Folder analysis auto-detects collections, sample packs, and multitracks; individual audio files register as base `audio`. Projects are always created explicitly.
+
+## Folders vs. Dissolve Folder
+
+- **Normal vault folders** (`FolderItem`) map 1-1 to physical directories on disk. Pressing `Delete` / `Backspace` moves the folder and its managed contents to restorable Virtual Trash (external references are only untracked; items referenced by an external `ProjectItem` are preserved).
+- **Dissolve folder** (`Selection` / context menu, `POST /items/folders/{id}/dissolve`, or `gaia dissolve`) moves direct children and visible folder links into the parent folder and removes only the folder container.
+
+## Unified Links & Virtual Memberships
+
+- **DB-only edges:** Link items across folders without copying or moving files (`POST /links`, `gaia link`, `gaia mv --reference`). `link` and `version` edges never write inside `reference_1to1` mirrors and never block `Delete` / Trash; `gaia unlink`, `gaia unref`, and Trash restore preserve exact kind, visibility, role, and revision.
+- **Visibility rules:** Visible links (`visible_in_folder=true`) surface items inside virtual folders (`ls`, `tree`, `search --under`, folder badge) and must stay within the context folder's vault (HTTP 409 cross-vault). Hidden `link` rows and `version` chains may cross vaults and appear in the item **Links** panel (`GET /items/{id}/links`, `gaia links`).
+- **Ableton export matching (`gaia link-exports`):** Dry-run-first matcher pairing audio/video exports to `.als` project folders within the exports folder's vault by default (override with `--scope`). Excludes Ableton `Backup` folders/files, marks existing links `already_linked`, flags weak keys (`<3` alnum chars, purely numeric, or symbols+digits only) as `needs_review` (`reason="weak_key"`, skipped by `--apply`), lowers confidence when an `.als` stem differs from its folder title, reports a `reason` per proposal, and commits only `unique` matches as visible `role="export"` links in undoable batches with `--apply`.
+
+## Filtering & Metadata Analysis
+
+- Filter via type chips (`audio`, `track`, `sample`, `folder`, `project`, etc.), tag chips (`gaia tag`), and the search bar (`gaia search`).
+- Run **Analyze metadata** (`gaia analyze`) to populate BPM, musical key, and duration; bulk-edit fields via `gaia meta set` or `python -m gaia.metadata_cli`.
+
+## Cross-Vault Playlists
+
+- Create ordered horizontal playlists via **`Playlists → New playlist…`** (sidebar `+`, or `gaia playlist`). Playlists span vaults without moving files or changing vault ownership.
 
 ---
 

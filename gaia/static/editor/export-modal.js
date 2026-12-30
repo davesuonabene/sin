@@ -29,6 +29,10 @@ export function createExportModal() {
     const filenameInput = $('media-export-filename');
     const filenameHint = $('media-export-filename-hint');
     const formatSelect = $('media-export-format');
+    const exportModeField = $('media-export-mode-field');
+    const exportModeSelect = $('media-export-mode');
+    const virtualField = $('media-export-virtual-field');
+    const virtualCheckbox = $('media-export-virtual');
 
     const vaultChoice = $('media-export-choice-vault');
     const externalChoice = $('media-export-choice-external');
@@ -92,8 +96,28 @@ export function createExportModal() {
     function updateFilenameHint() {
         if (!filenameHint || !currentContext) return;
         const base = (filenameInput?.value || '').trim() || defaultBaseName(currentContext.target);
-        const ext = formatSelect?.value || (currentContext.target?.media_kind === 'video' ? 'mp4' : 'wav');
+        const isVirtual = Boolean(virtualCheckbox?.checked && !virtualCheckbox?.disabled);
+        const isMtExport = Boolean(currentContext.target?.is_multitrack && exportModeSelect?.value === 'multitrack');
         const segs = currentContext.segments || [];
+        if (isVirtual) {
+            if (segs.length > 1) {
+                const firstLabel = (segs[0]?.label || 'cut-01').trim();
+                filenameHint.textContent = `Creates ${segs.length} virtual cut recipe(s), e.g. "${base}-${firstLabel}.gcut" (no WAV render)`;
+            } else {
+                filenameHint.textContent = `Creates virtual cut recipe: "${base}.gcut" (no WAV render)`;
+            }
+            return;
+        }
+        if (isMtExport) {
+            if (segs.length > 1) {
+                const firstLabel = (segs[0]?.label || 'cut-01').trim();
+                filenameHint.textContent = `Creates ${segs.length} multitrack folder(s), e.g. "${base}-${firstLabel}/"`;
+            } else {
+                filenameHint.textContent = `Creates multitrack folder: "${base}/"`;
+            }
+            return;
+        }
+        const ext = formatSelect?.value || (currentContext.target?.media_kind === 'video' ? 'mp4' : 'wav');
         if (segs.length > 1) {
             const firstLabel = (segs[0]?.label || 'cut-01').trim();
             filenameHint.textContent = `Creates ${segs.length} files, e.g. "${base}-${firstLabel}.${ext}"`;
@@ -149,9 +173,17 @@ export function createExportModal() {
         vaultFields?.classList.toggle('hidden', mode !== 'vault');
         externalFields?.classList.toggle('hidden', mode !== 'external_folder');
         projectFields?.classList.toggle('hidden', mode !== 'project');
+        if (virtualCheckbox && virtualField) {
+            const isVideo = currentContext?.target?.media_kind === 'video';
+            const allowVirtual = !isVideo && mode !== 'external_folder';
+            virtualCheckbox.disabled = !allowVirtual;
+            if (!allowVirtual) virtualCheckbox.checked = false;
+            virtualField.classList.toggle('hidden', isVideo);
+        }
         if (conflictBox) {
             conflictBox.classList.add('hidden');
         }
+        updateFilenameHint();
     }
 
     function buildRequestPayload() {
@@ -191,7 +223,11 @@ export function createExportModal() {
             volume: Number(stateSnap.volume ?? 1),
             normalize: Boolean(stateSnap.normalize),
             target_peak_db: Number(stateSnap.target_peak_db ?? -1),
-            output_format: formatSelect?.value || (target.media_kind === 'video' ? 'mp4' : 'wav'),
+            output_format: (target.is_multitrack && exportModeSelect?.value === 'multitrack')
+                ? 'wav'
+                : (formatSelect?.value || (target.media_kind === 'video' ? 'mp4' : 'wav')),
+            export_mode: target.is_multitrack ? (exportModeSelect?.value || 'mix') : 'mix',
+            virtual: Boolean(virtualCheckbox?.checked && !virtualCheckbox?.disabled),
             destination,
         };
         if (target.is_multitrack && Array.isArray(stateSnap.layers)) {
@@ -316,7 +352,16 @@ export function createExportModal() {
         if (filenameInput) {
             filenameInput.value = defaultBaseName(target, segments);
         }
+        if (exportModeField && exportModeSelect) {
+            const showMode = Boolean(target.is_multitrack);
+            exportModeField.classList.toggle('hidden', !showMode);
+            exportModeSelect.value = 'mix';
+        }
+        if (virtualCheckbox) {
+            virtualCheckbox.checked = false;
+        }
         updateFormatOptions(target.media_kind, stateSnapshot.output_format);
+        if (formatSelect) formatSelect.disabled = false;
         updateFilenameHint();
 
         const isProject = session?.persistence === 'project' && Boolean(session?.project_id);
@@ -347,6 +392,21 @@ export function createExportModal() {
     });
     filenameInput?.addEventListener('input', updateFilenameHint);
     formatSelect?.addEventListener('change', updateFilenameHint);
+    virtualCheckbox?.addEventListener('change', () => {
+        if (formatSelect) {
+            const isMtExport = Boolean(currentContext?.target?.is_multitrack && exportModeSelect?.value === 'multitrack');
+            formatSelect.disabled = Boolean(virtualCheckbox.checked) || isMtExport;
+        }
+        updateFilenameHint();
+    });
+    exportModeSelect?.addEventListener('change', () => {
+        const isMtExport = Boolean(currentContext?.target?.is_multitrack && exportModeSelect.value === 'multitrack');
+        if (formatSelect) {
+            if (isMtExport) formatSelect.value = 'wav';
+            formatSelect.disabled = isMtExport;
+        }
+        updateFilenameHint();
+    });
 
     externalBrowseBtn?.addEventListener('click', async () => {
         if (!window.gaiaAppBridge?.pickDiskFolder) {

@@ -42,4 +42,4 @@ PYTHONPATH=. .venv/bin/python .agents/skills/live-session-cropper/scripts/crop_s
 
 ## Handoff to `live-premix`
 
-After cropping is finalized (or as Stage 1 of a combined workflow), run the **`live-premix` v4.0** skill ([SKILL.md](file:///c:/web-projects/sin/.agents/skills/live-premix/SKILL.md)) on the same `--project-id` targets to build or extend the generalized selectable-jam Pre-Mix (`promote_reference_mix.py` / `premix_project.py`).
+After cropping is finalized (or as Stage 1 of a combined workflow), run the **`live-premix` v4.0** skill ([SKILL.md](../live-premix/SKILL.md)) on the same `--project-id` targets to build or extend the generalized selectable-jam Pre-Mix (`promote_reference_mix.py` / `premix_project.py`).

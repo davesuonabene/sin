@@ -18,6 +18,7 @@ import json
 import math
 import os
 import pathlib
+import re
 import struct
 import sys
 import time
@@ -179,6 +180,19 @@ def resolve_sample_path(raw_fp: str, project_dir: pathlib.Path) -> pathlib.Path:
     return cand
 
 
+def _infer_stem_group(label: str) -> str:
+    """Infer stem group ('drums', 'vocals', or 'melodics') from label when no grp-* bus exists."""
+    u = label.upper()
+    if re.search(
+        r"(?<![A-Z0-9])(?:KK|KICKS?|SNR|SNARES?|SN[\s_-]*(?:BTM|TOP)|TOMS?|OH|OVERHEADS?|HH|HIHATS?|RIMS?|DRUMS?|PERC)(?![A-Z])",
+        u,
+    ):
+        return "drums"
+    if re.search(r"(?<![A-Z0-9])(?:MIC|VOC|VOX)", u):
+        return "vocals"
+    return "melodics"
+
+
 def extract_project_stems(graph: dict, project_dir: pathlib.Path) -> list[dict[str, Any]]:
     """Extract ordered sample/channel/group records directly from a SIN canonical graph."""
     nodes = {n["id"]: n for n in graph.get("nodes", [])}
@@ -202,8 +216,11 @@ def extract_project_stems(graph: dict, project_dir: pathlib.Path) -> list[dict[s
             continue
         props = node.get("properties") or {}
         src_id = node["id"]
+        label = str(node.get("name") or props.get("node_name") or src_id)
         ch_id = src_to_ch.get(src_id)
         grp_id, grp_name = _resolve_group_bus(downstream.get(ch_id) if ch_id else None)
+        if not grp_id:
+            grp_name = _infer_stem_group(label)
 
         fp = resolve_sample_path(str(props.get("filepath") or ""), project_dir)
         info = sf.info(str(fp))
@@ -221,7 +238,7 @@ def extract_project_stems(graph: dict, project_dir: pathlib.Path) -> list[dict[s
             "ch_id": ch_id,
             "grp_id": grp_id,
             "group": grp_name,
-            "label": str(node.get("name") or props.get("node_name") or src_id),
+            "label": label,
             "asset_ref": props.get("asset_ref"),
             "path": str(fp),
             "frames": int(info.frames),

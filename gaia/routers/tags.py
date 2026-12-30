@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 from typing import Any
@@ -11,12 +11,18 @@ router = APIRouter(
 )
 
 @router.post("/", response_model=schemas.Tag)
-def create_tag(tag: schemas.TagCreate, db: Session = Depends(database.get_db)):
+def create_tag(
+    tag: schemas.TagCreate,
+    db: Session = Depends(database.get_db),
+    if_not_exists: bool = False,
+):
     clean = (tag.name or "").strip()
     if not clean:
         raise HTTPException(status_code=400, detail="Tag name cannot be empty")
     db_tag = crud.get_tag_by_name(db, name=clean)
     if db_tag:
+        if if_not_exists:
+            return db_tag
         raise HTTPException(status_code=400, detail="Tag already exists")
     return crud.create_tag(db=db, tag=schemas.TagCreate(name=clean))
 

@@ -1,8 +1,8 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from .. import crud, database, deletion_service, link_kinds, media_editor, models, portable_vaults, profiles, project_service, reference_service, schemas
+from .. import crud, database, deletion_service, history_service, link_kinds, media_editor, models, portable_vaults, profiles, project_service, reference_service, schemas
 
 
 router = APIRouter(prefix="/projects", tags=["projects"])
@@ -32,9 +32,13 @@ def list_profiles():
 
 
 @router.post("/", response_model=schemas.Item)
-def create_project(req: schemas.ProjectCreateRequest, db: Session = Depends(database.get_db)):
+def create_project(
+    req: schemas.ProjectCreateRequest,
+    db: Session = Depends(database.get_db),
+    request: Request = None,
+):
     try:
-        return project_service.create_project(
+        proj = project_service.create_project(
             db,
             req.name,
             req.project_type,
@@ -43,6 +47,15 @@ def create_project(req: schemas.ProjectCreateRequest, db: Session = Depends(data
             project_kind=req.project_kind,
             editor_engine=req.editor_engine,
         )
+        history_service.record_op(
+            db,
+            op="create_project",
+            summary=f"Created project '{proj.title or req.name}'",
+            vault_id=proj.vault_id,
+            actor=history_service.actor_from_request(request),
+            after={"project_id": proj.id, "title": proj.title, "editor_engine": getattr(proj, "editor_engine", None)},
+        )
+        return proj
     except (ValueError, OSError) as exc:
         _bad_request(exc)
 

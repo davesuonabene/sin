@@ -15,7 +15,7 @@ import hashlib
 import math
 import os
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 import numpy as np
 
 from core.render_plan import (
@@ -169,7 +169,11 @@ def _pack_chain_stages(
     return stages
 
 
-def _resolve_relative_filepath(raw_path: Optional[str], project_root: Optional[Path]) -> Optional[str]:
+def _resolve_relative_filepath(
+    raw_path: Optional[str],
+    project_root: Optional[Path],
+    vault_store: Optional[Path] = None,
+) -> Optional[str]:
     if not raw_path:
         return None
     raw_str = str(raw_path)
@@ -177,13 +181,13 @@ def _resolve_relative_filepath(raw_path: Optional[str], project_root: Optional[P
 
     kind, _, _ = parse_portable_uri(raw_str)
     if kind in {"volume", "vault", "legacy_mac_volume"}:
-        resolved = resolve_portable_path(raw_str, project_root=project_root)
+        resolved = resolve_portable_path(raw_str, project_root=project_root, vault_store=vault_store)
         if resolved is not None and resolved.exists():
             return str(resolved)
     elif kind == "legacy_win_drive":
         if os.path.isabs(raw_str) and os.path.exists(raw_str):
             return raw_str
-        resolved = resolve_portable_path(raw_str, project_root=project_root)
+        resolved = resolve_portable_path(raw_str, project_root=project_root, vault_store=vault_store)
         if resolved is not None and resolved.exists():
             return str(resolved)
     if os.path.isabs(raw_str):
@@ -576,6 +580,8 @@ def pack_canonical_graph(
     sample_rate: int = SIN_DEFAULT_SAMPLE_RATE,
     workspace: Optional[Dict[str, Any]] = None,
     solo_ids: Optional[List[str]] = None,
+    vault_store: Optional[Path] = None,
+    item_path_resolver: Optional[Callable[[int], Optional[str]]] = None,
 ) -> SinRenderPlan:
     """Pack a GAIA canonical `sin-graph` (or attached SIN workspace) into a flat `SinRenderPlan`.
 
@@ -598,10 +604,10 @@ def pack_canonical_graph(
                 props = node.get("properties") if isinstance(node, dict) else None
                 if isinstance(props, dict):
                     if props.get("filepath"):
-                        props["filepath"] = _resolve_relative_filepath(props.get("filepath"), project_root)
+                        props["filepath"] = _resolve_relative_filepath(props.get("filepath"), project_root, vault_store=vault_store)
                     for slot in props.get("slots") or []:
                         if isinstance(slot, dict) and slot.get("filepath"):
-                            slot["filepath"] = _resolve_relative_filepath(slot.get("filepath"), project_root)
+                            slot["filepath"] = _resolve_relative_filepath(slot.get("filepath"), project_root, vault_store=vault_store)
         model = compile_workspace_to_audio_node_model(resolved_ws)
         ws_extra = (resolved_ws.get("graph") or {}).get("extra") or {}
         bpm = float((ws_extra.get("global_parameters") or {}).get("bpm", 120.0))
@@ -648,10 +654,10 @@ def pack_canonical_graph(
         for n in nodes_by_id.values():
             props = n.get("properties") or {}
             if props.get("filepath"):
-                props["filepath"] = _resolve_relative_filepath(props["filepath"], project_root)
+                props["filepath"] = _resolve_relative_filepath(props["filepath"], project_root, vault_store=vault_store)
             for slot in props.get("slots") or []:
                 if isinstance(slot, dict) and slot.get("filepath"):
-                    slot["filepath"] = _resolve_relative_filepath(slot["filepath"], project_root)
+                    slot["filepath"] = _resolve_relative_filepath(slot["filepath"], project_root, vault_store=vault_store)
         model = compile_canonical_graph_to_audio_node_model(resolved_graph, root_id=root_id)
         sys_obj = System(bpm=bpm, sample_rate=sample_rate, render_mode="offline")
         plan = pack_audio_node_model(model, sys_obj)
@@ -767,7 +773,12 @@ def pack_canonical_graph(
             active_slot = int(props.get("active_slot") or 0)
             s_idx = active_slot if 0 <= active_slot < len(props["slots"]) else 0
             raw_fp = (props["slots"][s_idx] or {}).get("filepath")
-        resolved_fp = _resolve_relative_filepath(raw_fp, project_root)
+        resolved_fp = _resolve_relative_filepath(raw_fp, project_root, vault_store=vault_store)
+        if (not resolved_fp or not os.path.isfile(resolved_fp)) and item_path_resolver is not None and props.get("asset_ref") is not None:
+            try:
+                resolved_fp = item_path_resolver(int(props["asset_ref"]))
+            except Exception:
+                pass
         if not resolved_fp or not os.path.isfile(resolved_fp):
             continue
 
@@ -849,10 +860,15 @@ def pack_canonical_graph(
             clip_s0, clip_s1 = 0.0, 1.0
             flags = SIN_CLIP_LOOP_SOURCE if is_repeat else 0
         else:
-            plan.sources.append(SourceSpec(
-                source_id=src_id,
-                filepath=resolved_fp,
+            raw_layer_idx = props.get("cut_layer_index")
+            layer_idx = int(raw_layer_idx) if raw_layer_idx is not None else None
+            plan.sources.append(_source_spec_for_path(
+                src_id,
+                resolved_fp,
+                layer_index=layer_idx,
+                vault_store=vault_store,
                 force_ram=False,  # auto: RAM < 30s, lock-free disk stream >= 30s (8GB safe!)
+                apply_layer_gains=(layer_idx is None),
             ))
             rate = _varispeed_rate(props, bpm)
             clip_s0, clip_s1 = crop_start, crop_end
@@ -914,9 +930,52 @@ def _hash_array(arr: np.ndarray, salt: str = "") -> int:
     return int.from_bytes(h.digest(), "little")
 
 
+def _source_spec_for_path(
+    src_id: int,
+    resolved_fp: str,
+    *,
+    layer_index: Optional[int] = None,
+    vault_store: Optional[Path] = None,
+    force_ram: bool = False,
+    apply_layer_gains: bool = True,
+) -> SourceSpec:
+    from core import virtual_cut
+    if virtual_cut.is_virtual_cut_path(resolved_fp):
+        pcm, cut_sr, chash = virtual_cut.load_cut_layer_pcm(
+            resolved_fp,
+            layer_index=layer_index,
+            vault_store=vault_store,
+            apply_layer_gains=apply_layer_gains,
+        )
+        n_frames = int(pcm.shape[-1]) if pcm.ndim >= 1 else 0
+        return SourceSpec(
+            source_id=src_id,
+            pcm=pcm,
+            sample_rate=cut_sr,
+            content_hash=chash,
+            num_frames=n_frames,
+        )
+    return SourceSpec(
+        source_id=src_id,
+        filepath=resolved_fp,
+        force_ram=force_ram,
+    )
+
+
 def _probe_file_info(filepath: str) -> Optional[Tuple[int, int, float]]:
     """Header-only audio probe returning `(sample_rate, num_frames, duration_sec)` in <0.5ms (0 RAM)."""
     if not filepath or not os.path.isfile(filepath):
+        return None
+    from core import virtual_cut
+    if virtual_cut.is_virtual_cut_path(filepath):
+        try:
+            meta = virtual_cut.cut_metadata(filepath)
+            sr = int(meta["sample_rate"])
+            frames = int(meta["frames"])
+            if sr > 0 and frames > 0:
+                return sr, frames, float(meta["duration_seconds"])
+        except Exception:
+            return None
         return None
     try:
         import soundfile as sf
@@ -1316,7 +1375,7 @@ def pack_audio_object(root_obj: Any, system: System) -> SinRenderPlan:
                     trace_runtime(f"Native libsin_dsp source registered: {Path(resolved_fp).name}")
                     src_id = state["src_id"]
                     state["src_id"] += 1
-                    plan.sources.append(SourceSpec(source_id=src_id, filepath=resolved_fp, force_ram=False))
+                    plan.sources.append(_source_spec_for_path(src_id, resolved_fp, force_ram=False))
 
                     rate = _varispeed_rate(props_like, eff_target_bpm)
                     bs.crop_start = cs

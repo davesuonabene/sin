@@ -224,8 +224,9 @@ class _TempSchemaTestCase(unittest.TestCase):
 
 class TestAbsolutePathUniqueIndex(_TempSchemaTestCase):
     def test_gaia_startup_leaves_unique_index_on_isolated_database(self):
-        from gaia import main as gaia_main  # noqa: F401  (runs the startup migrations on the isolated DB)
+        from gaia import main as gaia_main
 
+        gaia_main.initialize_gaia()
         self.assertTrue(_has_unique_absolute_path_index(database.engine))
 
     def test_main_runs_unique_index_migration_after_alias_migration(self):
@@ -457,6 +458,89 @@ class TestTrashRestoreAliasDedup(GaiaTestCase):
             .all()
         )
         self.assertEqual(len(refs), 1)
+
+
+class TestGaiaMainImportIsolation(unittest.TestCase):
+    def test_importing_gaia_main_has_no_db_or_filesystem_side_effects_and_lifespan_initializes_once(self):
+        with tempfile.TemporaryDirectory(prefix="gaia-import-check-") as td:
+            sandbox = Path(td).resolve()
+            db_file = sandbox / "gaia.db"
+            asset_store = sandbox / "assets"
+            gaia_home = sandbox / ".gaia"
+
+            env = os.environ.copy()
+            env[database.TESTING_ENV_FLAG] = "1"
+            env["GAIA_DATABASE_URL"] = "sqlite:///" + db_file.as_posix()
+            env["GAIA_ASSET_STORE"] = str(asset_store)
+            env["GAIA_HOME"] = str(gaia_home)
+
+            script = (
+                "import asyncio, json\n"
+                "from pathlib import Path\n"
+                "import gaia.main as m\n"
+                f"db_file = Path({str(db_file)!r})\n"
+                f"asset_store = Path({str(asset_store)!r})\n"
+                f"gaia_home = Path({str(gaia_home)!r})\n"
+                "after_import = {\n"
+                "    'db_exists': db_file.exists(),\n"
+                "    'assets_exists': asset_store.exists(),\n"
+                "    'home_exists': gaia_home.exists(),\n"
+                "}\n"
+                "async def run_lifespan():\n"
+                "    async with m.lifespan(m.app):\n"
+                "        first_again = m.initialize_gaia()\n"
+                "    async with m.lifespan(m.app):\n"
+                "        second_again = m.initialize_gaia()\n"
+                "    return first_again, second_again\n"
+                "first_again, second_again = asyncio.run(run_lifespan())\n"
+                "after_lifespan = {\n"
+                "    'db_exists': db_file.exists(),\n"
+                "    'assets_exists': asset_store.exists(),\n"
+                "    'profiles_exists': (gaia_home / 'profiles').is_dir(),\n"
+                "    'irs_exists': (gaia_home / 'irs').is_dir(),\n"
+                "    'first_reinit': first_again,\n"
+                "    'second_reinit': second_again,\n"
+                "}\n"
+                "print(json.dumps({'after_import': after_import, 'after_lifespan': after_lifespan}))\n"
+            )
+            proc = subprocess.run(
+                [sys.executable, "-c", script],
+                cwd=str(PROJECT_ROOT),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            payload = json.loads(proc.stdout.strip().splitlines()[-1])
+            self.assertEqual(
+                payload["after_import"],
+                {"db_exists": False, "assets_exists": False, "home_exists": False},
+                "Importing gaia.main must not create DB or filesystem artifacts",
+            )
+            self.assertTrue(payload["after_lifespan"]["db_exists"])
+            self.assertTrue(payload["after_lifespan"]["assets_exists"])
+            self.assertTrue(payload["after_lifespan"]["profiles_exists"])
+            self.assertTrue(payload["after_lifespan"]["irs_exists"])
+            self.assertFalse(payload["after_lifespan"]["first_reinit"])
+            self.assertFalse(payload["after_lifespan"]["second_reinit"])
+
+
+class TestNamedSuiteCoverage(unittest.TestCase):
+    def test_every_test_file_belongs_to_a_named_suite(self):
+        from tests import run as test_runner
+
+        unassigned, nonexistent = test_runner.validate_suite_coverage()
+        self.assertEqual(
+            unassigned,
+            [],
+            f"Test file(s) not assigned to any named suite in tests/run.py: {unassigned}",
+        )
+        self.assertEqual(
+            nonexistent,
+            [],
+            f"Named suite(s) in tests/run.py reference nonexistent file(s): {nonexistent}",
+        )
 
 
 if __name__ == "__main__":

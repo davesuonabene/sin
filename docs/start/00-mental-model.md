@@ -1,44 +1,39 @@
 # 00 — Launch & Mental Model
 
-<!-- Outline scaffold — Phase 2 fills full prose -->
-
-Get SIN and GAIA running, learn what each app owns, and understand how audio flows across the node canvas in two minutes.
+Get SIN and GAIA running, learn what each app owns, and understand how audio flows across the canvas in two minutes.
 
 ---
 
 ## 1. Launch the Stack
 
-- Windows: `.\start_win.ps1`
-- macOS / Linux: `./start_mac.sh`
-- Services opened in the browser:
-  - **SIN Node Editor**: `:8000`
-  - **GAIA Library Manager**: `:8001`
+- **macOS / Linux:** `./start_mac.sh`
+- **Windows:** `.\start_win.ps1`
+- Services opened in your browser:
+  - **SIN Node Editor:** `http://127.0.0.1:8000`
+  - **GAIA Library Manager:** `http://127.0.0.1:8001`
 
 ## 2. Two Apps, Clear Boundary
 
 - **GAIA** owns library management: importing, vaults, folders, metadata analysis, playlists, and projects.
 - **SIN** is a read-only consumer of GAIA assets: browse vaults, audition sounds, and wire them into generative audio graphs.
-- **Standalone local assets**: You can also load local audio samples directly onto SIN nodes when working without an active GAIA connection.
+- **Standalone local files:** SIN `Sample` nodes also accept local audio files directly when running without GAIA.
 
-## 3. Left-to-Right Signal Flow & Active Nodes
+## 3. Left-to-Right Signal Flow
 
-Audio flows left-to-right from sound sources into sequencers/arrangers and out to a Master `Track`, while purple modifiers attach directly to an owning node:
+Audio flows left-to-right from sources into sequencers/arrangers and out to a Master `Track`. Modifiers attach directly to an owning node:
 
-- **Audio Nodes**: `Sample` → `Sequence` → `Arrangement` → `Track`
-- **Attached Modifiers**: `Asset Pool` (feeds sample choices) and `Random` (modulates parameters)
+- **Audio Nodes:** `Sample` → `Sequence` → `Arrangement` → `Track`
+- **Attached Modifiers:** `Asset Pool` (feeds sample choices) and `Random` (modulates parameters)
 
-*(See [Nodes Reference](../sin/nodes-reference.md) for full details on each node.)*
+See [Nodes Reference](../sin/nodes-reference.md) for every node parameter.
 
-## 4. Essential First-Start Shortcuts
+## 4. Essential Shortcuts
 
-- `Space` — Play / Pause transport
+- `Space` — Play / Pause
 - `L` — Toggle Library panel
 - `P` — Toggle Properties / Inspector panel
-- `Ctrl/Cmd + O` — Open workspace
-- `Ctrl/Cmd + S` — Save workspace
-- `Delete` / `Backspace` — Delete selected link, modifier badge, or focused slot
-- `Esc` — Deselect nodes and cables
+- `Ctrl/Cmd + O` / `Ctrl/Cmd + S` — Open / Save workspace
 
 ---
 
-**Index:** [First Start Guide](./README.md) · **Next:** [01 — First Vault in GAIA](./01-first-vault-in-gaia.md)
+**Next:** [01 — First Vault in GAIA](./01-first-vault-in-gaia.md) · **Index:** [First Start Guide](./README.md)

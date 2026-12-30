@@ -68,7 +68,9 @@ from core.system import System
 logger = logging.getLogger("sin.realtime_host")
 
 ProjectRootResolver = Callable[[Optional[int]], Optional[Path]]
+VaultStoreResolver = Callable[[Optional[int]], Optional[Path]]
 ItemPathResolver = Callable[[int], Optional[str]]
+ItemPreviewResolver = Callable[[int], Optional[Dict[str, Any]]]
 
 
 def _fast_waveform_peaks(audio_data: np.ndarray, columns: int = 512) -> list[float]:
@@ -100,13 +102,17 @@ class RealtimeAudioHost:
         name: str = "sin",
         sample_rate: int = SIN_DEFAULT_SAMPLE_RATE,
         project_root_resolver: Optional[ProjectRootResolver] = None,
+        vault_store_resolver: Optional[VaultStoreResolver] = None,
         item_path_resolver: Optional[ItemPathResolver] = None,
+        item_preview_resolver: Optional[ItemPreviewResolver] = None,
         include_scope: bool = False,
     ) -> None:
         self.name = name
         self._requested_sr = int(sample_rate or SIN_DEFAULT_SAMPLE_RATE)
         self._project_root_resolver = project_root_resolver
+        self._vault_store_resolver = vault_store_resolver
         self._item_path_resolver = item_path_resolver
+        self._item_preview_resolver = item_preview_resolver
         self._include_scope = bool(include_scope)
         self._lock = threading.RLock()
         self._engine: Optional[SinAudioEngine] = None
@@ -140,6 +146,44 @@ class RealtimeAudioHost:
         self._active_probe_specs: list[Tuple[str, int]] = []
         self._active_probes: list[Tuple[str, int, int]] = []
         self._active_viewport: Optional[Tuple[float, float, int]] = None
+        self._monitor_volume: float = 1.0
+        self._monitor_muted: bool = False
+
+    def _ensure_monitor_bus(self, plan: SinRenderPlan) -> int:
+        existing = plan.bus_id_map.get("__monitor__")
+        if existing is not None:
+            return int(existing)
+        mon_bid = max((int(b.bus_id) for b in plan.buses), default=0) + 1
+        for b in plan.buses:
+            if b.parent_bus_id == 0 or b.parent_bus_id == b.bus_id:
+                b.parent_bus_id = mon_bid
+        plan.buses.insert(
+            0,
+            BusSpec(
+                bus_id=mon_bid,
+                parent_bus_id=0,
+                node_key="__monitor__",
+                node_type="monitor",
+                node_name="Monitor",
+                volume=1.0,
+                muted=False,
+            ),
+        )
+        plan.bus_id_map["__monitor__"] = mon_bid
+        plan.bus_key_map[mon_bid] = "__monitor__"
+        return mon_bid
+
+    def _apply_monitor_state_locked(self, eng: SinAudioEngine, ramp_ms: float = 0.0) -> None:
+        mon_bid = None
+        if self._active_plan is not None:
+            mon_bid = self._active_plan.bus_id_map.get("__monitor__")
+        if mon_bid is None:
+            mon_bid = eng.bus_id_map.get("__monitor__")
+        if mon_bid is None:
+            return
+        eff_vol = 0.0 if self._monitor_muted else self._monitor_volume
+        eng.set_param(int(mon_bid), SIN_PARAM_VOLUME, float(eff_vol), float(ramp_ms))
+        eng.set_param(int(mon_bid), SIN_PARAM_MUTE, 1.0 if self._monitor_muted else 0.0, float(ramp_ms))
 
     def _apply_active_probes_locked(self) -> None:
         eng = self._engine
@@ -414,6 +458,11 @@ class RealtimeAudioHost:
         seek_sec: float = 0.0,
         compute_peaks: bool = False,
         peak_columns: int = 512,
+        pre_gain_db: float = 0.0,
+        volume: float = 1.0,
+        crop_start: float = 0.0,
+        crop_end: float = 1.0,
+        loop: bool = False,
     ) -> Dict[str, Any]:
         """Load and immediately audition one local audio file via the already-compiled native libsin_dsp."""
         eng, sr = self._prepare_engine_sample_rate()
@@ -425,39 +474,83 @@ class RealtimeAudioHost:
             return {"ok": False, "error": "Audio file not found on disk"}
         path_str = str(path.resolve())
 
+        cs = max(0.0, min(1.0, float(crop_start or 0.0)))
+        ce = max(cs, min(1.0, float(1.0 if crop_end is None else crop_end)))
+        if ce <= cs:
+            cs, ce = 0.0, 1.0
+
         t0 = perf_counter()
         with self._lock:
             if expected_gen is not None and expected_gen != self._load_generation:
                 return {"ok": False, "superseded": True}
             source_id = self._allocate_preview_source_id(path_str)
+            from core import virtual_cut
+            if virtual_cut.is_virtual_cut_path(path):
+                try:
+                    pcm, cut_sr, chash = virtual_cut.load_cut_layer_pcm(
+                        path,
+                        layer_index=None,
+                        apply_layer_gains=True,
+                    )
+                except Exception as exc:
+                    return {"ok": False, "error": f"Virtual cut source unavailable: {exc}"}
+                src_spec = SourceSpec(
+                    source_id=source_id,
+                    pcm=pcm,
+                    sample_rate=cut_sr,
+                    content_hash=chash,
+                    num_frames=int(pcm.shape[-1]) if pcm.ndim >= 1 else 0,
+                )
+            else:
+                src_spec = SourceSpec(source_id=source_id, filepath=path_str)
             plan = SinRenderPlan(
                 sample_rate=sr,
                 bpm=120.0,
                 explicit_duration_sec=0.0,
-                sources=[SourceSpec(source_id=source_id, filepath=path_str)],
-                buses=[BusSpec(bus_id=1, parent_bus_id=0, node_key="preview", node_type="track", node_name=path.name)],
+                sources=[src_spec],
+                buses=[BusSpec(
+                    bus_id=1,
+                    parent_bus_id=0,
+                    node_key="preview",
+                    node_type="track",
+                    node_name=path.name,
+                    pre_gain_db=float(pre_gain_db or 0.0),
+                    volume=max(0.0, min(1.0, float(1.0 if volume is None else volume))),
+                    crop_start=cs,
+                    crop_end=ce,
+                )],
                 clips=[ClipSpec(
                     clip_id=1,
                     source_id=source_id,
                     target_bus_id=1,
                     timeline_start_frame=0,
                     timeline_length_frames=0,
+                    source_start_ratio=cs,
+                    source_end_ratio=ce,
                     flags=SIN_CLIP_LIVE_CROP_BOUND | SIN_CLIP_CROP_IN_PLACE,
                 )],
                 bus_id_map={"preview": 1},
                 bus_key_map={1: "preview"},
             )
+            self._ensure_monitor_bus(plan)
             ok = eng.load_plan(plan)
             if not ok:
                 return {"ok": False, "error": "Failed to decode audio file in libsin_dsp"}
             self._active_plan = plan
+            self._apply_monitor_state_locked(eng, ramp_ms=0.0)
             self._apply_active_probes_locked()
             pre_tel = eng.read_telemetry(include_scope=False)
             pre_dur = float(pre_tel.get("duration_sec") or 0.0)
             req_seek = max(0.0, float(seek_sec or 0.0))
             target_seek = min(pre_dur - 0.05, req_seek) if (pre_dur > 0.1 and req_seek > 0.0) else (0.0 if pre_dur <= 0.1 else req_seek)
             target_seek = max(0.0, target_seek)
-            eng.set_transport(playing=bool(play), seek_sec=target_seek, loop_enabled=False)
+            eng.set_transport(
+                playing=bool(play),
+                seek_sec=target_seek,
+                loop_start_sec=0.0,
+                loop_end_sec=(pre_dur if (loop and pre_dur > 0.0) else 0.0),
+                loop_enabled=bool(loop),
+            )
             tel = eng.read_telemetry(include_scope=False)
 
         master_peaks: list[float] = []
@@ -486,13 +579,91 @@ class RealtimeAudioHost:
         expected_gen: Optional[int] = None,
         play: bool = True,
         seek_sec: float = 0.0,
+        apply_edits: bool = True,
+        compute_peaks: bool = False,
+        peak_columns: int = 400,
+        loop: bool = False,
     ) -> Dict[str, Any]:
+        if apply_edits and self._item_preview_resolver is not None:
+            spec = self._item_preview_resolver(int(item_id))
+            if isinstance(spec, dict):
+                if spec.get("kind") == "canonical":
+                    res = self.load_canonical_plan(
+                        spec.get("graph") or {},
+                        project_id=spec.get("project_id"),
+                        project_root=spec.get("project_root"),
+                        vault_store=spec.get("vault_store"),
+                        expected_gen=expected_gen,
+                    )
+                    if not res.get("ok"):
+                        return res
+                    with self._lock:
+                        eng = self._engine
+                        plan_ref = self._active_plan
+                        if eng is None:
+                            return {"ok": False, "error": "Native libsin_dsp library unavailable"}
+                        pre_tel = eng.read_telemetry(include_scope=False)
+                        pre_dur = float(pre_tel.get("duration_sec") or 0.0)
+                        req_seek = max(0.0, float(seek_sec or 0.0))
+                        target_seek = (
+                            min(pre_dur - 0.05, req_seek)
+                            if (pre_dur > 0.1 and req_seek > 0.0)
+                            else (0.0 if pre_dur <= 0.1 else req_seek)
+                        )
+                        target_seek = max(0.0, target_seek)
+                        eng.set_transport(
+                            playing=bool(play),
+                            seek_sec=target_seek,
+                            loop_start_sec=0.0,
+                            loop_end_sec=(pre_dur if (loop and pre_dur > 0.0) else 0.0),
+                            loop_enabled=bool(loop),
+                        )
+                        tel = eng.read_telemetry(include_scope=False)
+                        sr_val = eng.sample_rate
+                    dur_sec = float(tel.get("duration_sec") or 0.0)
+                    out = {
+                        **res,
+                        "item_id": int(item_id),
+                        "duration_sec": dur_sec,
+                        "is_playing": tel.get("is_playing", False),
+                        "playhead_sec": tel.get("playhead_sec", 0.0),
+                    }
+                    if compute_peaks and 0.0 < dur_sec <= 120.0 and plan_ref is not None:
+                        master_peaks, _ = self._compute_plan_peaks(plan_ref, sr_val, peak_columns)
+                        out["master_peaks"] = master_peaks
+                    return out
+                if spec.get("kind") == "file" and spec.get("filepath"):
+                    res = self.preview_file(
+                        str(spec["filepath"]),
+                        expected_gen=expected_gen,
+                        play=play,
+                        seek_sec=seek_sec,
+                        compute_peaks=compute_peaks,
+                        peak_columns=peak_columns,
+                        pre_gain_db=float(spec.get("pre_gain_db") or 0.0),
+                        volume=float(1.0 if spec.get("volume") is None else spec["volume"]),
+                        crop_start=float(spec.get("crop_start") or 0.0),
+                        crop_end=float(1.0 if spec.get("crop_end") is None else spec["crop_end"]),
+                        loop=bool(loop),
+                    )
+                    if isinstance(res, dict):
+                        res["item_id"] = int(item_id)
+                    return res
+
         if self._item_path_resolver is None:
             return {"ok": False, "error": "Item preview resolver is not configured"}
         resolved = self._item_path_resolver(int(item_id))
         if not resolved:
             return {"ok": False, "error": "Audio item not found or unavailable"}
-        res = self.preview_file(resolved, expected_gen=expected_gen, play=play, seek_sec=seek_sec)
+        res = self.preview_file(
+            resolved,
+            expected_gen=expected_gen,
+            play=play,
+            seek_sec=seek_sec,
+            compute_peaks=compute_peaks,
+            peak_columns=peak_columns,
+            loop=bool(loop),
+        )
         if isinstance(res, dict):
             res["item_id"] = int(item_id)
         return res
@@ -511,6 +682,7 @@ class RealtimeAudioHost:
         *,
         project_id: Optional[int] = None,
         project_root: Optional[Path] = None,
+        vault_store: Optional[Path] = None,
         snapshot: Optional[Dict[str, Any]] = None,
         transient_overrides: Optional[Dict[str, Any]] = None,
         workspace: Optional[Dict[str, Any]] = None,
@@ -525,6 +697,9 @@ class RealtimeAudioHost:
         resolved_root = project_root
         if resolved_root is None and project_id is not None and self._project_root_resolver is not None:
             resolved_root = self._project_root_resolver(project_id)
+        resolved_vault_store = vault_store
+        if resolved_vault_store is None and project_id is not None and self._vault_store_resolver is not None:
+            resolved_vault_store = self._vault_store_resolver(project_id)
 
         # Pack completely OUTSIDE self._lock so telemetry, set_param, and HTTP never block!
         plan = pack_canonical_graph(
@@ -532,9 +707,11 @@ class RealtimeAudioHost:
             snapshot=snapshot,
             transient_overrides=transient_overrides,
             project_root=resolved_root,
+            vault_store=resolved_vault_store,
             sample_rate=sr,
             workspace=workspace,
             solo_ids=solo_ids,
+            item_path_resolver=self._item_path_resolver,
         )
 
         with self._lock:
@@ -542,10 +719,12 @@ class RealtimeAudioHost:
                 return {"ok": False, "superseded": True}
             if project_id is not None and self._last_project_id is not None and int(project_id) != int(self._last_project_id):
                 eng.set_transport(playing=False, seek_sec=0.0)
+            self._ensure_monitor_bus(plan)
             ok = eng.load_plan(plan)
             if not ok:
                 return {"ok": False, "error": "Failed to load plan into libsin_dsp"}
             self._active_plan = plan
+            self._apply_monitor_state_locked(eng, ramp_ms=0.0)
             self._active_viewport = None
             self._apply_active_probes_locked()
             self._last_project_id = int(project_id) if project_id is not None else None
@@ -603,10 +782,12 @@ class RealtimeAudioHost:
         with self._lock:
             if expected_gen is not None and expected_gen != self._load_generation:
                 return {"ok": False, "superseded": True}
+            self._ensure_monitor_bus(plan)
             ok = eng.load_plan(plan)
             if not ok:
                 return {"ok": False, "error": "Failed to load node model plan into libsin_dsp"}
             self._active_plan = plan
+            self._apply_monitor_state_locked(eng, ramp_ms=0.0)
             self._active_viewport = None
             self._apply_active_probes_locked()
             if isinstance(model_payload, dict):
@@ -975,10 +1156,22 @@ class RealtimeAudioHost:
 
     def set_param(self, node_id: str, param: str, value: float, ramp_ms: float = 5.0) -> bool:
         with self._lock:
-            if self._engine is None:
-                return False
             pid = PARAM_NAME_TO_ID.get(str(param or "").strip().lower())
             if pid is None:
+                return False
+            if str(node_id) == "__monitor__":
+                if pid == SIN_PARAM_VOLUME:
+                    self._monitor_volume = max(0.0, min(2.0, float(value)))
+                    if self._engine is not None:
+                        self._apply_monitor_state_locked(self._engine, ramp_ms=float(ramp_ms))
+                    return True
+                if pid == SIN_PARAM_MUTE:
+                    self._monitor_muted = (float(value) >= 0.5)
+                    if self._engine is not None:
+                        self._apply_monitor_state_locked(self._engine, ramp_ms=float(ramp_ms))
+                    return True
+                return False
+            if self._engine is None:
                 return False
             target_bids = self._resolve_target_bus_ids_locked(node_id)
             if not target_bids:
@@ -1659,6 +1852,10 @@ class RealtimeAudioHost:
                             expected_gen=g,
                             play=bool(m.get("play", True)),
                             seek_sec=float(m.get("seek_sec", 0.0) or 0.0),
+                            apply_edits=bool(m.get("apply_edits", True)),
+                            compute_peaks=bool(m.get("compute_peaks", False)),
+                            peak_columns=int(m.get("peak_columns", 400)),
+                            loop=bool(m.get("loop", False)),
                         )
                         if not result.get("superseded"):
                             await _send_json({"type": "preview_loaded", "req_id": rid, **result})
@@ -1680,6 +1877,7 @@ class RealtimeAudioHost:
                             seek_sec=float(m.get("seek_sec", 0.0) or 0.0),
                             compute_peaks=bool(m.get("compute_peaks", False)),
                             peak_columns=int(m.get("peak_columns", 512)),
+                            loop=bool(m.get("loop", False)),
                         )
                         if not result.get("superseded"):
                             await _send_json({"type": "preview_loaded", "req_id": rid, **result})

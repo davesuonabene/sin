@@ -29,26 +29,65 @@ SUITES = {
         "test_dag_cache.py",
         "test_ermes_snapshot.py",
         "test_slot_language.py",
+        "test_sin_native_engine.py",
+        "test_processor_env.py",
+        "test_processor_nodes.py",
+        "test_long_track_tiling.py",
+        "test_iride_evaluation.py",
+        "test_ir_library.py",
     ],
-    "cli": ["test_cli.py", "test_gaia_metadata_cli.py"],
+    "cli": [
+        "test_cli.py",
+        "test_gaia_cli.py",
+        "test_gaia_metadata_cli.py",
+        "test_cli_api_contract.py",
+    ],
     "gaia": [
         "test_gaia_library.py",
         "test_gaia_catalog_fast.py",
         "test_gaia_container_library.py",
         "test_gaia_metadata_cli.py",
+        "test_gaia_cli.py",
+        "test_gaia_agent_api.py",
         "test_gaia_deletion.py",
+        "test_gaia_links.py",
+        "test_gaia_portable_vaults.py",
         "test_gaia_profiles.py",
         "test_gaia_playlists.py",
         "test_gaia_graph_builder.py",
+        "test_gaia_safety_guards.py",
+        "test_gaia_track_analysis.py",
     ],
     "projects": [
         "test_gaia_projects.py",
+        "test_gaia_project_locks.py",
+        "test_gaia_editor_architecture.py",
         "test_gaia_media_editor.py",
         "test_gaia_reconciler.py",
         "test_gaia_media_render.py",
+        "test_gaia_multitrack_export.py",
+        "test_gaia_realtime_preview.py",
+        "test_gaia_virtual_cuts.py",
     ],
-    "api": ["test_api_streaming.py"],
+    "api": [
+        "test_api_streaming.py",
+        "test_api_security.py",
+        "test_cli_api_contract.py",
+    ],
 }
+
+NAMED_SUITES = tuple(k for k in SUITES if k not in ("all", "quick", "full"))
+
+
+def validate_suite_coverage(test_root: Path = TEST_ROOT) -> tuple[list[str], list[str]]:
+    """Return (unassigned_test_files, nonexistent_suite_entries) for named SUITES."""
+    actual_files = {p.name for p in test_root.glob("test_*.py")}
+    assigned: set[str] = set()
+    for name in NAMED_SUITES:
+        assigned.update(SUITES[name])
+    unassigned = sorted(actual_files - assigned)
+    nonexistent = sorted(assigned - actual_files)
+    return unassigned, nonexistent
 
 
 def detect_changed_patterns() -> list[str]:
@@ -61,9 +100,15 @@ def detect_changed_patterns() -> list[str]:
             text=True,
             check=True,
         )
-        changed_paths = [
-            line[3:].strip() for line in res.stdout.splitlines() if len(line) > 3
-        ]
+        changed_paths: list[str] = []
+        for line in res.stdout.splitlines():
+            if len(line) <= 3:
+                continue
+            raw_path = line[3:].strip()
+            if " -> " in raw_path:
+                raw_path = raw_path.split(" -> ", 1)[1].strip()
+            if raw_path:
+                changed_paths.append(raw_path.strip('"'))
     except Exception:
         return SUITES["quick"]
 
@@ -83,6 +128,9 @@ def detect_changed_patterns() -> list[str]:
         elif "api.py" in p_lower:
             patterns.update(SUITES["api"])
             patterns.update(SUITES["core"])
+        elif "gaia/cli/" in p_lower or "gaia/metadata_cli.py" in p_lower:
+            patterns.update(SUITES["cli"])
+            patterns.update(SUITES["gaia"])
         elif "gaia/" in p_lower:
             patterns.update(SUITES["gaia"])
             patterns.update(SUITES["projects"])
@@ -99,11 +147,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         epilog="""Suites:
   quick     Run fast unit suite (default, skips expensive regressions)
   full      Run all unit, scale, and integration tests
-  core      Audio engine, DSP, caching, and stretching (test_core, test_stretching, test_shared_dsp, test_dag_cache, test_ermes_snapshot)
-  cli       CLI commands, preset QA, and options (test_cli, test_gaia_metadata_cli)
-  gaia      GAIA library management, vaults, and graph builder
-  projects  GAIA project manifests, media editor, reconciler, and media render
-  api       FastAPI progressive streaming and DAG invalidation
+  core      Audio engine, DSP, native engine, processors, tiling, IRIDE, IR library, ERMES
+  cli       SIN CLI, GAIA CLI, and GAIA metadata CLI
+  gaia      GAIA library, vaults, portable vaults, links, agent API, safety guards, and CLI
+  projects  GAIA projects, locks, media editor, reconciler, multitrack export, virtual cuts, and realtime preview
+  api       FastAPI progressive streaming, routes, and path security
 
 Examples:
   python tests/run.py
@@ -216,7 +264,7 @@ def resolve_patterns_and_names(args: argparse.Namespace) -> tuple[list[str], lis
                 patterns.append(f"{clean_target}*.py")
             else:
                 patterns.append(f"test_{clean_target}*.py")
-        return patterns, names
+        return list(dict.fromkeys(patterns)), list(dict.fromkeys(names))
     return SUITES["quick"], []
 
 
@@ -243,6 +291,10 @@ def main(argv: list[str] | None = None) -> int:
     os.environ["PYTHONIOENCODING"] = "utf-8"
     sys.dont_write_bytecode = True
     sys.path.insert(0, str(PROJECT_ROOT))
+    existing_pypath = os.environ.get("PYTHONPATH", "")
+    pypath_parts = [p for p in existing_pypath.split(os.pathsep) if p]
+    if str(PROJECT_ROOT) not in pypath_parts:
+        os.environ["PYTHONPATH"] = os.pathsep.join([str(PROJECT_ROOT), *pypath_parts])
 
     # npm scripts do not inherit an activated shell environment. Prefer the
     # checkout's interpreter so dependency loading and native-library caches
@@ -270,6 +322,20 @@ def main(argv: list[str] | None = None) -> int:
                     )
                 except OSError:
                     pass
+
+    unassigned, nonexistent = validate_suite_coverage()
+    if unassigned or nonexistent:
+        if unassigned:
+            print(
+                f"[SUITE COVERAGE ERROR] Unassigned test file(s) missing from named SUITES in tests/run.py: {', '.join(unassigned)}",
+                file=sys.stderr,
+            )
+        if nonexistent:
+            print(
+                f"[SUITE COVERAGE ERROR] Named SUITES in tests/run.py reference missing file(s): {', '.join(nonexistent)}",
+                file=sys.stderr,
+            )
+        return 1
 
     patterns, explicit_names = resolve_patterns_and_names(args)
     previous_cwd = Path.cwd()

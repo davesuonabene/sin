@@ -408,6 +408,7 @@ function initializeGaiaLibrary() {
     const contextNewFolderButton = document.getElementById('context-new-folder');
     const contextMakeFolderMoveButton = document.getElementById('context-make-folder-move');
     const contextCollectVaultButton = document.getElementById('context-collect-vault');
+    const contextRenderVirtualButton = document.getElementById('context-render-virtual');
     const contextDissolveFolderButton = document.getElementById('context-dissolve-folder');
     const contextColorSection = document.getElementById('context-color-section');
     const contextColorDivider = document.getElementById('context-color-divider');
@@ -1299,6 +1300,19 @@ function initializeGaiaLibrary() {
 
     const entryRegistry = new Map();
 
+    function isVirtualCutEntry(entry) {
+        if (!entry) return false;
+        const item = entry.item || entry.content || entry;
+        const mime = String(item?.mime_type || entry.mime_type || '').toLowerCase();
+        const rawPath = String(item?.absolute_path || entry.path || item?.source_path || '').toLowerCase();
+        return Boolean(
+            mime === 'application/vnd.gaia.cut+json'
+            || rawPath.endsWith('.gcut')
+            || item?.attributes?.virtual_cut
+            || entry.content?.attributes?.virtual_cut
+        );
+    }
+
     function canonicalEntry(entry) {
         if (!entry) return entry;
         const item = entry.kind === 'content' ? entry.content : entry.item;
@@ -1306,10 +1320,12 @@ function initializeGaiaLibrary() {
             ?? (entry.kind === 'content' ? (entry.content?.child_id || entry.item?.id) : entry.item?.id)
             ?? (entry.kind === 'subfolder' ? (entry.folderItem?.child_id || entry.folderItem?.id || entry.folderItem?.item?.id) : null);
         const numId = concreteId && Number.isFinite(Number(concreteId)) ? Number(concreteId) : null;
+        const isVirtualCut = isVirtualCutEntry(entry);
         entry.numericId = numId;
         entry.targetId = numId || (entry.collection?.id ? Number(entry.collection.id) : null);
         entry.displayName = entry.title || item?.title || item?.name || (item?.absolute_path ? filename(item.absolute_path) : (entry.path || ''));
-        entry.isContainer = Boolean(
+        entry.isVirtualCut = isVirtualCut;
+        entry.isContainer = !isVirtualCut && Boolean(
             (entry.kind === 'asset' && typeIsContainer(entry.type))
             || entry.type === 'collection'
             || entry.type === 'folder'
@@ -1674,7 +1690,7 @@ function initializeGaiaLibrary() {
                 continue;
             }
             directIds.add(cid);
-            const isSub = typeIsContainer(child.type) || child.type === 'folder' || child.type === 'collection' || Boolean(child.attributes?.is_folder);
+            const isSub = !isVirtualCutEntry(child) && (typeIsContainer(child.type) || child.type === 'folder' || child.type === 'collection' || Boolean(child.attributes?.is_folder));
             if (isSub) {
                 folders.push(child);
             } else {
@@ -2572,6 +2588,11 @@ function initializeGaiaLibrary() {
             void window.gaiaMediaEditor?.requestTarget?.(entry);
             return;
         }
+        const entryType = entry.type || entry.item?.type;
+        if (entryType === 'multitrack' || entryType === 'zoom_h4') {
+            play(entry, { toggleIfSame: true });
+            return;
+        }
         if (window.gaiaTransport?.requestPlay?.(entry)) return;
         try {
             const response = await fetch(`/items/${targetId}/preview`);
@@ -3466,7 +3487,8 @@ function initializeGaiaLibrary() {
         row.dataset.entryId = entry.id;
         row.setAttribute('aria-selected', String(state.selectedEntryIds.has(entry.id)));
         row.draggable = Boolean(numericItemId(entry)) && availability === 'ready';
-        const isCollection = Boolean(
+        const isVirtualCut = isVirtualCutEntry(entry);
+        const isCollection = !isVirtualCut && Boolean(
             (entry.kind === 'asset' && typeIsContainer(entry.type))
             || entry.type === 'collection'
             || entry.type === 'folder'
@@ -3526,12 +3548,16 @@ function initializeGaiaLibrary() {
         const linkBadge = isLinkedRow
             ? `<span class="link-row-badge" title="${escapeHtml(linkTooltip)}" aria-label="${escapeHtml(linkTooltip)}">🔗</span>`
             : '';
+        const virtualBadge = isVirtualCut
+            ? `<span class="virtual-cut-pill" title="Virtual cut recipe (.gcut) — zero rendered WAVs">VIRTUAL</span>`
+            : '';
         const titleIndent = subfolderDepth > 0 ? ` style="padding-left: ${subfolderDepth * 16}px;"` : '';
         const titleCell = `<div class="asset-title"${titleIndent}>
             ${expandToggle}
             ${folderIcon}
             <span class="asset-title-text${titleEditable ? ' editable-cell' : ''}${titleIsEmpty ? ' is-empty' : ''}" data-field="title"${titleEditable ? ' title="Click to preview · double-click to edit"' : ''}>${titleText}</span>
             ${countBadge}
+            ${virtualBadge}
             ${linkBadge}
             ${fileVersionSelector}
             ${referenceLabel ? `<button class="reference-label" type="button" title="Double-click to edit relationship label">${escapeHtml(referenceLabel)}</button>` : ''}
@@ -4116,28 +4142,81 @@ function initializeGaiaLibrary() {
 
     function buildCollectionTree(contents) {
         const root = { files: [], subfolders: new Map() };
+        const folderContents = [];
+        const fileContents = [];
+        const folderById = new Map();
+        const nodeByItemId = new Map();
+
+        const isFolderEntry = content => !isVirtualCutEntry(content) && Boolean(
+            content.type === 'collection' || typeIsContainer(content.type)
+            || content.content?.attributes?.is_folder || content.item?.attributes?.is_folder
+        );
+        const itemNumericId = content => {
+            const id = Number(content.itemId ?? content.item?.id ?? content.content?.child_id);
+            return (Number.isFinite(id) && id > 0) ? id : null;
+        };
+        const hasExplicitRefFolder = content => Boolean(
+            content.kind === 'reference'
+            && typeof content.reference?.attributes?.folder === 'string'
+            && content.reference.attributes.folder.trim()
+            && content.reference.attributes.folder.trim() !== '.'
+        );
+
         contents.forEach(content => {
-            const isFolder = content.type === 'collection' || typeIsContainer(content.type)
-                || content.content?.attributes?.is_folder || content.item?.attributes?.is_folder;
-            if (isFolder) {
-                const name = content.title || content.content?.title || content.filename || 'Folder';
-                if (!name || name === '.' || name === './') return;
-                const parentNode = resolveTreeNode(root, contentFolderPath(content));
-                if (!parentNode.subfolders.has(name)) {
-                    parentNode.subfolders.set(name, {
-                        name,
-                        fullPath: parentNode.fullPath ? `${parentNode.fullPath}/${name}` : name,
-                        files: [],
-                        subfolders: new Map(),
-                        folderItem: content,
-                    });
-                } else {
-                    parentNode.subfolders.get(name).folderItem = content;
-                }
+            if (isFolderEntry(content)) {
+                folderContents.push(content);
+                const id = itemNumericId(content);
+                if (id !== null) folderById.set(id, content);
+            } else {
+                fileContents.push(content);
+            }
+        });
+
+        const ensureFolderNode = (content, visiting = new Set()) => {
+            const id = itemNumericId(content);
+            if (id !== null && nodeByItemId.has(id)) return nodeByItemId.get(id);
+            const name = content.title || content.content?.title || content.filename || 'Folder';
+            if (!name || name === '.' || name === './') return null;
+
+            const pid = Number(content.item?.parent_id ?? content.content?.parent_id);
+            let parentNode;
+            if (!hasExplicitRefFolder(content) && Number.isFinite(pid) && folderById.has(pid) && !visiting.has(pid)) {
+                const nextVisiting = new Set(visiting);
+                if (id !== null) nextVisiting.add(id);
+                parentNode = ensureFolderNode(folderById.get(pid), nextVisiting) || resolveTreeNode(root, contentFolderPath(content));
+            } else {
+                parentNode = resolveTreeNode(root, contentFolderPath(content));
+            }
+
+            let node = parentNode.subfolders.get(name);
+            if (!node) {
+                node = {
+                    name,
+                    fullPath: parentNode.fullPath ? `${parentNode.fullPath}/${name}` : name,
+                    files: [],
+                    subfolders: new Map(),
+                    folderItem: content,
+                };
+                parentNode.subfolders.set(name, node);
+            } else {
+                node.folderItem = content;
+            }
+            if (id !== null) nodeByItemId.set(id, node);
+            return node;
+        };
+
+        for (let i = 0; i < folderContents.length; i++) {
+            ensureFolderNode(folderContents[i]);
+        }
+        for (let i = 0; i < fileContents.length; i++) {
+            const content = fileContents[i];
+            const pid = Number(content.item?.parent_id ?? content.content?.parent_id);
+            if (!hasExplicitRefFolder(content) && Number.isFinite(pid) && nodeByItemId.has(pid)) {
+                nodeByItemId.get(pid).files.push(content);
             } else {
                 resolveTreeNode(root, contentFolderPath(content)).files.push(content);
             }
-        });
+        }
         return root;
     }
 
@@ -6957,6 +7036,21 @@ function initializeGaiaLibrary() {
                 contextCollectVaultButton.classList.add('hidden');
             }
         }
+        const canRenderVirtualContext = selectedEntries.some(entry => (
+            isVirtualCutEntry(entry)
+            || entry.type === 'folder'
+            || entry.type === 'project'
+            || entry.kind === 'subfolder'
+        ));
+        if (contextRenderVirtualButton) {
+            if (canRenderVirtualContext && count > 0) {
+                contextRenderVirtualButton.classList.remove('hidden');
+                contextRenderVirtualButton.disabled = false;
+                contextRenderVirtualButton.textContent = count > 1 ? `Render to WAV (${count})` : 'Render to WAV';
+            } else {
+                contextRenderVirtualButton.classList.add('hidden');
+            }
+        }
 
         const canDissolveFolder = Boolean(
             count === 1
@@ -9437,6 +9531,32 @@ function initializeGaiaLibrary() {
         event.stopPropagation();
         contextMenu.classList.add('hidden');
         await collectSelectedEntriesIntoVault();
+    });
+
+    contextRenderVirtualButton?.addEventListener('click', async event => {
+        event.preventDefault();
+        event.stopPropagation();
+        contextMenu.classList.add('hidden');
+        const ids = [...new Set(
+            [...state.selectedEntryIds]
+                .map(id => entryById(id))
+                .map(entry => numericItemId(entry) || entryFolderItemId(entry))
+                .filter(id => Number.isFinite(id) && id > 0)
+        )];
+        if (!ids.length) return;
+        try {
+            const res = await fetch('/items/materialize', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ item_ids: ids, recursive: true, output_format: 'wav' }),
+            });
+            const payload = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(payload.detail || 'Could not render virtual cut(s)');
+            await loadLibrary({ force: false });
+            showActivityToast(`Rendered ${payload.count || 0} virtual cut(s) to WAV${payload.failed ? ` (${payload.failed} failed)` : ''}`);
+        } catch (err) {
+            window.alert(err.message || 'Render to WAV failed');
+        }
     });
 
     selectionCollectVaultButton?.addEventListener('click', async event => {

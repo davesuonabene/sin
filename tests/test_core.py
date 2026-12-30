@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import tests.gaia_test_isolation  # noqa: F401  (must stay the first import)
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -849,7 +850,9 @@ class TestCurrentStagePersistence(unittest.TestCase):
 
 class TestRenderExportResolution(unittest.TestCase):
     def test_export_variable_substitution_and_incremental_indexing(self):
-        with tempfile.TemporaryDirectory(prefix="sin-export-test-") as temp_dir:
+        with tempfile.TemporaryDirectory(prefix="sin-export-test-") as temp_dir, patch.dict(
+            os.environ, {"SIN_EXPORT_DIR": temp_dir}
+        ):
             payload = AudioNodeModel(
                 node_id=15,
                 node_name="Kick Drum",
@@ -877,7 +880,9 @@ class TestRenderExportResolution(unittest.TestCase):
             self.assertEqual(filename_3, "Kick_Drum_124bpm_003.wav")
 
     def test_export_overwrite_mode(self):
-        with tempfile.TemporaryDirectory(prefix="sin-export-test-") as temp_dir:
+        with tempfile.TemporaryDirectory(prefix="sin-export-test-") as temp_dir, patch.dict(
+            os.environ, {"SIN_EXPORT_DIR": temp_dir}
+        ):
             payload = AudioNodeModel(
                 node_name="Bass Synth",
                 bpm=130.0,
@@ -894,7 +899,9 @@ class TestRenderExportResolution(unittest.TestCase):
             self.assertEqual(filename_2, "Bass_Synth_001.wav")
 
     def test_export_project_variable_substitution(self):
-        with tempfile.TemporaryDirectory(prefix="sin-export-test-") as temp_dir:
+        with tempfile.TemporaryDirectory(prefix="sin-export-test-") as temp_dir, patch.dict(
+            os.environ, {"SIN_EXPORT_DIR": temp_dir}
+        ):
             payload = AudioNodeModel(
                 node_name="Lead Synth",
                 project_name="house_deep",

@@ -1,30 +1,30 @@
 # Shortcuts & UI
 
-<!-- Outline scaffold — Phase 2+ fills full prose -->
-
-Keyboard shortcuts, toolbar controls, menus, and slot interactions in the SIN node canvas.
+Keyboard shortcuts, menus, toolbar controls, and drag-and-drop interactions in the SIN node canvas (`:8000`).
 
 ---
 
 ## Keyboard Shortcuts
 
-| Shortcut | Action |
-| :--- | :--- |
-| `Space` | Play / Pause transport |
-| `L` | Toggle Library panel |
-| `P` | Toggle Properties / Inspector panel |
-| `Ctrl/Cmd + O` | Open workspace (`saves/` or local `.json`) |
-| `Ctrl/Cmd + S` | Save current workspace |
-| `Ctrl/Cmd + C` / `Ctrl/Cmd + V` | Copy / Paste active slot when focused in the Inspector / slot strip |
-| `Delete` / `Backspace` | Delete selected cables, selected modifier badge, or focused slot (when > 1 slot exists) |
-| `Esc` | Deselect selected nodes and cables |
+| Shortcut | Context | Action |
+| :--- | :--- | :--- |
+| `Space` | Canvas | Play / Pause transport |
+| `L` | Canvas | Toggle Library panel |
+| `P` | Canvas | Toggle Properties / Inspector panel |
+| `Ctrl/Cmd + O` | Canvas | Open workspace (`saves/` or local `.json`) |
+| `Ctrl/Cmd + S` | Canvas | Save current workspace |
+| `Ctrl/Cmd + C` / `V` | Inspector / Slot strip | Copy / Paste focused slot |
+| `Shift + Click` / `Ctrl/Cmd + Click` | Slot strip | Range-select / toggle-select slots |
+| `Delete` / `Backspace` | Canvas / Slot strip | Delete selected cables, modifier badge, or focused slot (when > 1 slot exists) |
+| `Enter` / `Esc` | Inputs / Canvas | Commit or cancel inline field edit; `Esc` on canvas deselects nodes and cables |
+| `Alt` or `Ctrl` + Drag | FX in Timeline mini-graph | Copy FX module instead of moving it |
 
 ## Header Menus & Toolbar
 
-- **File**: `New`, `Open...`, `Open Recent`, `Save`, `Save As...`, `Download selected audio`.
-- **Library**: `Open Library`, `Refresh Library`, `Auto-preview`.
-- **Render**: `Render Flagged Nodes`, `Render Selected Nodes`, `Render Most Parent Nodes`, `Render All Nodes`.
-- **Right Toolbar**: Play transport, **Refresh (`↻`)**, **Global Seed** (`0, 1, 2...`), **Global Seed Lock**, **Global Freeze**, and Inspector toggle (`P`).
+- **File:** `New`, `Open…`, `Open Recent`, `Save`, `Save As…`, `Download selected audio`.
+- **Library:** `Open Library`, `Refresh Library`, `Auto-preview`.
+- **Render:** `Render Flagged Nodes`, `Render Selected Nodes`, `Render Most Parent Nodes`, `Render All Nodes`.
+- **Right Toolbar:** Play transport, **Refresh (`↻`)**, **Global Seed** (`0, 1, 2…`), **Global Seed Lock**, **Global Freeze**, and Inspector toggle (`P`).
 
 ## Multi-Slot & Drag-and-Drop
 

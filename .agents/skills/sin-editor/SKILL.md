@@ -9,8 +9,9 @@ Use this skill when you need to construct, edit, inspect, validate, or render au
 
 ## Workflow: Composing & Auditioning via CLI & Editor
 
-1. **Discover GAIA Assets**:
-   - Query GAIA assets via CLI: `sin library search --tag <Tag> --limit 10 --json`.
+1. **Orient & Discover GAIA Assets**:
+   - Bootstrap services/vaults or inspect live flags: `sin status --json` / `sin schema --json`.
+   - Query GAIA assets via CLI: `sin library search --tag <Tag> --limit 10 --fields id,title,bpm,key --json` (supports `--ids-only`, `--offset`, `--actor`).
    - Collect exact integer IDs (e.g. `id: 352`).
 2. **Assemble Canonical Graph (`sin-graph`)**:
    - Construct JSON adhering to `sin-graph` version 1 schema.
@@ -22,10 +23,10 @@ Use this skill when you need to construct, edit, inspect, validate, or render au
    - Validate topology: `sin compose validate scratch/<name>.json --json`.
    - Verify assets on disk: `sin library verify scratch/<name>.json --json`.
 4. **Convert for Browser (Auto-Layout)**:
-   - Convert to workspace format: `sin compose convert scratch/<name>.json --to workspace --out saves/<name>.json`.
+   - Convert to workspace format: `sin compose convert scratch/<name>.json --to workspace --out saves/<name>.json --json`.
    - ERMES auto-layout automatically assigns clean, non-overlapping 2D coordinates for the canvas.
 5. **Render & QA**:
-   - Headless render with metrics: `sin render saves/<name>.json --qa --out temp_renders/<name>.wav`.
+   - Preview plan or headless render with metrics: `sin render saves/<name>.json --dry-run --json`, then `sin render saves/<name>.json --qa --json --out temp_renders/<name>.wav`.
    - Ensure peak level stays below 0 dBFS.
 
 ## Canonical Schema Quick Reference
@@ -57,4 +58,4 @@ Use this skill when you need to construct, edit, inspect, validate, or render au
 - Multi-slot addressing (`node[n]`): `sample` and `sequence` nodes support `slots` arrays; `sequence` nodes select connected sample slots per step via `sample_slot` (`"0"`, `"0 1"`, `"rand"`), and `arrangement` nodes select connected upstream slots per section via `section_slots`. All slot indices wrap via modulo (`idx % S`).
 - Deterministic seeds: seed-bearing nodes use `seed` + `seed_refresh` (`true` by default) evaluated by the shared `mulberry32` + FNV-1a PRNG (`ermes/ts/slotLanguage.ts` & `ermes/py/slot_language.py`).
 - SIN is strictly read-only towards GAIA assets.
-- For in-depth architectural details, see [`.agents/memory/sin-agent-workflow-guide.md`](file:///c:/web-projects/sin/.agents/memory/sin-agent-workflow-guide.md).
+- For full CLI flags, exit codes, and architecture, see [`docs/cli.md`](../../../docs/cli.md) and [`docs/architecture/ARCHITECTURE.md`](../../../docs/architecture/ARCHITECTURE.md).

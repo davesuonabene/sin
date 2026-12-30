@@ -2051,9 +2051,21 @@ def get_item_stems(item_id: int, db: Session = Depends(database.get_db)):
 
 @router.get("/{item_id}/stems/{stem_index}/stream")
 def stream_stem_item(item_id: int, stem_index: int, db: Session = Depends(database.get_db)):
+    from core import virtual_cut
+    from fastapi import Response
     db_item = crud.get_item(db, item_id=item_id)
     if not db_item:
         raise HTTPException(status_code=404, detail="Item not found")
+    if virtual_cut.is_virtual_cut_path(db_item.absolute_path):
+        try:
+            wav_bytes, _ = virtual_cut.render_cut_wav_bytes(db_item.absolute_path, layer_index=stem_index)
+        except Exception as exc:
+            raise HTTPException(status_code=404, detail=f"Virtual stem unavailable: {exc}") from exc
+        return Response(
+            content=wav_bytes,
+            media_type="audio/wav",
+            headers={"Cache-Control": "no-cache"},
+        )
     stems = getattr(db_item, "stems", []) or []
     if stem_index < 0 or stem_index >= len(stems):
         raise HTTPException(status_code=404, detail="Stem index out of range")
@@ -2079,6 +2091,19 @@ def stream_item(item_id: int, db: Session = Depends(database.get_db)):
     target_path = target["absolute_path"]
     if not target_path or not os.path.exists(target_path):
         raise HTTPException(status_code=404, detail="File physically missing on disk")
+
+    from core import virtual_cut
+    if virtual_cut.is_virtual_cut_path(target_path):
+        from fastapi import Response
+        try:
+            wav_bytes, _ = virtual_cut.render_cut_wav_bytes(target_path)
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail=f"Virtual cut unavailable: {exc}") from exc
+        return Response(
+            content=wav_bytes,
+            media_type="audio/wav",
+            headers={"Cache-Control": "no-cache"},
+        )
 
     item_type = target["type"]
     mime = (

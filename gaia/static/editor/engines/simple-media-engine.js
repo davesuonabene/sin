@@ -1,5 +1,5 @@
-import { RealtimeAudioClient } from '/packages/media-client/src/realtime-client.js';
-import { formatPreciseTime } from '../transport.js?v=6';
+import { RealtimeAudioClient } from '/packages/media-client/src/realtime-client.js?v=4';
+import { formatPreciseTime } from '../transport.js?v=9';
 
 function escapeHtml(text) {
     return String(text ?? '')
@@ -50,6 +50,7 @@ export class SimpleMediaEngine {
         this._telemetryRaf = null;
         this._unsubRealtime = [];
         this._unsubCue = null;
+        this._unsubVolume = null;
         this._lastServerPlaying = false;
         this._loadAbort = null;
         this._waveformAbort = null;
@@ -90,6 +91,7 @@ export class SimpleMediaEngine {
         this.dragState = null;
         this.resizeObserver = null;
         this.transportDriver = null;
+        this.originContext = null; // { cutItemId, contextSec, data, prevTargetId }
     }
 
     mount(container, session, host) {
@@ -107,6 +109,14 @@ export class SimpleMediaEngine {
             try { this._unsubCue(); } catch { /* ignore */ }
         }
         this._unsubCue = window.gaiaTransport?.onCueChange?.(() => this.requestDraw(false)) || null;
+        if (this._unsubLoop) {
+            try { this._unsubLoop(); } catch { /* ignore */ }
+        }
+        this._unsubLoop = window.gaiaTransport?.onLoopChange?.(enabled => this._applyLoopState(enabled)) || null;
+        if (this._unsubVolume) {
+            try { this._unsubVolume(); } catch { /* ignore */ }
+        }
+        this._unsubVolume = window.gaiaTransport?.onVolumeChange?.(() => this._applyMonitorVolume()) || null;
         if (!session.is_empty && this.currentTarget()) {
             void this.loadActiveTargetAssets();
             if (this.currentTarget().media_kind !== 'video') {
@@ -156,6 +166,14 @@ export class SimpleMediaEngine {
             try { this._unsubCue(); } catch { /* ignore */ }
             this._unsubCue = null;
         }
+        if (this._unsubLoop) {
+            try { this._unsubLoop(); } catch { /* ignore */ }
+            this._unsubLoop = null;
+        }
+        if (this._unsubVolume) {
+            try { this._unsubVolume(); } catch { /* ignore */ }
+            this._unsubVolume = null;
+        }
         this._lastServerPlaying = false;
         this._latestTelemetry = null;
         this._auditionStopSec = null;
@@ -192,6 +210,7 @@ export class SimpleMediaEngine {
         this._scrubCursorPos = null;
         this._pendingSeek = null;
         this.cleanupMediaElements();
+        this.originContext = null;
         if (this.transportDriver) {
             window.gaiaTransport?.clearCustomDriver?.(this.transportDriver);
             this.transportDriver = null;
@@ -246,6 +265,14 @@ export class SimpleMediaEngine {
             try { this._unsubCue(); } catch { /* ignore */ }
         }
         this._unsubCue = window.gaiaTransport?.onCueChange?.(() => this.requestDraw(false)) || null;
+        if (this._unsubLoop) {
+            try { this._unsubLoop(); } catch { /* ignore */ }
+        }
+        this._unsubLoop = window.gaiaTransport?.onLoopChange?.(enabled => this._applyLoopState(enabled)) || null;
+        if (this._unsubVolume) {
+            try { this._unsubVolume(); } catch { /* ignore */ }
+        }
+        this._unsubVolume = window.gaiaTransport?.onVolumeChange?.(() => this._applyMonitorVolume()) || null;
         if (!session.is_empty && this.currentTarget()) {
             void this.loadActiveTargetAssets();
             if (this.currentTarget().media_kind !== 'video') {
@@ -254,7 +281,30 @@ export class SimpleMediaEngine {
         }
     }
 
+    _getMonitorVolumeState() {
+        const t = window.gaiaTransport;
+        const volume = (t && typeof t.getVolume === 'function')
+            ? Math.max(0, Math.min(1, Number(t.getVolume()) || 0))
+            : 1;
+        const muted = Boolean(t && typeof t.isMuted === 'function' && t.isMuted());
+        return { volume, muted, effectiveVolume: muted ? 0 : volume };
+    }
+
+    _applyMonitorVolume() {
+        const mon = this._getMonitorVolumeState();
+        if (this.realtime?.connected && this.realtime?.available) {
+            this.realtime.setParam('__monitor__', 'volume', mon.volume, 5);
+            this.realtime.setParam('__monitor__', 'mute', mon.muted ? 1 : 0, 5);
+        }
+        if (this.videoEl) {
+            this.videoEl.volume = clamp(Number(this.activeState()?.volume ?? 1) * mon.volume, 0, 1);
+            this.videoEl.muted = mon.muted;
+        }
+        this.syncFallbackAudioGains();
+    }
+
     isRealtimeReady(target = this.currentTarget()) {
+        if (this.originContext) return false;
         return Boolean(
             this.liveAvailable
             && this.realtime
@@ -289,6 +339,9 @@ export class SimpleMediaEngine {
             this._unsubRealtime.push(
                 this.realtime.onStatusChange(st => {
                     this.liveAvailable = Boolean(st.available);
+                    if (st.connected && st.available) {
+                        this._applyMonitorVolume();
+                    }
                 }),
                 this.realtime.onTelemetry(tel => {
                     this._latestTelemetry = tel;
@@ -333,6 +386,7 @@ export class SimpleMediaEngine {
         const ok = await this.realtime.connect();
         this.liveAvailable = Boolean(ok);
         if (ok) {
+            this._applyMonitorVolume();
             await this.syncRealtimeTarget(target);
         }
     }
@@ -417,7 +471,7 @@ export class SimpleMediaEngine {
                 signal: ac.signal,
             });
         } else {
-            res = await this.realtime.previewItem(Number(tgt.item_id), { play: false, signal: ac.signal });
+            res = await this.realtime.previewItem(Number(tgt.item_id), { play: false, applyEdits: false, signal: ac.signal });
         }
 
         if (ac.signal.aborted || res?.aborted) return false;
@@ -432,6 +486,37 @@ export class SimpleMediaEngine {
             return true;
         }
         return false;
+    }
+
+    _loopBounds(target = this.currentTarget()) {
+        const win = this.playbackWindow();
+        const dur = Math.max(0, this.effectiveDuration(target) || this.liveDurationSec);
+        const startSec = Math.max(0, Number(win.startSec) || 0);
+        const rawEnd = Number(win.endSec) || dur;
+        const endSec = rawEnd > startSec ? rawEnd : dur;
+        return { loopStartSec: startSec, loopEndSec: endSec };
+    }
+
+    _applyLoopState(enabled) {
+        const loopOn = Boolean(enabled);
+        const target = this.currentTarget();
+        if (this.videoEl) {
+            this.videoEl.loop = loopOn;
+        }
+        if (this.isRealtimeReady(target)) {
+            const { loopStartSec, loopEndSec } = this._loopBounds(target);
+            if (loopOn) this._auditionStopSec = null;
+            this.realtime.setTransport({
+                playing: this.livePlaying,
+                seekSec: -1,
+                loop: loopOn,
+                loopStartSec: loopOn ? loopStartSec : 0,
+                loopEndSec: loopOn ? loopEndSec : 0,
+            });
+        }
+        if (this.audioFallbackEl) {
+            this.audioFallbackEl.loop = loopOn;
+        }
     }
 
     _dispatchSeekTransport(sec, playing) {
@@ -450,6 +535,7 @@ export class SimpleMediaEngine {
         this._seekLockUntil = performance.now() + 130;
         this.playheadTimeSec = clamped;
         if (target.media_kind === 'video' && this.videoEl) {
+            this.videoEl.loop = Boolean(window.gaiaTransport?.isLoopEnabled?.());
             this.videoEl.currentTime = clamped;
             if (playing && this.videoEl.paused) {
                 this.videoEl.play().catch(() => { });
@@ -457,11 +543,15 @@ export class SimpleMediaEngine {
                 this.videoEl.pause();
             }
         } else if (this.isRealtimeReady(target)) {
+            const loopOn = Boolean(window.gaiaTransport?.isLoopEnabled?.());
+            const { loopStartSec, loopEndSec } = this._loopBounds(target);
             this.livePlaying = Boolean(playing);
             this.realtime.setTransport({
                 playing: Boolean(playing),
                 seekSec: clamped,
-                loop: false,
+                loop: loopOn,
+                loopStartSec: loopOn ? loopStartSec : 0,
+                loopEndSec: loopOn ? loopEndSec : 0,
             });
         } else if (this.liveAvailable && this.realtime) {
             // Native realtime engine is loading; avoid spawning competing HTML5 fallback audio
@@ -527,6 +617,9 @@ export class SimpleMediaEngine {
     }
 
     currentTarget() {
+        if (this.originContext?.data?.context_target) {
+            return this.originContext.data.context_target;
+        }
         const list = this.session?.targets || [];
         return list.find(t => t.id === this.activeTargetId) || this.session?.current_target || list[0] || null;
     }
@@ -905,18 +998,21 @@ export class SimpleMediaEngine {
             `;
         }
 
-        this.container.innerHTML = `
-            <div class="simple-media-shell${isMultitrack ? ' is-multitrack' : ''}">
-                ${stageHtml}
-                <div class="media-editor-toolbar">
-                    <div class="media-editor-toolbar-left">
-                        <button id="simple-add-cut" class="secondary micro-btn" type="button" title="Create global cut from selected area or trim">Cut</button>
-                        <button id="simple-split-2" class="secondary micro-btn" type="button" title="Split selected area or main range into 2 global cuts">÷2</button>
-                        <button id="simple-split-4" class="secondary micro-btn" type="button" title="Split selected area or main range into 4 global cuts">÷4</button>
-                        <span class="simple-range-chip" id="simple-range-summary"></span>
-                    </div>
-                    <div class="media-editor-toolbar-right">
-                        ${!isVideo ? `
+        const originMeta = target.cut_origin_summary || {};
+        const inOrigin = Boolean(this.originContext);
+        const originBanner = inOrigin
+            ? `<div class="simple-origin-banner" style="display:flex;align-items:center;gap:8px;padding:4px 10px;background:rgba(247,178,59,0.12);border-bottom:1px solid rgba(247,178,59,0.3);font-size:12px;">
+                <strong>Original Context</strong>
+                <span style="opacity:0.8;">${escapeHtml(this.originContext.data?.source_vault_name || 'Source')} · ±${this.originContext.contextSec}s</span>
+                <button id="simple-origin-ctx-10" class="secondary micro-btn${this.originContext.contextSec === 10 ? ' active' : ''}" type="button">±10s</button>
+                <button id="simple-origin-ctx-30" class="secondary micro-btn${this.originContext.contextSec === 30 ? ' active' : ''}" type="button">±30s</button>
+               </div>`
+            : '';
+        const toolbarRight = inOrigin
+            ? `<button id="simple-recut-apply-btn" class="primary micro-btn" type="button" title="Replace cut in place from original source">Apply to Cut</button>
+               <button id="simple-recut-ver-btn" class="secondary micro-btn" type="button" title="Save adjusted range as a new version">Save Version</button>
+               <button id="simple-recut-cancel-btn" class="secondary micro-btn" type="button">Cancel</button>`
+            : `${!isVideo ? `
                             <label class="simple-inline-control" title="${isMultitrack ? 'Sum pre-gain' : 'Pre-gain'} (double-click to reset 0 dB)">${isMultitrack ? 'Sum' : 'Gain'}
                                 <input id="simple-pre-gain" type="range" min="-24" max="24" step="0.5" value="${Number(st.pre_gain_db || 0)}">
                                 <span id="simple-pre-gain-val">${formatDb(st.pre_gain_db || 0)}</span>
@@ -931,9 +1027,25 @@ export class SimpleMediaEngine {
                         ${!isVideo ? `
                             <button id="simple-normalize" class="secondary micro-btn${st.normalize ? ' active' : ''}" type="button" aria-pressed="${Boolean(st.normalize)}" title="Normalize exported output">Norm</button>
                         ` : ''}
+                        ${target.is_virtual_cut ? `<span class="virtual-cut-pill" title="Virtual cut recipe (.gcut) — zero rendered WAVs">VIRTUAL</span><button id="simple-materialize-btn" class="secondary micro-btn" type="button" title="Render this virtual cut into real WAV file(s) in place">Render to WAV</button>` : ''}
+                        ${originMeta.has_origin ? `<button id="simple-adjust-origin-btn" class="secondary micro-btn" type="button"${originMeta.available ? '' : ' disabled'} title="${originMeta.available ? 'Adjust start/end inside original source audio' : 'Connect source vault to adjust bounds'}">Adjust in Original</button>` : ''}
                         <button id="simple-export-btn" class="primary micro-btn" type="button" title="${isMultitrack ? 'Export summed multitrack mix or global cuts' : 'Export trimmed media or cuts'}">Export</button>
                         ${!isVideo ? `<button id="simple-add-project-btn" class="secondary micro-btn" type="button" title="${isMultitrack ? 'Load multitrack bus layout and global cuts into a SIN project graph' : 'Load this track and cuts into a SIN project graph'}">+ SIN</button>` : ''}
-                        ${isProject ? `<button id="simple-render-project-btn" class="secondary micro-btn" type="button" title="Render into current project">Render</button>` : ''}
+                        ${isProject ? `<button id="simple-render-project-btn" class="secondary micro-btn" type="button" title="Render into current project">Render</button>` : ''}`;
+
+        this.container.innerHTML = `
+            <div class="simple-media-shell${isMultitrack ? ' is-multitrack' : ''}${inOrigin ? ' is-origin-context' : ''}">
+                ${originBanner}
+                ${stageHtml}
+                <div class="media-editor-toolbar">
+                    <div class="media-editor-toolbar-left">
+                        ${inOrigin ? '' : `<button id="simple-add-cut" class="secondary micro-btn" type="button" title="Create global cut from selected area or trim">Cut</button>
+                        <button id="simple-split-2" class="secondary micro-btn" type="button" title="Split selected area or main range into 2 global cuts">÷2</button>
+                        <button id="simple-split-4" class="secondary micro-btn" type="button" title="Split selected area or main range into 4 global cuts">÷4</button>`}
+                        <span class="simple-range-chip" id="simple-range-summary"></span>
+                    </div>
+                    <div class="media-editor-toolbar-right">
+                        ${toolbarRight}
                     </div>
                 </div>
                 <div id="simple-cuts-list" class="media-editor-cuts hidden"></div>
@@ -1149,7 +1261,9 @@ export class SimpleMediaEngine {
             this.videoEl = video;
             if (video) {
                 video.src = target.stream_url;
-                video.volume = clamp(Number(this.activeState()?.volume ?? 1), 0, 1);
+                const mon = this._getMonitorVolumeState();
+                video.volume = clamp(Number(this.activeState()?.volume ?? 1) * mon.volume, 0, 1);
+                video.muted = mon.muted;
                 video.addEventListener('loadedmetadata', () => {
                     const st = this.ensureTargetState(target);
                     if (video.duration && Number.isFinite(video.duration)) {
@@ -1196,7 +1310,8 @@ export class SimpleMediaEngine {
             await Promise.all(layers.map(async layer => {
                 if (!layer.waveform_url) return;
                 try {
-                    const res = await fetch(`${layer.waveform_url}?resolution=1200`, { signal: ac.signal });
+                    const sep = layer.waveform_url.includes('?') ? '&' : '?';
+                    const res = await fetch(`${layer.waveform_url}${sep}resolution=1200`, { signal: ac.signal });
                     if (!res.ok || ac.signal.aborted) return;
                     const wf = await res.json();
                     if (ac.signal.aborted) return;
@@ -1233,7 +1348,8 @@ export class SimpleMediaEngine {
 
         // Single-file audio target
         try {
-            const res = await fetch(`${target.waveform_url}?resolution=1400`, { signal: ac.signal });
+            const sep = target.waveform_url.includes('?') ? '&' : '?';
+            const res = await fetch(`${target.waveform_url}${sep}resolution=1400`, { signal: ac.signal });
             if (res.ok && !ac.signal.aborted) {
                 const wf = await res.json();
                 if (ac.signal.aborted || this.currentTarget()?.id !== target.id) return;
@@ -1642,10 +1758,12 @@ export class SimpleMediaEngine {
         const target = this.currentTarget();
         const st = this.activeState();
         if (!target || !st) return;
-        const masterGainVal = dbToLinear(st.pre_gain_db || 0) * clamp(Number(st.volume ?? 1), 0, 1);
+        const mon = this._getMonitorVolumeState();
+        const masterGainVal = dbToLinear(st.pre_gain_db || 0) * clamp(Number(st.volume ?? 1), 0, 1) * mon.effectiveVolume;
 
         if (this.audioFallbackEl) {
-            this.audioFallbackEl.volume = clamp(Number(st.volume ?? 1), 0, 1);
+            this.audioFallbackEl.volume = clamp(Number(st.volume ?? 1) * mon.volume, 0, 1);
+            this.audioFallbackEl.muted = mon.muted;
         }
         if (this._fallbackMasterGain) {
             this._fallbackMasterGain.gain.value = masterGainVal;
@@ -1660,7 +1778,7 @@ export class SimpleMediaEngine {
                 if (entry.gainNode) {
                     entry.gainNode.gain.value = g;
                 } else {
-                    entry.audio.muted = effMuted;
+                    entry.audio.muted = effMuted || mon.muted;
                     entry.audio.volume = clamp(g * masterGainVal, 0, 1);
                 }
             }
@@ -1739,7 +1857,9 @@ export class SimpleMediaEngine {
             });
             audio.addEventListener('ended', () => window.gaiaTransport?.render?.());
         }
-        this.audioFallbackEl.volume = clamp(Number(st.volume ?? 1), 0, 1);
+        const mon = this._getMonitorVolumeState();
+        this.audioFallbackEl.volume = clamp(Number(st.volume ?? 1) * mon.volume, 0, 1);
+        this.audioFallbackEl.muted = mon.muted;
         this.audioFallbackEl.currentTime = fromSec;
         try {
             await this.audioFallbackEl.play();
@@ -1780,10 +1900,19 @@ export class SimpleMediaEngine {
             const cur = this.audioFallbackLayers[0].audio.currentTime || 0;
             this.playheadTimeSec = cur;
             if (this._fallbackStopSec !== null && cur >= this._fallbackStopSec) {
-                this.pauseFallbackPlayback(this._fallbackStopSec);
-                this.requestDraw(false);
-                window.gaiaTransport?.render?.();
-                return;
+                if (window.gaiaTransport?.isLoopEnabled?.()) {
+                    const win = this.playbackWindow();
+                    const restartSec = Math.max(0, Number(win.startSec) || 0);
+                    for (const entry of this.audioFallbackLayers) {
+                        try { entry.audio.currentTime = restartSec; } catch { /* ignore */ }
+                    }
+                    this.playheadTimeSec = restartSec;
+                } else {
+                    this.pauseFallbackPlayback(this._fallbackStopSec);
+                    this.requestDraw(false);
+                    window.gaiaTransport?.render?.();
+                    return;
+                }
             }
             this.requestDraw(false);
             window.gaiaTransport?.render?.();
@@ -1809,13 +1938,25 @@ export class SimpleMediaEngine {
                 await this.syncRealtimeTarget(target);
             }
             if (this.isRealtimeReady(target)) {
+                const loopOn = Boolean(window.gaiaTransport?.isLoopEnabled?.());
+                const dur = Math.max(0, this.effectiveDuration(target) || this.liveDurationSec);
                 this.pushRealtimeParams();
                 this.playheadTimeSec = fromSec;
                 this.livePlaying = true;
                 this._seekLockSec = fromSec;
                 this._seekLockUntil = performance.now() + 130;
-                this._auditionStopSec = (toSec !== null && toSec > fromSec) ? toSec : null;
-                if (toSec !== null && toSec > fromSec) {
+                this._auditionStopSec = (!loopOn && toSec !== null && toSec > fromSec) ? toSec : null;
+                if (loopOn) {
+                    const ls = (toSec !== null && toSec > fromSec) ? fromSec : win.startSec;
+                    const le = (toSec !== null && toSec > fromSec) ? toSec : (win.endSec || dur);
+                    this.realtime.setTransport({
+                        playing: true,
+                        seekSec: fromSec,
+                        loop: true,
+                        loopStartSec: Math.max(0, Number(ls) || 0),
+                        loopEndSec: Math.max(0, Number(le) || dur),
+                    });
+                } else if (toSec !== null && toSec > fromSec) {
                     this.realtime.setAudition({
                         active: true,
                         nodeId: null,
@@ -1999,6 +2140,12 @@ export class SimpleMediaEngine {
             seek(seconds, opts) {
                 self.seekTo(seconds, opts);
             },
+            setLoop(enabled) {
+                self._applyLoopState(enabled);
+            },
+            setVolume() {
+                self._applyMonitorVolume();
+            },
             selectTarget(targetId) {
                 void self.handleTargetSelect(targetId);
             },
@@ -2083,6 +2230,107 @@ export class SimpleMediaEngine {
         this.renderRangeSummary();
         this.renderCuts();
         this.requestDraw(true);
+    }
+
+    async materializeCurrentTarget() {
+        const target = this.currentTarget();
+        if (!target?.item_id || !target.is_virtual_cut) return;
+        try {
+            this.host?.setStatus?.('Rendering virtual cut to WAV…', false);
+            const res = await fetch(`/items/${target.item_id}/materialize`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ output_format: 'wav' }),
+            });
+            const payload = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(payload.detail || 'Could not render virtual cut');
+            window.dispatchEvent(new CustomEvent('gaia:library-refresh'));
+            await this.host?.reloadCurrentSession?.();
+            this.host?.setStatus?.('Rendered virtual cut to WAV.', false);
+        } catch (err) {
+            this.host?.setStatus?.(err.message || 'Render failed', true);
+        }
+    }
+
+    async enterOriginContext(contextSec = 10) {
+        const cutItemId = this.originContext?.cutItemId || this.currentTarget()?.item_id;
+        if (!cutItemId) return;
+        this.stopPlayback(false);
+        this.cleanupMediaElements();
+        try {
+            const res = await fetch(`/items/${cutItemId}/cut-origin?context_sec=${encodeURIComponent(contextSec)}`);
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data.detail || 'Could not load original context');
+            if (!data.available || !data.context_target) {
+                throw new Error(data.reason || 'Source vault is offline');
+            }
+            const prevTargetId = this.originContext?.prevTargetId || this.activeTargetId;
+            this.originContext = { cutItemId, contextSec, data, prevTargetId };
+            const ct = data.context_target;
+            const st = this.ensureTargetState(ct);
+            st.main_start_frame = Number(data.selection_start_frame || 0);
+            st.main_end_frame = Number(data.selection_end_frame || ct.frames || 0);
+            st.main_start_sec = st.main_start_frame / Math.max(1, ct.sample_rate || 48000);
+            st.main_end_sec = st.main_end_frame / Math.max(1, ct.sample_rate || 48000);
+            this.selectionRange = { startFrame: st.main_start_frame, endFrame: st.main_end_frame };
+            this.layerWaveforms.clear();
+            this.overviewWaveform = null;
+            this.renderShell();
+            this.bindEvents();
+            void this.loadActiveTargetAssets();
+        } catch (err) {
+            this.host?.setStatus?.(err.message || 'Could not open original context', true);
+        }
+    }
+
+    exitOriginContext() {
+        if (!this.originContext) return;
+        this.stopPlayback(false);
+        this.cleanupMediaElements();
+        this.originContext = null;
+        this.selectionRange = null;
+        this.layerWaveforms.clear();
+        this.overviewWaveform = null;
+        this.renderShell();
+        this.bindEvents();
+        void this.loadActiveTargetAssets();
+    }
+
+    async applyRecut(mode = 'replace') {
+        if (!this.originContext) return;
+        const { cutItemId, data } = this.originContext;
+        const ct = data.context_target;
+        const st = this.ensureTargetState(ct);
+        const relStart = this.selectionRange ? this.selectionRange.startFrame : st.main_start_frame;
+        const relEnd = this.selectionRange ? this.selectionRange.endFrame : st.main_end_frame;
+        const absStart = Math.max(0, Math.round(Number(data.context_start_frame || 0) + Number(relStart || 0)));
+        const absEnd = Math.round(Number(data.context_start_frame || 0) + Number(relEnd || 0));
+        const body = { start_frame: absStart, end_frame: absEnd, mode };
+        if (ct.is_multitrack && Array.isArray(st.layers)) {
+            body.layers = st.layers.map(l => ({
+                item_id: Number(l.item_id),
+                pre_gain_db: Number(l.pre_gain_db ?? 0),
+                volume: Number(l.volume ?? 1),
+                muted: Boolean(l.muted),
+                solo: Boolean(l.solo),
+            }));
+        }
+        try {
+            const res = await fetch(`/items/${cutItemId}/recut`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(body),
+            });
+            const payload = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(payload.detail || 'Recut failed');
+            window.dispatchEvent(new CustomEvent('gaia:library-refresh'));
+            this.originContext = null;
+            this.selectionRange = null;
+            await this.host?.reloadCurrentSession?.();
+            this.host?.setStatus?.(mode === 'replace' ? 'Updated cut from original.' : 'Saved new cut version.', false);
+        } catch (err) {
+            this.host?.setStatus?.(err.message || 'Recut failed', true);
+        }
     }
 
     openExport(segments = null, defaultMode = null) {
@@ -2489,6 +2737,13 @@ export class SimpleMediaEngine {
         this.container.querySelector('#simple-split-2')?.addEventListener('click', () => this.splitMainIntoCuts(2), sig);
         this.container.querySelector('#simple-split-4')?.addEventListener('click', () => this.splitMainIntoCuts(4), sig);
         this.container.querySelector('#simple-export-btn')?.addEventListener('click', () => this.openExport(), sig);
+        this.container.querySelector('#simple-materialize-btn')?.addEventListener('click', () => void this.materializeCurrentTarget(), sig);
+        this.container.querySelector('#simple-adjust-origin-btn')?.addEventListener('click', () => void this.enterOriginContext(10), sig);
+        this.container.querySelector('#simple-origin-ctx-10')?.addEventListener('click', () => void this.enterOriginContext(10), sig);
+        this.container.querySelector('#simple-origin-ctx-30')?.addEventListener('click', () => void this.enterOriginContext(30), sig);
+        this.container.querySelector('#simple-recut-apply-btn')?.addEventListener('click', () => void this.applyRecut('replace'), sig);
+        this.container.querySelector('#simple-recut-ver-btn')?.addEventListener('click', () => void this.applyRecut('new_version'), sig);
+        this.container.querySelector('#simple-recut-cancel-btn')?.addEventListener('click', () => this.exitOriginContext(), sig);
         this.container.querySelector('#simple-add-project-btn')?.addEventListener('click', () => void this.openAddToSinProjectDialog(), sig);
         this.container.querySelector('#simple-render-project-btn')?.addEventListener('click', () => this.openExport(null, 'project'), sig);
 

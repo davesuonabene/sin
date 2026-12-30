@@ -1,4 +1,4 @@
-import { WaveformScrubCanvas, renderIcon } from '/packages/ui/src/index.js?v=2';
+import { WaveformScrubCanvas, enhanceRangeSlider, renderIcon } from '/packages/ui/src/index.js?v=2';
 
 function $(id) {
     return document.getElementById(id);
@@ -34,7 +34,14 @@ const MAX_WAVEFORM_CACHE = 48;
 export function createTransportController() {
     const playButton = $('media-transport-play');
     const stopButton = $('media-transport-stop');
+    const loopButton = $('media-transport-loop');
     const cueButton = $('media-transport-cue');
+    const volumeWrap = $('media-transport-volume');
+    const volumeToggleButton = $('media-transport-volume-toggle');
+    const volumePopover = $('media-transport-volume-popover');
+    const muteButton = $('media-transport-mute');
+    const volumeSlider = $('media-transport-volume-slider');
+    const volumeValueLabel = $('media-transport-volume-value');
     const timeLabel = $('media-transport-time');
     const waveformContainer = $('media-transport-waveform');
     const targetButton = $('media-target-button');
@@ -85,8 +92,188 @@ export function createTransportController() {
     let lastDurationSec = 0;
     const cueListeners = new Set();
 
+    // Loop state (persisted, matches SIN editor transport loop button)
+    const LOOP_STORAGE_KEY = 'gaia_transport_loop_enabled';
+    let loopEnabled = false;
+    try {
+        loopEnabled = window.localStorage?.getItem(LOOP_STORAGE_KEY) === '1';
+    } catch {
+        loopEnabled = false;
+    }
+    const loopListeners = new Set();
+
+    // Monitor volume / mute state (persisted across sessions)
+    const VOLUME_STORAGE_KEY = 'gaia_transport_volume';
+    const MUTE_STORAGE_KEY = 'gaia_transport_muted';
+    let volumeLevel = 1;
+    let volumeMuted = false;
+    try {
+        const rawVol = window.localStorage?.getItem(VOLUME_STORAGE_KEY);
+        if (rawVol !== null && rawVol !== '') {
+            const parsed = Number(rawVol);
+            if (Number.isFinite(parsed)) {
+                volumeLevel = Math.max(0, Math.min(1, Math.round(parsed * 100) / 100));
+            }
+        }
+        volumeMuted = window.localStorage?.getItem(MUTE_STORAGE_KEY) === '1';
+    } catch {
+        volumeLevel = 1;
+        volumeMuted = false;
+    }
+    const volumeListeners = new Set();
+    let volumePopoverOpen = false;
+    let lastVolumeIconMuted = null;
+
+    const volumeSliderController = volumeSlider
+        ? enhanceRangeSlider(volumeSlider, {
+            defaultValue: 1,
+            showValue: false,
+            compact: true,
+        })
+        : null;
+
+    function getEffectiveVolume() {
+        return volumeMuted ? 0 : volumeLevel;
+    }
+
+    function updateVolumeUi() {
+        const eff = getEffectiveVolume();
+        const pct = Math.round(eff * 100);
+        const isEffectivelyMuted = volumeMuted || volumeLevel <= 0.0001;
+        if (lastVolumeIconMuted !== isEffectivelyMuted) {
+            lastVolumeIconMuted = isEffectivelyMuted;
+            const iconMarkup = renderIcon(isEffectivelyMuted ? 'muted' : 'volume');
+            if (volumeToggleButton) volumeToggleButton.innerHTML = iconMarkup;
+            if (muteButton) muteButton.innerHTML = iconMarkup;
+        }
+        if (volumeToggleButton) {
+            volumeToggleButton.classList.toggle('is-muted', isEffectivelyMuted);
+            volumeToggleButton.setAttribute('aria-expanded', String(volumePopoverOpen));
+            const label = isEffectivelyMuted ? 'Volume (muted)' : `Volume (${pct}%)`;
+            volumeToggleButton.setAttribute('aria-label', label);
+            volumeToggleButton.title = isEffectivelyMuted
+                ? 'Muted — click to adjust volume'
+                : `Volume (${pct}%) — click to adjust`;
+        }
+        if (muteButton) {
+            muteButton.classList.toggle('is-active', volumeMuted);
+            muteButton.setAttribute('aria-pressed', String(volumeMuted));
+            muteButton.setAttribute('aria-label', volumeMuted ? 'Unmute' : 'Mute');
+            muteButton.title = volumeMuted ? 'Unmute' : 'Mute';
+        }
+        if (volumeSlider) {
+            const targetStr = String(eff);
+            if (volumeSlider.value !== targetStr) {
+                volumeSlider.value = targetStr;
+            }
+        }
+        if (volumeValueLabel) {
+            volumeValueLabel.textContent = `${pct}%`;
+        }
+        if (volumePopover) {
+            volumePopover.classList.toggle('hidden', !volumePopoverOpen);
+        }
+    }
+
+    function emitVolumeChange() {
+        updateVolumeUi();
+        try {
+            window.localStorage?.setItem(VOLUME_STORAGE_KEY, String(volumeLevel));
+            window.localStorage?.setItem(MUTE_STORAGE_KEY, volumeMuted ? '1' : '0');
+        } catch { /* ignore */ }
+        if (quickVideoEl) {
+            quickVideoEl.volume = volumeLevel;
+            quickVideoEl.muted = volumeMuted;
+        }
+        const detail = {
+            volume: volumeLevel,
+            muted: volumeMuted,
+            effectiveVolume: getEffectiveVolume(),
+        };
+        customDriver?.setVolume?.(detail);
+        window.gaiaAudioPreview?.syncMonitorVolume?.();
+        for (const cb of volumeListeners) {
+            try { cb(detail); } catch { /* ignore */ }
+        }
+        window.dispatchEvent(new CustomEvent('gaia:volume-change', { detail }));
+    }
+
+    function setVolume(next) {
+        const num = Number(next);
+        if (!Number.isFinite(num)) return;
+        const clamped = Math.max(0, Math.min(1, Math.round(num * 100) / 100));
+        volumeLevel = clamped;
+        if (volumeMuted) {
+            volumeMuted = false;
+        }
+        emitVolumeChange();
+    }
+
+    function setMuted(next) {
+        const val = Boolean(next);
+        if (volumeMuted === val) return;
+        volumeMuted = val;
+        emitVolumeChange();
+    }
+
+    function toggleMute() {
+        if (volumeLevel <= 0.0001) {
+            volumeLevel = 0.75;
+            volumeMuted = false;
+            emitVolumeChange();
+            return;
+        }
+        setMuted(!volumeMuted);
+    }
+
+    function setVolumePopoverOpen(open) {
+        volumePopoverOpen = Boolean(open);
+        if (volumePopover) {
+            volumePopover.classList.toggle('hidden', !volumePopoverOpen);
+        }
+        if (volumeToggleButton) {
+            volumeToggleButton.setAttribute('aria-expanded', String(volumePopoverOpen));
+        }
+        if (volumePopoverOpen) {
+            if (targetMenu && !targetMenu.classList.contains('hidden')) {
+                targetMenu.classList.add('hidden');
+                targetButton?.setAttribute('aria-expanded', 'false');
+            }
+            volumeSliderController?.sync?.();
+        }
+    }
+
+    volumeToggleButton?.addEventListener('click', event => {
+        event.stopPropagation();
+        setVolumePopoverOpen(!volumePopoverOpen);
+        if (event.detail > 0) volumeToggleButton.blur();
+    });
+
+    volumePopover?.addEventListener('click', event => {
+        event.stopPropagation();
+    });
+
+    muteButton?.addEventListener('click', event => {
+        toggleMute();
+        if (event.detail > 0) muteButton.blur();
+    });
+
+    volumeSlider?.addEventListener('input', () => {
+        setVolume(Number(volumeSlider.value));
+    });
+
+    volumeWrap?.addEventListener('wheel', event => {
+        event.preventDefault();
+        const step = event.deltaY < 0 ? 0.05 : -0.05;
+        const base = volumeMuted ? 0 : volumeLevel;
+        setVolume(base + step);
+    }, { passive: false });
+
     if (stopButton) {
         stopButton.innerHTML = renderIcon('stop');
+    }
+    if (loopButton) {
+        loopButton.innerHTML = renderIcon('loop');
     }
 
     function isCueActive() {
@@ -159,9 +346,42 @@ export function createTransportController() {
         emitCueChange();
     }
 
+    function updateLoopUi() {
+        if (!loopButton) return;
+        loopButton.classList.toggle('active', loopEnabled);
+        loopButton.classList.toggle('is-active', loopEnabled);
+        loopButton.setAttribute('aria-pressed', String(loopEnabled));
+        loopButton.setAttribute('aria-label', loopEnabled ? 'Loop on' : 'Loop off');
+        loopButton.title = loopEnabled ? 'Loop on (L)' : 'Loop off (L)';
+    }
+
+    function setLoopEnabled(next) {
+        const val = Boolean(next);
+        if (loopEnabled === val) return;
+        loopEnabled = val;
+        try {
+            window.localStorage?.setItem(LOOP_STORAGE_KEY, loopEnabled ? '1' : '0');
+        } catch { /* ignore */ }
+        updateLoopUi();
+        if (quickVideoEl) quickVideoEl.loop = loopEnabled;
+        customDriver?.setLoop?.(loopEnabled);
+        for (const cb of loopListeners) {
+            try { cb(loopEnabled); } catch { /* ignore */ }
+        }
+    }
+
+    function toggleLoop() {
+        setLoopEnabled(!loopEnabled);
+    }
+
     cueButton?.addEventListener('click', event => {
         setCueEnabled(!cueEnabled);
         if (event.detail > 0) cueButton.blur();
+    });
+
+    loopButton?.addEventListener('click', event => {
+        toggleLoop();
+        if (event.detail > 0) loopButton.blur();
     });
 
     function dispatchSeekNow(val, { scrubbing = false, keepPlaying = null, setCue = false } = {}) {
@@ -445,6 +665,9 @@ export function createTransportController() {
             titleEl.textContent = item.title || item.filename || `Video #${item.id}`;
         }
         if (quickVideoEl) {
+            quickVideoEl.loop = loopEnabled;
+            quickVideoEl.volume = volumeLevel;
+            quickVideoEl.muted = volumeMuted;
             quickVideoEl.src = `/items/${item.id}/stream`;
             box.classList.remove('hidden');
             quickVideoEl.play().catch(() => {
@@ -572,6 +795,10 @@ export function createTransportController() {
         if (stopButton) {
             stopButton.disabled = !hasPlayback;
         }
+        if (loopButton) {
+            loopButton.disabled = !canStartPlay;
+        }
+        updateLoopUi();
         if (waveformScrub && !seeking) {
             if (hasPlayback) {
                 waveformScrub.setPlayback(time, duration > 0 ? duration : waveformScrub.duration);
@@ -663,9 +890,19 @@ export function createTransportController() {
     }
 
     window.addEventListener('keydown', event => {
-        if (event.code !== 'Space' && event.key !== ' ') return;
+        if (event.key === 'Escape' && volumePopoverOpen) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            setVolumePopoverOpen(false);
+            return;
+        }
         if (event.ctrlKey || event.metaKey || event.altKey) return;
         if (isTextEntryElement(document.activeElement) || isModalDialogOpen()) return;
+        if (event.code === 'KeyL' || String(event.key || '').toLowerCase() === 'l') {
+            if (!event.repeat) toggleLoop();
+            return;
+        }
+        if (event.code !== 'Space' && event.key !== ' ') return;
         event.preventDefault();
         event.stopImmediatePropagation();
         if (event.repeat) return;
@@ -706,6 +943,9 @@ export function createTransportController() {
                 targetMenu.classList.add('hidden');
                 targetButton?.setAttribute('aria-expanded', 'false');
             }
+        }
+        if (volumePopoverOpen && volumeWrap && !volumeWrap.contains(event.target)) {
+            setVolumePopoverOpen(false);
         }
     });
 
@@ -799,6 +1039,11 @@ export function createTransportController() {
                 targetMenu.classList.add('hidden');
                 targetButton?.setAttribute('aria-expanded', 'false');
             }
+            customDriver?.setVolume?.({
+                volume: volumeLevel,
+                muted: volumeMuted,
+                effectiveVolume: getEffectiveVolume(),
+            });
             render();
         },
         clearCustomDriver(driver) {
@@ -825,6 +1070,25 @@ export function createTransportController() {
             cueListeners.add(cb);
             return () => cueListeners.delete(cb);
         },
+        isLoopEnabled: () => loopEnabled,
+        setLoopEnabled,
+        toggleLoop,
+        onLoopChange(cb) {
+            if (typeof cb !== 'function') return () => { };
+            loopListeners.add(cb);
+            return () => loopListeners.delete(cb);
+        },
+        getVolume: () => volumeLevel,
+        isMuted: () => volumeMuted,
+        getEffectiveVolume,
+        setVolume,
+        setMuted,
+        toggleMute,
+        onVolumeChange(cb) {
+            if (typeof cb !== 'function') return () => { };
+            volumeListeners.add(cb);
+            return () => volumeListeners.delete(cb);
+        },
         setWaveformPeaks,
         setWaveformAudioBuffer,
         setWaveformProgressOnly,
@@ -840,6 +1104,8 @@ export function createTransportController() {
     };
 
     window.gaiaTransport = controller;
+    updateVolumeUi();
+    window.gaiaAudioPreview?.syncMonitorVolume?.();
     render();
     return controller;
 }

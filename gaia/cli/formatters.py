@@ -6,6 +6,7 @@ import json
 import sys
 from typing import Any
 
+from core.api_errors import format_cli_error_human, format_cli_error_json
 from .client import GaiaCliError
 
 
@@ -20,6 +21,32 @@ def format_size(size_bytes: int | float | None) -> str:
     return f"{int(size_bytes)}B"
 
 
+def parse_fields_spec(fields: str | None) -> list[str] | None:
+    """Return a list of requested field names, or None for preset modes ('compact'/'full'/None)."""
+    if not fields:
+        return None
+    raw = str(fields).strip()
+    if not raw or raw.lower() in {"compact", "full"}:
+        return None
+    parsed = [f.strip() for f in raw.split(",") if f.strip()]
+    return parsed or None
+
+
+def project_fields(data: Any, fields: str | None) -> Any:
+    """Project a dict or list of dicts to only the comma-separated field names in `fields`."""
+    cols = parse_fields_spec(fields)
+    if not cols:
+        return data
+    if isinstance(data, list):
+        return [
+            {k: row.get(k) for k in cols if k in row} if isinstance(row, dict) else row
+            for row in data
+        ]
+    if isinstance(data, dict):
+        return {k: data.get(k) for k in cols if k in data}
+    return data
+
+
 def print_json(data: Any, *, rev: int | None = None, meta: dict[str, Any] | None = None) -> None:
     payload: dict[str, Any] = {"ok": True}
     if rev is not None:
@@ -31,12 +58,20 @@ def print_json(data: Any, *, rev: int | None = None, meta: dict[str, Any] | None
 
 
 def print_error(err: GaiaCliError | Exception, *, as_json: bool = False) -> None:
-    code = err.exit_code if isinstance(err, GaiaCliError) else 1
-    msg = err.message if isinstance(err, GaiaCliError) else str(err)
+    exit_code = err.exit_code if isinstance(err, GaiaCliError) else 1
+    msg = err.message if isinstance(err, GaiaCliError) else (str(err) or err.__class__.__name__)
+    err_code = err.error_code if isinstance(err, GaiaCliError) else "internal_error"
+    hint = err.hint if isinstance(err, GaiaCliError) else "Run 'gaia status --json' or 'gaia schema --json' for diagnostics."
     if as_json:
-        print(json.dumps({"ok": False, "error": msg, "code": code}, ensure_ascii=False), file=sys.stdout)
+        print(
+            format_cli_error_json(err_code, msg, hint=hint, exit_code=exit_code),
+            file=sys.stderr,
+        )
     else:
-        print(f"error ({code}): {msg}", file=sys.stderr)
+        print(
+            format_cli_error_human(err_code, msg, hint=hint, exit_code=exit_code),
+            file=sys.stderr,
+        )
 
 
 def print_tsv(headers: list[str], rows: list[list[Any]]) -> None:
@@ -54,11 +89,24 @@ def emit_items(
     rev: int | None = None,
     as_json: bool = False,
     ids_only: bool = False,
+    fields: str | None = None,
 ) -> None:
     if ids_only:
-        for it in items:
-            print(it["id"])
+        ids = [it["id"] for it in items if isinstance(it, dict) and "id" in it]
+        if as_json:
+            meta = {
+                "total": total if total is not None else len(ids),
+                "returned": len(ids),
+                "offset": offset,
+                "truncated": truncated,
+            }
+            print_json(ids, rev=rev, meta=meta)
+            return
+        for iid in ids:
+            print(iid)
         return
+
+    projected = project_fields(items, fields)
     if as_json:
         meta = {
             "total": total if total is not None else len(items),
@@ -66,11 +114,26 @@ def emit_items(
             "offset": offset,
             "truncated": truncated,
         }
-        print_json(items, rev=rev, meta=meta)
+        print_json(projected, rev=rev, meta=meta)
         return
 
     if not items:
         print("(no items)")
+        return
+
+    custom_cols = parse_fields_spec(fields)
+    if custom_cols:
+        rows = [
+            [
+                ",".join(str(x) for x in it.get(col)) if isinstance(it.get(col), list) else it.get(col)
+                for col in custom_cols
+            ]
+            for it in projected
+        ]
+        print_tsv([c.upper() for c in custom_cols], rows)
+        if truncated and total is not None:
+            next_off = offset + len(items)
+            print(f"# showing {len(items)} of {total} (rev {rev}); use --offset {next_off} for more")
         return
 
     rows: list[list[Any]] = []

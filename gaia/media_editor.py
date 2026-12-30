@@ -907,12 +907,23 @@ def _register_project_artifact(
     is_master: bool,
     *,
     replace_existing: bool = False,
+    parent_id: int | None = None,
+    folder_label: str | None = None,
+    extra_attributes: dict[str, Any] | None = None,
 ):
-    schema, tags = _artifact_schema(path, project.vault_id, project.id, target_type)
+    effective_parent_id = int(parent_id) if parent_id is not None else project.id
+    schema, tags = _artifact_schema(path, project.vault_id, effective_parent_id, target_type)
+    if extra_attributes:
+        merged_attrs = dict(getattr(schema, "attributes", {}) or {})
+        merged_attrs.update(extra_attributes)
+        schema.attributes = merged_attrs
     path_value = str(path.resolve())
     existing = db.query(models.Item).filter(models.Item.absolute_path == path_value).first()
     if existing and not replace_existing:
         raise ValueError(f"{path.name} already exists. Choose New version or Override.")
+    base_ref_attrs: dict[str, Any] = {"stage": stage}
+    if folder_label:
+        base_ref_attrs["folder"] = folder_label
     if existing:
         if existing.parent_id != project.id or existing.vault_id != project.vault_id:
             raise ValueError(f"{path.name} is not a cut owned by this project. Choose New version.")
@@ -929,7 +940,7 @@ def _register_project_artifact(
         crud.set_item_tags(db, artifact.id, tags, commit=False)
         canonical_kind, visible, ref_attrs = link_kinds.normalize_kind_and_defaults(
             relation_kind,
-            attributes={"stage": stage, "tags": []},
+            attributes={**base_ref_attrs, "tags": []},
             default_kind=link_kinds.KIND_LINK,
         )
         reference = (
@@ -982,7 +993,7 @@ def _register_project_artifact(
     else:
         canonical_kind, visible, ref_attrs = link_kinds.normalize_kind_and_defaults(
             relation_kind,
-            attributes={"stage": stage},
+            attributes=base_ref_attrs,
             default_kind=link_kinds.KIND_LINK,
         )
         artifact = crud.create_item(db, schema, commit=False)

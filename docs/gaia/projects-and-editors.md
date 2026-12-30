@@ -1,24 +1,35 @@
 # Projects & Editors
 
-<!-- Outline scaffold — Phase 2+ fills full prose -->
-
 Create non-destructive Projects inside a vault, edit audio in GAIA's embedded editors, and review metadata proposals sent from SIN.
 
 ---
 
-## Outline
+## Managed Projects
 
-- **Managed Projects**: Created via `File → New project` / `+` button; stores project-owned derivatives under `files/<stage>/` and state in `project.json` while leaving imported sources untouched.
-- **Unified Link Model in Projects**:
-  - Canonical `ItemReference.relation_kind` values are `link`, `version`, `use`, `component`, `source`, and `supersedes` (with `visible_in_folder` and optional `attributes.role`).
-  - `POST /projects/{id}/derived` (`register_derived_path`) keeps copying rendered files into `files/<stage>/` for backward compatibility and records `relation_kind="link"`, `visible_in_folder=false`, `attributes.role="derived"`.
-  - The unified links API (`POST /links`, `POST /links/delete`, `GET /items/{id}/links`) is strictly DB-only and never copies files or writes manifests for plain folder contexts.
-  - **Mirror Write Guard (`MirrorWriteError`)**: Refuses any GAIA disk write (`project.json`, checkpoints, history sidecars, derived copies) into a `reference_1to1` mirror or `external_reference` path.
-- **Embedded Editors (`Editor` drawer)**:
-  - **Simple Media Editor**: Waveform trimming, cuts, gain, cue playback, and saving scratch edits as a project (`+ Project`).
-  - **SIN Node Editor (`SinEngine`)**: Embedded `timeline` / `graph` / `split` views powered by the realtime DSP engine.
-- **Checkpoints & Non-Destructive Export**: Saving/restoring snapshots (`+ CP`) and exporting cuts/renders to a GAIA vault, external folder, or `files/cuts/` (with optional sequential versioning and project master selection).
-- **Reviewing SIN Metadata Proposals**: Inspecting and accepting/rejecting BPM or key proposals staged by SIN (`Review SIN proposals` toolbar button).
+- Create via **`File → New project`** or the `+` button. A project is a typed folder (`type = "project"`) inside its owning vault (never nested inside another project or multitrack).
+- Project-generated files belong in `files/<stage>/`; imported sources remain untouched.
+- Editor state and a compact snapshot of project references live in root `project.json` (SQLite remains canonical). Adopting an external reference copies and verifies it inside the project first, leaving the external source untouched.
+
+## Unified Link Model & Mirror Write Guard
+
+- Canonical `ItemReference.relation_kind` values: `link`, `version`, `use`, `component`, `source`, `supersedes` (with `visible_in_folder` and optional `attributes.role`).
+- `POST /projects/{id}/derived` copies rendered files into `files/<stage>/` and records `relation_kind="link"`, `visible_in_folder=false`, `attributes.role="derived"`.
+- `POST /links`, `POST /links/delete`, and `GET /items/{id}/links` are strictly DB-only and never copy files or write manifests for plain folders.
+- **Mirror Write Guard (`MirrorWriteError`):** Blocks any GAIA disk write (`project.json`, checkpoints, history sidecars, derived copies) into a `reference_1to1` mirror or `external_reference` path.
+
+## Embedded Editors (`Editor` Drawer)
+
+- **Simple Media Editor:** Waveform trimming, cuts, gain, cue playback, and saving scratch edits as a project (`+ Project`).
+- **SIN Node Editor (`SinEngine`):** Embedded `timeline` / `graph` / `split` views powered by the realtime DSP engine.
+
+## Checkpoints & Non-Destructive Export
+
+- Save and restore project snapshots with **`+ CP`**.
+- Export cuts or renders to a GAIA vault, external folder, or `files/cuts/` with optional sequential versioning and project master selection.
+
+## SIN Metadata Proposals
+
+- Inspect and accept or reject BPM/key proposals staged by SIN via the **Review SIN proposals** toolbar button (or `gaia proposals list|accept|reject`).
 
 ---
 
