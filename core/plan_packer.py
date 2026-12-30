@@ -20,30 +20,44 @@ import numpy as np
 
 from core.render_plan import (
     PROCESSOR_TYPE_TO_ID,
+    SIN_AUTO_POST_GAIN,
+    SIN_AUTO_PRE_GAIN,
+    SIN_AUTO_VOLUME,
     SIN_CLIP_LIVE_CROP_BOUND,
     SIN_CLIP_LIVE_RATE_BOUND,
     SIN_CLIP_LOOP_SOURCE,
     SIN_CLIP_TILE_TIME_STRETCHED,
     SIN_DEFAULT_SAMPLE_RATE,
     SIN_PROC_NONE,
+    BusGainAutomation,
     BusSpec,
     ChainStageSpec,
     ClipSpec,
+    GainBreakpoint,
     SinRenderPlan,
     SourceSpec,
     pack_processor_params,
 )
 from core.system import System
 from ermes.py.slot_language import (
+    evaluate_numeric_field_operator,
+    has_region_selector,
     is_field_operator_expression,
+    normalize_numeric_seed,
     resolve_pool_item_by_query,
+    resolve_region_breakpoints,
+    validate_field_operator_expression,
 )
 from core.dsp import load_sample, process_sample_transform
 from core.dag_cache import GLOBAL_DAG_CACHE
 from ermes.py.snapshot import apply_snapshot
 from ermes.py.compiler import (
+    _classify_bus_gain_module,
+    _is_region_allowed_chain_target,
+    _parse_chain_field_key,
     compile_canonical_graph_to_audio_node_model,
     compile_workspace_to_audio_node_model,
+    resolve_node_cut_window,
 )
 
 
@@ -63,6 +77,191 @@ def _is_fixed_post_gain(mod: Dict[str, Any]) -> bool:
     mod_id = str(mod.get("id") or "").strip().lower()
     mod_name = str(mod.get("name") or "").strip().lower()
     return mod_id == "post" or mod_id.startswith("post_gain") or (bool(mod.get("fixed")) and mod_name == "post gain")
+
+
+def _has_non_chain_field_ops(field_ops: Any) -> bool:
+    if not isinstance(field_ops, dict) or not field_ops:
+        return False
+    return any(not str(k).strip().startswith("chain.") for k in field_ops.keys())
+
+
+def _target_role_to_id(target_role: str) -> int:
+    role = str(target_role or "").lower()
+    if role == "pre_gain":
+        return SIN_AUTO_PRE_GAIN
+    if role == "volume":
+        return SIN_AUTO_VOLUME
+    return SIN_AUTO_POST_GAIN
+
+
+def _val_to_gain_lin(param_key: str, val: float) -> float:
+    if param_key == "gain_db":
+        return 0.0 if val <= -35.9 else float(10.0 ** (val / 20.0))
+    return max(0.0, float(val))
+
+
+def _resolve_chain_operators_and_automations(
+    chain: Optional[List[Dict[str, Any]]],
+    field_ops: Optional[Dict[str, Any]],
+    *,
+    bpm: Optional[float],
+    has_tempo: bool,
+    cut_start_sec: float = 0.0,
+    cut_end_sec: Optional[float] = None,
+    clip_origin_sec: float = 0.0,
+    timeline_start_sec: float = 0.0,
+    eff_rate: float = 1.0,
+    seed: Any = 42,
+    node_label: str = "",
+) -> Tuple[Optional[List[Dict[str, Any]]], List[BusGainAutomation]]:
+    """Resolve `chain.*` operators (both plain constant and time-region gain) without mutating inputs."""
+    if not isinstance(field_ops, dict) or not field_ops:
+        return chain, []
+    chain_entries = [
+        (str(k).strip(), v)
+        for k, v in field_ops.items()
+        if str(k).strip().startswith("chain.") and isinstance(v, str) and v.strip()
+    ]
+    if not chain_entries:
+        return chain, []
+
+    next_chain = copy.deepcopy(chain) if isinstance(chain, list) else []
+    chain_by_id = {
+        str(m.get("id")): m for m in next_chain
+        if isinstance(m, dict) and m.get("id") is not None
+    }
+    safe_rate = max(1e-4, float(eff_rate or 1.0))
+    automations: List[BusGainAutomation] = []
+
+    for op_key, op_expr in chain_entries:
+        chain_ref = _parse_chain_field_key(op_key)
+        if chain_ref is None:
+            continue
+        mod_id, param_key = chain_ref
+        mod = chain_by_id.get(mod_id)
+        if mod is None:
+            raise ValueError(f"Node '{node_label}': field_operators['{op_key}'] references unknown chain module '{mod_id}'.")
+        allow_regions = _is_region_allowed_chain_target(mod, param_key)
+        err = validate_field_operator_expression(op_expr, "numeric", allow_regions=allow_regions, has_tempo=has_tempo)
+        if err:
+            raise ValueError(f"Node '{node_label}': field_operators['{op_key}']: {err}")
+
+        params = mod.setdefault("params", {})
+        raw_fb = params.get(param_key, 0.0)
+        fb = float(raw_fb) if isinstance(raw_fb, (int, float)) and not isinstance(raw_fb, bool) else 0.0
+        if has_region_selector(op_expr):
+            target_role = _classify_bus_gain_module(mod) or "post_gain"
+            resolved = resolve_region_breakpoints(
+                op_expr,
+                fallback=fb,
+                bpm=bpm if has_tempo else None,
+                cut_start_sec=cut_start_sec,
+                cut_end_sec=cut_end_sec,
+            )
+            base_val = float(resolved["base_value"])
+            base_lin = _val_to_gain_lin(param_key, base_val)
+            if base_lin <= 1e-6:
+                # Keep static bus gain unity so breakpoints carry absolute linear gain cleanly.
+                params["gain_db"] = 0.0
+                params["gain"] = 1.0
+            else:
+                params[param_key] = base_val
+                if param_key == "gain_db":
+                    params["gain"] = base_lin
+                elif param_key == "gain":
+                    params["gain_db"] = _linear_to_db(base_lin)
+
+            bps_raw = resolved["breakpoints"]
+            if bps_raw:
+                bps: List[GainBreakpoint] = []
+                for bp in bps_raw:
+                    src_t = float(bp["source_time_sec"])
+                    eng_t = float(timeline_start_sec) + (src_t - float(clip_origin_sec)) / safe_rate
+                    abs_lin = _val_to_gain_lin(param_key, float(bp["value"]))
+                    rel_lin = (abs_lin / base_lin) if base_lin > 1e-6 else abs_lin
+                    bps.append(GainBreakpoint(
+                        time_sec=eng_t,
+                        gain_lin=rel_lin,
+                        source_time_sec=src_t,
+                        cut_time_sec=float(bp["cut_time_sec"]),
+                        value=float(bp["value"]),
+                    ))
+                automations.append(BusGainAutomation(
+                    target=_target_role_to_id(target_role),
+                    field_key=op_key,
+                    module_id=mod_id,
+                    param_key=param_key,
+                    expression=op_expr.strip(),
+                    base_value=base_val,
+                    cut_start_sec=float(resolved["cut_start_sec"]),
+                    cut_end_sec=resolved["cut_end_sec"],
+                    breakpoints=bps,
+                ))
+        else:
+            params[param_key] = evaluate_numeric_field_operator(
+                op_expr,
+                trigger_count=0,
+                seed=seed,
+                salt=normalize_numeric_seed(op_key, 0xF1E1),
+                fallback=fb,
+            )
+
+    return next_chain, automations
+
+
+def _pack_precompiled_gain_automations(
+    raw_automations: Optional[List[Dict[str, Any]]],
+    *,
+    timeline_start_sec: float = 0.0,
+    clip_origin_sec: float = 0.0,
+    eff_rate: float = 1.0,
+) -> Tuple[List[BusGainAutomation], set[int]]:
+    """Convert `AudioNodeModel.gain_automations` dicts to `BusGainAutomation` + targets needing unity base."""
+    if not raw_automations:
+        return [], set()
+    safe_rate = max(1e-4, float(eff_rate or 1.0))
+    out: List[BusGainAutomation] = []
+    unity_base_targets: set[int] = set()
+    for auto in raw_automations:
+        if not isinstance(auto, dict):
+            continue
+        raw_bps = auto.get("breakpoints") or []
+        if not raw_bps:
+            continue
+        target_id = _target_role_to_id(str(auto.get("target") or "post_gain"))
+        param_key = str(auto.get("param_key") or "gain_db")
+        base_val = float(auto.get("base_value") or 0.0)
+        base_lin = float(auto.get("base_gain_lin")) if auto.get("base_gain_lin") is not None else _val_to_gain_lin(param_key, base_val)
+        if base_lin <= 1e-6:
+            unity_base_targets.add(target_id)
+        auto_origin = float(auto.get("clip_origin_sec") if auto.get("clip_origin_sec") is not None else clip_origin_sec)
+        bps: List[GainBreakpoint] = []
+        for bp in raw_bps:
+            if not isinstance(bp, dict):
+                continue
+            src_t = float(bp.get("source_time_sec", bp.get("time_sec", 0.0)))
+            eng_t = float(timeline_start_sec) + (src_t - auto_origin) / safe_rate
+            abs_lin = float(bp.get("gain_lin", _val_to_gain_lin(param_key, float(bp.get("value", 0.0)))))
+            rel_lin = (abs_lin / base_lin) if base_lin > 1e-6 else abs_lin
+            bps.append(GainBreakpoint(
+                time_sec=eng_t,
+                gain_lin=rel_lin,
+                source_time_sec=src_t,
+                cut_time_sec=float(bp["cut_time_sec"]) if bp.get("cut_time_sec") is not None else None,
+                value=float(bp["value"]) if bp.get("value") is not None else None,
+            ))
+        out.append(BusGainAutomation(
+            target=target_id,
+            field_key=str(auto.get("field_key") or ""),
+            module_id=str(auto.get("module_id") or ""),
+            param_key=param_key,
+            expression=str(auto.get("expression") or ""),
+            base_value=base_val,
+            cut_start_sec=float(auto.get("cut_start_sec") or 0.0),
+            cut_end_sec=float(auto["cut_end_sec"]) if auto.get("cut_end_sec") is not None else None,
+            breakpoints=bps,
+        ))
+    return out, unity_base_targets
 
 
 def _chain_to_bus_gains(chain: Optional[List[Dict[str, Any]]], top_gain_db: Optional[float] = None) -> Tuple[float, float, float, bool]:
@@ -645,13 +844,13 @@ def pack_canonical_graph(
             parent_of[src] = dst
             children_of.setdefault(dst, []).append(src)
 
-    # Check if canonical graph contains sequence/arrangement/cooked processor nodes or field operators; if so, delegate via ERMES AudioNodeModel
+    # Check if canonical graph contains sequence/arrangement/cooked processor nodes or non-chain field operators; if so, delegate via ERMES AudioNodeModel
     def _has_node_operators(node: Dict[str, Any]) -> bool:
         props = node.get("properties") or {}
-        if props.get("field_operators") or props.get("pool_query"):
+        if _has_non_chain_field_ops(props.get("field_operators")) or props.get("pool_query"):
             return True
         return any(
-            isinstance(s, dict) and (s.get("field_operators") or s.get("pool_query"))
+            isinstance(s, dict) and (_has_non_chain_field_ops(s.get("field_operators")) or s.get("pool_query"))
             for s in (props.get("slots") or [])
         )
 
@@ -738,6 +937,17 @@ def pack_canonical_graph(
         plan.sources.append(SourceSpec(source_id=sid, filepath=ir_filepath, force_ram=True))
         return sid
 
+    snapshot_meta = (
+        snapshot.get("meta")
+        if isinstance(snapshot, dict) and isinstance(snapshot.get("meta"), dict)
+        else None
+    )
+    has_tempo = (
+        settings.get("has_tempo") is not False
+        and math.isfinite(bpm)
+        and bpm > 0.0
+    )
+
     # Build BusSpecs + ordered ChainStageSpecs
     bus_by_id: Dict[int, BusSpec] = {}
     for nid in bus_node_ids:
@@ -746,7 +956,32 @@ def pack_canonical_graph(
         bid = plan.bus_id_map[nid]
         p_nid = parent_of.get(nid)
         parent_bid = plan.bus_id_map.get(p_nid, 0) if (nid != output_root_id and p_nid) else 0
-        pre_db, vol, post_db, muted = _chain_to_bus_gains(props.get("chain"), props.get("gain"))
+        upstream_sample_props = []
+        for cid in children_of.get(nid, []):
+            c_node = nodes_by_id.get(cid)
+            if c_node and str(c_node.get("type") or "").lower() == "sample":
+                cp = dict(c_node.get("properties") or {})
+                if cp.get("filepath"):
+                    cp["filepath"] = _resolve_relative_filepath(cp.get("filepath"), project_root, vault_store=vault_store)
+                upstream_sample_props.append(cp)
+        cut_start_sec, cut_end_sec, clip_origin_sec, _ = resolve_node_cut_window(
+            props,
+            upstream_sample_props,
+            bpm if has_tempo else None,
+            snapshot_meta=snapshot_meta,
+        )
+        eff_chain, bus_automations = _resolve_chain_operators_and_automations(
+            props.get("chain"),
+            props.get("field_operators"),
+            bpm=bpm if has_tempo else None,
+            has_tempo=has_tempo,
+            cut_start_sec=cut_start_sec,
+            cut_end_sec=cut_end_sec,
+            clip_origin_sec=clip_origin_sec,
+            seed=props.get("seed") if props.get("seed") is not None else settings.get("field_seed", 42),
+            node_label=nid,
+        )
+        pre_db, vol, post_db, muted = _chain_to_bus_gains(eff_chain, props.get("gain"))
         muted = bool(muted or props.get("muted", False))
         pan = float(props.get("pan") or 0.0)
         bs = BusSpec(
@@ -761,12 +996,13 @@ def pack_canonical_graph(
             pan=pan,
             muted=muted,
             solo=(nid in solo_set),
+            gain_automations=bus_automations,
         )
         plan.buses.append(bs)
         bus_by_id[bid] = bs
         plan.stages.extend(_pack_chain_stages(
             bid,
-            props.get("chain"),
+            eff_chain,
             register_ir_source=_register_ir_source,
             project_root=project_root,
         ))
@@ -792,19 +1028,39 @@ def pack_canonical_graph(
         if not resolved_fp or not os.path.isfile(resolved_fp):
             continue
 
+        sample_props_for_cut = dict(props)
+        sample_props_for_cut["filepath"] = resolved_fp
+        s_cut_start_sec, s_cut_end_sec, s_clip_origin_sec, _ = resolve_node_cut_window(
+            sample_props_for_cut,
+            None,
+            bpm if has_tempo else None,
+            snapshot_meta=snapshot_meta,
+        )
+        eff_sample_chain, sample_automations = _resolve_chain_operators_and_automations(
+            props.get("chain"),
+            props.get("field_operators"),
+            bpm=bpm if has_tempo else None,
+            has_tempo=has_tempo,
+            cut_start_sec=s_cut_start_sec,
+            cut_end_sec=s_cut_end_sec,
+            clip_origin_sec=s_clip_origin_sec,
+            seed=props.get("seed") if props.get("seed") is not None else settings.get("field_seed", 42),
+            node_label=nid,
+        )
+
         parent_nid = parent_of.get(nid, output_root_id)
         parent_bid = plan.bus_id_map.get(parent_nid, 1)
         sample_stages = _pack_chain_stages(
             0,
-            props.get("chain"),
+            eff_sample_chain,
             register_ir_source=_register_ir_source,
             project_root=project_root,
         )
-        sample_pre, sample_vol, sample_post, sample_muted = _chain_to_bus_gains(props.get("chain"), props.get("gain"))
+        sample_pre, sample_vol, sample_post, sample_muted = _chain_to_bus_gains(eff_sample_chain, props.get("gain"))
         sample_muted = bool(sample_muted or props.get("muted", False))
-        # Always allocate a dedicated Sample BusSpec when the sample has FX stages OR its own gain chain/gain,
+        # Always allocate a dedicated Sample BusSpec when the sample has FX stages OR its own gain chain/gain/automations,
         # preventing `bus_id_map[src_id]` from colliding with the downstream channel Track bus (`parent_bid`).
-        has_own_sample_bus = bool(sample_stages or props.get("chain") or props.get("gain") is not None)
+        has_own_sample_bus = bool(sample_stages or eff_sample_chain or sample_automations or props.get("gain") is not None)
         if has_own_sample_bus:
             target_bid = next_bus_id
             next_bus_id += 1
@@ -820,6 +1076,7 @@ def pack_canonical_graph(
                 pan=float(props.get("pan") or 0.0),
                 muted=sample_muted,
                 solo=(nid in solo_set),
+                gain_automations=sample_automations,
             )
             plan.buses.append(sample_bs)
             bus_by_id[target_bid] = sample_bs
@@ -1019,8 +1276,8 @@ def _resolve_sample_leaf_filepath(
     slot_query_str = str(slot_query or "").strip()
     has_dynamic_pool = bool(slot_query_str and is_field_operator_expression(slot_query_str, selected_items))
     has_dynamic_ops = bool(
-        getattr(obj, "field_operators", None)
-        or slot_cfg.get("field_operators")
+        _has_non_chain_field_ops(getattr(obj, "field_operators", None))
+        or _has_non_chain_field_ops(slot_cfg.get("field_operators"))
         or has_dynamic_pool
     )
     if has_dynamic_ops:
@@ -1195,12 +1452,22 @@ def pack_audio_object(root_obj: Any, system: System) -> SinRenderPlan:
         plan.sources.append(SourceSpec(source_id=sid, filepath=ir_filepath, force_ram=True))
         return sid
 
-    def _alloc_bus(obj: Any, parent_bus_id: int) -> BusSpec:
+    def _alloc_bus(obj: Any, parent_bus_id: int, start_frame_offset: int = 0) -> BusSpec:
         bid = state["bus_id"]
         state["bus_id"] += 1
         raw_nid = getattr(obj, "node_id", None)
         node_key = str(raw_nid) if raw_nid is not None else f"bus_{bid}"
         pre_db, vol, post_db, muted = _chain_to_bus_gains(getattr(obj, "chain", None))
+        packed_autos, unity_targets = _pack_precompiled_gain_automations(
+            getattr(obj, "gain_automations", None),
+            timeline_start_sec=float(start_frame_offset) / float(sr),
+        )
+        if SIN_AUTO_PRE_GAIN in unity_targets:
+            pre_db = 0.0
+        if SIN_AUTO_VOLUME in unity_targets:
+            vol = 1.0
+        if SIN_AUTO_POST_GAIN in unity_targets:
+            post_db = 0.0
         bs = BusSpec(
             bus_id=bid,
             parent_bus_id=parent_bus_id,
@@ -1216,6 +1483,7 @@ def pack_audio_object(root_obj: Any, system: System) -> SinRenderPlan:
             playback_rate=1.0,
             muted=bool(muted or getattr(obj, "muted", False)),
             solo=bool(getattr(obj, "solo", False)),
+            gain_automations=packed_autos,
         )
         plan.buses.append(bs)
         plan.bus_id_map[node_key] = bid
@@ -1236,7 +1504,7 @@ def pack_audio_object(root_obj: Any, system: System) -> SinRenderPlan:
         wrapper_progress: Optional[float] = None,
         num_wrapper_cycles: int = 1,
     ) -> int:
-        bs = _alloc_bus(obj, parent_bus_id)
+        bs = _alloc_bus(obj, parent_bus_id, start_frame_offset=start_frame_offset)
         ntype = str(getattr(obj, "node_type", "track") or "track").lower()
         children = getattr(obj, "children", None) or []
 
@@ -1324,7 +1592,11 @@ def pack_audio_object(root_obj: Any, system: System) -> SinRenderPlan:
             slot_query = slot_cfg.get("pool_query") if slot_cfg.get("pool_query") is not None else getattr(obj, "pool_query", None)
             slot_query_str = str(slot_query or "").strip()
             has_dynamic_pool_op = is_field_operator_expression(slot_query_str, selected_items)
-            has_dynamic_ops = bool(getattr(obj, "field_operators", None) or slot_cfg.get("field_operators") or has_dynamic_pool_op)
+            has_dynamic_ops = bool(
+                _has_non_chain_field_ops(getattr(obj, "field_operators", None))
+                or _has_non_chain_field_ops(slot_cfg.get("field_operators"))
+                or has_dynamic_pool_op
+            )
             fp = slot_cfg.get("filepath") or getattr(obj, "filepath", None)
             if selected_items and slot_query_str and not has_dynamic_pool_op:
                 eff_pool_node_id = int(getattr(obj, "pool_node_id", None) or getattr(obj, "node_id", None) or 0)
@@ -1693,11 +1965,13 @@ def pack_audio_object(root_obj: Any, system: System) -> SinRenderPlan:
                     return clip_len if clip_len > 0 else int(round(cropped_dur_sec * sr))
 
         # Procedural / Stretched / Sequence / Arrangement / In-memory node:
-        # Evaluate with chain temporarily bypassed so `libsin_dsp` BusSpec owns ALL live gain/pan/mute/solo!
+        # Evaluate with chain & gain_automations temporarily bypassed so `libsin_dsp` BusSpec owns ALL live gain/pan/mute/solo!
         saved_chain = getattr(obj, "chain", None)
+        saved_gain_autos = getattr(obj, "gain_automations", None)
         loop_to_free_frames = 0
         try:
             obj.chain = []
+            obj.gain_automations = []
             render_kwargs: Dict[str, Any] = {
                 "wrapper_idx": wrapper_idx,
                 "global_idx": wrapper_idx,
@@ -1721,6 +1995,7 @@ def pack_audio_object(root_obj: Any, system: System) -> SinRenderPlan:
             pcm = obj.render(system=system, **render_kwargs)
         finally:
             obj.chain = saved_chain
+            obj.gain_automations = saved_gain_autos
 
         if pcm is None or pcm.size == 0:
             return 0

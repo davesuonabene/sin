@@ -35,6 +35,11 @@ SIN_CLIP_LIVE_RATE_BOUND     = 1 << 2
 SIN_CLIP_CROP_IN_PLACE       = 1 << 3
 SIN_CLIP_TILE_TIME_STRETCHED = 1 << 4
 
+# Matches SinAutomationTarget in engine/include/sin_dsp.h
+SIN_AUTO_PRE_GAIN  = 1
+SIN_AUTO_VOLUME    = 2
+SIN_AUTO_POST_GAIN = 3
+
 # Matches SinProcessorType & ABI limits in engine/include/sin_dsp.h
 SIN_MAX_PROC_PARAMS  = 32
 SIN_MAX_STAGE_METERS = 512
@@ -160,6 +165,58 @@ class SourceSpec:
 
 
 @dataclass
+class GainBreakpoint:
+    """One absolute-engine-time linear gain multiplier breakpoint."""
+
+    time_sec: float
+    gain_lin: float
+    source_time_sec: Optional[float] = None
+    cut_time_sec: Optional[float] = None
+    value: Optional[float] = None
+
+
+@dataclass
+class BusGainAutomation:
+    """Compiled time-region gain automation lane attached to one BusSpec."""
+
+    target: int = SIN_AUTO_POST_GAIN  # SIN_AUTO_PRE_GAIN | SIN_AUTO_VOLUME | SIN_AUTO_POST_GAIN
+    field_key: str = ""
+    module_id: str = ""
+    param_key: str = "gain_db"
+    expression: str = ""
+    base_value: float = 0.0
+    cut_start_sec: float = 0.0
+    cut_end_sec: Optional[float] = None
+    breakpoints: List[GainBreakpoint] = field(default_factory=list)
+
+    def to_dict(self) -> Dict[str, Any]:
+        target_name = (
+            "pre_gain" if self.target == SIN_AUTO_PRE_GAIN
+            else ("volume" if self.target == SIN_AUTO_VOLUME else "post_gain")
+        )
+        return {
+            "target": target_name,
+            "field_key": self.field_key,
+            "module_id": self.module_id,
+            "param_key": self.param_key,
+            "expression": self.expression,
+            "base_value": self.base_value,
+            "cut_start_sec": self.cut_start_sec,
+            "cut_end_sec": self.cut_end_sec,
+            "breakpoints": [
+                {
+                    "time_sec": bp.time_sec,
+                    "source_time_sec": bp.source_time_sec if bp.source_time_sec is not None else bp.time_sec,
+                    "cut_time_sec": bp.cut_time_sec,
+                    "value": bp.value,
+                    "gain_lin": bp.gain_lin,
+                }
+                for bp in self.breakpoints
+            ],
+        }
+
+
+@dataclass
 class BusSpec:
     """One stereo mixer bus in the flat BusMixerDAG."""
 
@@ -177,6 +234,7 @@ class BusSpec:
     playback_rate: float = 1.0
     muted: bool = False
     solo: bool = False
+    gain_automations: List[BusGainAutomation] = field(default_factory=list)
 
 
 @dataclass
@@ -231,3 +289,13 @@ class SinRenderPlan:
     # Optional output post-processing metadata (offline export)
     normalize: bool = False
     target_peak_db: float = -1.0
+
+    def serialize_gain_automations(self) -> Dict[str, List[Dict[str, Any]]]:
+        """Return resolved region gain automations keyed by bus node_key (empty dict when none)."""
+        out: Dict[str, List[Dict[str, Any]]] = {}
+        for b in self.buses:
+            if not b.gain_automations:
+                continue
+            key = b.node_key or str(b.bus_id)
+            out.setdefault(key, []).extend(a.to_dict() for a in b.gain_automations)
+        return out

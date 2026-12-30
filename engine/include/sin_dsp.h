@@ -177,6 +177,29 @@ SIN_API int32_t    sin_engine_load_plan(
                        double explicit_duration_sec, /* <= 0 => "auto" natural duration */
                        double bpm);
 
+typedef enum SinAutomationTarget {
+    SIN_AUTO_PRE_GAIN  = 1,
+    SIN_AUTO_VOLUME    = 2,
+    SIN_AUTO_POST_GAIN = 3,
+} SinAutomationTarget;
+
+typedef struct SinGainBreakpointDesc {
+    SinBusId bus_id;
+    uint32_t target;    /* SinAutomationTarget */
+    double   time_sec;  /* absolute engine timeline seconds */
+    float    gain_lin;  /* linear multiplier applied on top of static bus gain */
+    uint32_t _pad;
+} SinGainBreakpointDesc;
+
+SIN_API int32_t    sin_engine_load_plan_v2(
+                       SinEngine* engine,
+                       const SinBusDesc* buses, uint32_t num_buses,
+                       const SinClipDesc* clips, uint32_t num_clips,
+                       const SinChainStageDesc* stages, uint32_t num_stages,
+                       const SinGainBreakpointDesc* gain_breakpoints, uint32_t num_gain_breakpoints,
+                       double explicit_duration_sec, /* <= 0 => "auto" natural duration */
+                       double bpm);
+
 SIN_API int32_t    sin_engine_load_plan_with_chains(
                        SinEngine* engine,
                        const SinBusDesc* buses, uint32_t num_buses,

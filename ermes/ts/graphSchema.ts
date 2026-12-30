@@ -220,7 +220,10 @@ const GRAPH_POOL_REFRESH_MODES = new Set<string>([
     'parent_render', 'ancestor_refresh', 'self_render', 'manual', 'fixed'
 ]);
 
-const FIELD_OP_SPEC = fieldOperatorSpec as Record<string, {
+const FIELD_OP_SPEC = Object.fromEntries(
+    Object.entries(fieldOperatorSpec as unknown as Record<string, any>)
+        .filter(([, spec]) => Array.isArray(spec?.numeric_operators))
+) as Record<string, {
     numeric_operators: string[];
     string_operators: string[];
     slot_numeric_props: string[];

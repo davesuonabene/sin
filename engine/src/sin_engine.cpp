@@ -28,6 +28,47 @@ struct BusStage {
     float in_peak_env = 0.0f;
 };
 
+struct GainBreakpoint {
+    int64_t frame = 0;
+    float gain_lin = 1.0f;
+};
+
+struct BusGainLane {
+    std::vector<GainBreakpoint> points;
+
+    bool empty() const noexcept {
+        return points.empty();
+    }
+
+    float eval(int64_t f) const noexcept {
+        const size_t n = points.size();
+        if (n == 0) return 1.0f;
+        if (f < points[0].frame) return points[0].gain_lin;
+        if (f >= points[n - 1].frame) return points[n - 1].gain_lin;
+
+        // Upper-bound binary search: first index with points[idx].frame > f
+        size_t lo = 0;
+        size_t hi = n;
+        while (lo < hi) {
+            const size_t mid = lo + ((hi - lo) >> 1);
+            if (points[mid].frame <= f) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        if (lo == 0) return points[0].gain_lin;
+        if (lo >= n) return points[n - 1].gain_lin;
+
+        const GainBreakpoint& p0 = points[lo - 1];
+        const GainBreakpoint& p1 = points[lo];
+        if (p1.frame <= p0.frame) return p1.gain_lin;
+
+        const float frac = static_cast<float>(f - p0.frame) / static_cast<float>(p1.frame - p0.frame);
+        return p0.gain_lin + (p1.gain_lin - p0.gain_lin) * frac;
+    }
+};
+
 struct BusState {
     SinBusId bus_id = 0;
     SinBusId parent_bus_id = 0;
@@ -51,6 +92,11 @@ struct BusState {
     ParamSmoother pan_l_sm;
     ParamSmoother pan_r_sm;
     ParamSmoother mute_sm;
+
+    // Preallocated time-region gain automation lanes (populated on load_plan, read-only in process())
+    BusGainLane pre_gain_lane;
+    BusGainLane vol_lane;
+    BusGainLane post_gain_lane;
 
     // Ordered In -> Out DSP processor chain (allocated on load_plan, never in process())
     std::vector<BusStage> stages;
@@ -1070,6 +1116,13 @@ struct SinEngine {
             }
 
             // 5. Evaluate buses bottom-up (PreGain -> DspProcessor stages -> Volume -> Pan -> PostGain -> Mute -> Tap -> Parent Sum)
+            auto sample_tf = [&](uint32_t i) noexcept -> int64_t {
+                int64_t tf = block_start_frame + static_cast<int64_t>(i);
+                if (eff_loop && eff_loop_end > eff_loop_start && tf >= eff_loop_end) {
+                    tf = eff_loop_start + ((tf - eff_loop_start) % (eff_loop_end - eff_loop_start));
+                }
+                return tf;
+            };
             const size_t num_buses = plan->buses.size();
             const uint32_t pcount = (!active_peak_capture)
                 ? std::min<uint32_t>(active_probe_count.load(std::memory_order_acquire), SIN_MAX_LIVE_PROBES)
@@ -1080,7 +1133,14 @@ struct SinEngine {
                 float* bl = b.buf_l.data();
                 float* br = b.buf_r.data();
 
-                if (b.pre_gain_sm.is_smoothing()) {
+                if (!b.pre_gain_lane.empty()) {
+                    for (uint32_t i = 0; i < n; ++i) {
+                        const float pg_base = b.pre_gain_sm.is_smoothing() ? b.pre_gain_sm.next() : b.pre_gain_sm.current;
+                        const float pg = pg_base * b.pre_gain_lane.eval(sample_tf(i));
+                        bl[i] *= pg;
+                        br[i] *= pg;
+                    }
+                } else if (b.pre_gain_sm.is_smoothing()) {
                     for (uint32_t i = 0; i < n; ++i) {
                         const float pg = b.pre_gain_sm.next();
                         bl[i] *= pg;
@@ -1149,10 +1209,13 @@ struct SinEngine {
                 const bool any_smooth = b.vol_sm.is_smoothing() ||
                                         b.post_gain_sm.is_smoothing() || b.pan_l_sm.is_smoothing() ||
                                         b.pan_r_sm.is_smoothing() || b.mute_sm.is_smoothing();
+                const bool has_vol_auto = !b.vol_lane.empty();
+                const bool has_post_auto = !b.post_gain_lane.empty();
+                const bool has_any_auto = has_vol_auto || has_post_auto;
 
                 float b_peak = 0.0f;
                 double b_sum_sq = 0.0;
-                if (!any_smooth) {
+                if (!any_smooth && !has_any_auto) {
                     const float g_base = b.vol_sm.current * b.post_gain_sm.current * b.mute_sm.current;
                     const float gl = g_base * b.pan_l_sm.current;
                     const float gr = g_base * b.pan_r_sm.current;
@@ -1178,11 +1241,30 @@ struct SinEngine {
                             b_sum_sq += 0.5 * (static_cast<double>(lv) * lv + static_cast<double>(rv) * rv);
                         }
                     }
-                } else {
+                } else if (!has_any_auto) {
                     for (uint32_t i = 0; i < n; ++i) {
                         const float g = b.vol_sm.next() * b.post_gain_sm.next() * b.mute_sm.next();
                         const float lv = bl[i] * g * b.pan_l_sm.next();
                         const float rv = br[i] * g * b.pan_r_sm.next();
+                        bl[i] = lv;
+                        br[i] = rv;
+                        const float ap = std::max(std::abs(lv), std::abs(rv));
+                        if (ap > b_peak) b_peak = ap;
+                        b_sum_sq += 0.5 * (static_cast<double>(lv) * lv + static_cast<double>(rv) * rv);
+                    }
+                } else {
+                    for (uint32_t i = 0; i < n; ++i) {
+                        const int64_t tf = sample_tf(i);
+                        const float v_base = b.vol_sm.is_smoothing() ? b.vol_sm.next() : b.vol_sm.current;
+                        const float p_base = b.post_gain_sm.is_smoothing() ? b.post_gain_sm.next() : b.post_gain_sm.current;
+                        const float m_val  = b.mute_sm.is_smoothing() ? b.mute_sm.next() : b.mute_sm.current;
+                        const float pl_val = b.pan_l_sm.is_smoothing() ? b.pan_l_sm.next() : b.pan_l_sm.current;
+                        const float pr_val = b.pan_r_sm.is_smoothing() ? b.pan_r_sm.next() : b.pan_r_sm.current;
+                        float g = v_base * p_base * m_val;
+                        if (has_vol_auto) g *= b.vol_lane.eval(tf);
+                        if (has_post_auto) g *= b.post_gain_lane.eval(tf);
+                        const float lv = bl[i] * g * pl_val;
+                        const float rv = br[i] * g * pr_val;
                         bl[i] = lv;
                         br[i] = rv;
                         const float ap = std::max(std::abs(lv), std::abs(rv));
@@ -1646,11 +1728,12 @@ SIN_API void sin_engine_release_all_sources(SinEngine* engine) {
     engine->source_pool.clear();
 }
 
-SIN_API int32_t sin_engine_load_plan_with_chains(
+SIN_API int32_t sin_engine_load_plan_v2(
     SinEngine* engine,
     const SinBusDesc* buses, uint32_t num_buses,
     const SinClipDesc* clips, uint32_t num_clips,
     const SinChainStageDesc* stages, uint32_t num_stages,
+    const SinGainBreakpointDesc* gain_breakpoints, uint32_t num_gain_breakpoints,
     double explicit_duration_sec,
     double bpm
 ) {
@@ -1840,6 +1923,40 @@ SIN_API int32_t sin_engine_load_plan_with_chains(
         }
     }
 
+    // 1c. Preallocate & populate time-region gain automation lanes per bus (control thread only)
+    if (gain_breakpoints && num_gain_breakpoints > 0) {
+        const double sr_d = static_cast<double>(engine->sample_rate > 0 ? engine->sample_rate : SIN_DEFAULT_SAMPLE_RATE);
+        for (uint32_t gi = 0; gi < num_gain_breakpoints; ++gi) {
+            const auto& bp = gain_breakpoints[gi];
+            auto it = sorted_idx.find(bp.bus_id);
+            if (it == sorted_idx.end()) continue;
+            if (!std::isfinite(bp.time_sec) || !std::isfinite(bp.gain_lin)) continue;
+            auto& b = *plan->buses[static_cast<size_t>(it->second)];
+            const int64_t frame = static_cast<int64_t>(std::llround(bp.time_sec * sr_d));
+            const float gain_val = std::max(0.0f, bp.gain_lin);
+            if (bp.target == SIN_AUTO_PRE_GAIN) {
+                b.pre_gain_lane.points.push_back({frame, gain_val});
+            } else if (bp.target == SIN_AUTO_VOLUME) {
+                b.vol_lane.points.push_back({frame, gain_val});
+            } else if (bp.target == SIN_AUTO_POST_GAIN) {
+                b.post_gain_lane.points.push_back({frame, gain_val});
+            }
+        }
+        auto sort_lane = [](sin_dsp::BusGainLane& lane) {
+            if (lane.points.size() > 1) {
+                std::stable_sort(lane.points.begin(), lane.points.end(),
+                    [](const sin_dsp::GainBreakpoint& a, const sin_dsp::GainBreakpoint& b) {
+                        return a.frame < b.frame;
+                    });
+            }
+        };
+        for (auto& b_ptr : plan->buses) {
+            sort_lane(b_ptr->pre_gain_lane);
+            sort_lane(b_ptr->vol_lane);
+            sort_lane(b_ptr->post_gain_lane);
+        }
+    }
+
     for (size_t i = 0; i < plan->buses.size(); ++i) {
         auto& b = *plan->buses[i];
         if (b.parent_bus_id != 0 && b.parent_bus_id != b.bus_id) {
@@ -1961,6 +2078,19 @@ SIN_API int32_t sin_engine_load_plan_with_chains(
     return 0;
 }
 
+SIN_API int32_t sin_engine_load_plan_with_chains(
+    SinEngine* engine,
+    const SinBusDesc* buses, uint32_t num_buses,
+    const SinClipDesc* clips, uint32_t num_clips,
+    const SinChainStageDesc* stages, uint32_t num_stages,
+    double explicit_duration_sec,
+    double bpm
+) {
+    return sin_engine_load_plan_v2(
+        engine, buses, num_buses, clips, num_clips, stages, num_stages,
+        nullptr, 0, explicit_duration_sec, bpm);
+}
+
 SIN_API int32_t sin_engine_load_plan(
     SinEngine* engine,
     const SinBusDesc* buses, uint32_t num_buses,
@@ -1968,8 +2098,9 @@ SIN_API int32_t sin_engine_load_plan(
     double explicit_duration_sec,
     double bpm
 ) {
-    return sin_engine_load_plan_with_chains(
-        engine, buses, num_buses, clips, num_clips, nullptr, 0, explicit_duration_sec, bpm);
+    return sin_engine_load_plan_v2(
+        engine, buses, num_buses, clips, num_clips, nullptr, 0,
+        nullptr, 0, explicit_duration_sec, bpm);
 }
 
 SIN_API void sin_engine_set_param(SinEngine* engine, SinBusId bus_id, uint16_t param_id, float value, float ramp_ms) {

@@ -7,6 +7,7 @@ import { resolveEffectivePoolSeed } from '../../../../ermes/ts/assetResolver.ts'
 import { defaultTransportClock } from '../../../../packages/iride/src/index.ts';
 import { resolveNodeUnitContext } from '../../fields/UnitConverter.ts';
 import { SlotStrip } from './SlotStrip.ts';
+import { fieldOperatorOverlayState } from '../fieldOperatorOverlayState.ts';
 
 function formatSmartLength(sec: number): string {
     if (!Number.isFinite(sec) || sec <= 0) return '—';
@@ -438,11 +439,40 @@ export class WaveformCropSection {
                 syncInfoRow();
             }
         };
+        const syncFieldOverlay = () => {
+            if (!visualizer) return;
+            const target = fieldOperatorOverlayState.getTarget();
+            if (!target || target.nodeId !== Number(node.id)) {
+                visualizer.setFieldOperatorOverlay(null);
+                return;
+            }
+            const totalDur = Math.max(0.1, visualizer.getDuration() || Number(node.properties?.duration_seconds || 4));
+            const vr = visualizer.getViewRange();
+            const cs = Math.max(0, Math.min(1, Number(node.properties?.crop_start ?? 0)));
+            const ce = Math.max(cs, Math.min(1, node.properties?.crop_end != null ? Number(node.properties.crop_end) : 1));
+            const graph = (node as any).graph || (typeof window !== 'undefined' ? (window as any).editorGraph : null);
+            const signal = fieldOperatorOverlayState.resolveForContext(graph, node, {
+                viewStartSec: vr.start * totalDur,
+                viewEndSec: vr.end * totalDur,
+                totalDurationSec: totalDur,
+                clipStartSec: cs * totalDur,
+                clipDurationSec: Math.max(0.01, (ce - cs) * totalDur),
+                cropStart: cs,
+                cropEnd: ce,
+                isLooped: Boolean(node.properties?.repeat ?? node.properties?.sample_type === 'loop'),
+                accentColor: '#d97706',
+            });
+            visualizer.setFieldOperatorOverlay(signal);
+        };
+        const unsubOverlay = fieldOperatorOverlayState.subscribe(syncFieldOverlay);
+        visualizer.setOnViewRangeChange(syncFieldOverlay);
+
         window.addEventListener('node-property-changed', onPropChanged);
         window.addEventListener('node-properties-refreshed', onNodeRefreshed);
 
         const origDestroy = visualizer.destroy.bind(visualizer);
         visualizer.destroy = () => {
+            unsubOverlay();
             if (playheadRafId !== null) {
                 cancelAnimationFrame(playheadRafId);
                 playheadRafId = null;
@@ -456,13 +486,16 @@ export class WaveformCropSection {
         windowContext.updateCropFromFields = (s: number, e: number) => {
             visualizer?.setCrop(s, e, true);
             syncInfoRow();
+            syncFieldOverlay();
         };
         windowContext.syncWaveformAsset = () => {
             syncVisualizerForActiveSlot();
             syncInfoRow();
+            syncFieldOverlay();
         };
 
         syncVisualizerForActiveSlot();
         syncInfoRow();
+        syncFieldOverlay();
     }
 }

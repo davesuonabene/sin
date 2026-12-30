@@ -740,6 +740,16 @@ export class SnapshotController {
                     }
                 }
 
+                // 2b. Hydrate read-only `field_operators` overrides from canonical effective node (snapshot-scoped)
+                if (cn.properties.field_operators && typeof cn.properties.field_operators === 'object') {
+                    const nextOps = deepClone(cn.properties.field_operators);
+                    if (!valuesRoughlyEqual(ln.properties.field_operators, nextOps)) {
+                        ln.properties.field_operators = nextOps;
+                    }
+                } else if (ln.properties.field_operators !== undefined) {
+                    delete ln.properties.field_operators;
+                }
+
                 // 3. Keep SampleNode active slot crop fields synced with top-level properties
                 if (ln.type === 'Audio/Sample' && Array.isArray(ln.properties?.slots)) {
                     const activeSlotIdx = Math.max(0, Number(ln.properties.active_slot ?? 0) || 0);

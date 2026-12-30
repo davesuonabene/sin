@@ -1,0 +1,277 @@
+{
+  "description": "Shared Python/TS parity fixture for ERMES field-operator timeline resolution.",
+  "cases": [
+    {
+      "id": "chain_gain_db_compiler_range",
+      "fieldKey": "chain.pre_gain_src_67915.gain_db",
+      "expression": "-6..3",
+      "nodeType": "sample",
+      "seed": 42,
+      "bpm": 120,
+      "totalDurationSec": 8.0,
+      "fallback": 0.0,
+      "chainEvalMode": "compiler",
+      "expectedSemantics": "once_per_render"
+    },
+    {
+      "id": "chain_gain_db_compiler_list",
+      "fieldKey": "chain.post_gain_src_67920.gain_db",
+      "expression": "<6 -3 12>",
+      "nodeType": "sample",
+      "seed": 7,
+      "bpm": 120,
+      "totalDurationSec": 8.0,
+      "fallback": 0.0,
+      "chainEvalMode": "compiler",
+      "expectedSemantics": "once_per_render"
+    },
+    {
+      "id": "chain_gain_db_editor_live_clamped",
+      "fieldKey": "chain.pre_gain_1.gain_db",
+      "expression": "-20..10",
+      "nodeType": "track",
+      "seed": 123,
+      "bpm": 120,
+      "totalDurationSec": 8.0,
+      "min": -36,
+      "max": 12,
+      "step": 0.1,
+      "fallback": 0.0,
+      "chainEvalMode": "editor_live",
+      "expectedSemantics": "once_per_render"
+    },
+    {
+      "id": "chain_eq_freq_compiler_random",
+      "fieldKey": "chain.eq_1.b1_freq",
+      "expression": "rand(120, 4800)",
+      "nodeType": "track",
+      "seed": 99,
+      "bpm": 120,
+      "totalDurationSec": 4.0,
+      "fallback": 400.0,
+      "chainEvalMode": "compiler",
+      "expectedSemantics": "once_per_render"
+    },
+    {
+      "id": "sample_transpose_event_list_under_seq",
+      "fieldKey": "transpose",
+      "expression": "<0 12 -5 7>",
+      "nodeType": "sample",
+      "seed": 42,
+      "bpm": 120,
+      "totalDurationSec": 4.0,
+      "sequenceDriver": {
+        "sequence": [1, 0, 1, 0, 1, 0, 1, 0],
+        "stepLength": 0.25,
+        "totalBars": 1.0,
+        "seed": 42,
+        "seedMode": "moving",
+        "nodeId": 10,
+        "activeSlot": 0
+      },
+      "expectedSemantics": "per_event"
+    },
+    {
+      "id": "sample_cents_cycle_range_under_seq",
+      "fieldKey": "cents",
+      "expression": "[-30..30]",
+      "nodeType": "sample",
+      "seed": 17,
+      "bpm": 120,
+      "totalDurationSec": 8.0,
+      "sequenceDriver": {
+        "sequence": [1, 0, 1, 0, 1, 0, 1, 0],
+        "stepLength": 0.5,
+        "totalBars": 2.0,
+        "seed": 17,
+        "seedMode": "fixed",
+        "nodeId": 11,
+        "activeSlot": 0
+      },
+      "expectedSemantics": "per_event"
+    },
+    {
+      "id": "sample_nested_cycle_event_crop_start",
+      "fieldKey": "crop_start",
+      "expression": "[0 <0.1 0.25>]",
+      "nodeType": "sample",
+      "seed": 5,
+      "bpm": 120,
+      "totalDurationSec": 4.0,
+      "sequenceDriver": {
+        "sequence": [1, 1, 1, 1, 1, 1, 1, 1],
+        "stepLength": 0.25,
+        "totalBars": 1.0,
+        "seed": 5,
+        "seedMode": "fixed",
+        "nodeId": 12,
+        "activeSlot": 0
+      },
+      "expectedSemantics": "per_event"
+    },
+    {
+      "id": "sample_crop_end_with_probability_and_subdivisions",
+      "fieldKey": "crop_end",
+      "expression": "<0.5 0.75 1.0>",
+      "nodeType": "sample",
+      "seed": 77,
+      "bpm": 120,
+      "totalDurationSec": 4.0,
+      "sequenceDriver": {
+        "sequence": [1, 0, 1, 0, 1, 0, 1, 0],
+        "stepParameters": [
+          { "probability": 0.7, "subdivisions": 2, "offset": 0 },
+          {},
+          { "probability": 0.5, "subdivisions": 1, "offset": 0.25 },
+          {},
+          { "probability": 1.0, "subdivisions": 1, "offset": 0 },
+          {},
+          { "probability": 0.8, "subdivisions": 3, "offset": 0 },
+          {}
+        ],
+        "stepLength": 0.5,
+        "totalBars": 1.0,
+        "seed": 31,
+        "seedMode": "moving",
+        "nodeId": 13,
+        "activeSlot": 0
+      },
+      "expectedSemantics": "per_event"
+    },
+    {
+      "id": "sample_stretch_factor_rand_under_seq",
+      "fieldKey": "stretch_factor",
+      "expression": "rand",
+      "nodeType": "sample",
+      "seed": 88,
+      "bpm": 120,
+      "totalDurationSec": 4.0,
+      "sequenceDriver": {
+        "sequence": [1, 0, 0, 0, 1, 0, 0, 0],
+        "stepLength": 0.5,
+        "totalBars": 1.0,
+        "seed": 88,
+        "seedMode": "moving",
+        "nodeId": 14,
+        "activeSlot": 0
+      },
+      "expectedSemantics": "per_event"
+    },
+    {
+      "id": "sample_standalone_transpose",
+      "fieldKey": "transpose",
+      "expression": "-12..12",
+      "nodeType": "sample",
+      "seed": 2026,
+      "bpm": 120,
+      "totalDurationSec": 4.0,
+      "clipStartSec": 0.5,
+      "clipDurationSec": 2.0,
+      "expectedSemantics": "once_per_render"
+    },
+    {
+      "id": "sequence_release_per_cycle",
+      "fieldKey": "release",
+      "expression": "0.1 0.35 0.6",
+      "nodeType": "sequence",
+      "seed": 19,
+      "bpm": 120,
+      "totalDurationSec": 8.0,
+      "sequenceDriver": {
+        "sequence": [1, 0, 1, 0],
+        "stepLength": 0.5,
+        "totalBars": 2.0,
+        "seed": 19,
+        "seedMode": "moving",
+        "nodeId": 20,
+        "activeSlot": 0
+      },
+      "expectedSemantics": "per_cycle"
+    },
+    {
+      "id": "sequence_fade_ms_range_per_cycle",
+      "fieldKey": "fade_ms",
+      "expression": "0.5..3.5",
+      "nodeType": "sequence",
+      "seed": 55,
+      "bpm": 120,
+      "totalDurationSec": 8.0,
+      "sequenceDriver": {
+        "sequence": [1, 0, 1, 0],
+        "stepLength": 0.5,
+        "totalBars": 2.0,
+        "seed": 55,
+        "seedMode": "fixed",
+        "nodeId": 21,
+        "activeSlot": 0
+      },
+      "expectedSemantics": "per_cycle"
+    },
+    {
+      "id": "sequence_dynamic_step_length",
+      "fieldKey": "step_length",
+      "expression": "<0.25 0.5>",
+      "nodeType": "sequence",
+      "seed": 42,
+      "bpm": 120,
+      "totalDurationSec": 8.0,
+      "sequenceDriver": {
+        "sequence": [1, 0, 1, 0],
+        "stepLength": 0.25,
+        "totalBars": 1.0,
+        "seed": 42,
+        "seedMode": "moving",
+        "nodeId": 22,
+        "activeSlot": 0
+      },
+      "expectedSemantics": "per_cycle"
+    },
+    {
+      "id": "sequence_sample_slot_event_list",
+      "fieldKey": "sample_slot",
+      "expression": "<0 1 2>",
+      "nodeType": "sequence",
+      "seed": 42,
+      "bpm": 120,
+      "totalDurationSec": 4.0,
+      "sequenceDriver": {
+        "sequence": [1, 0, 1, 1],
+        "stepLength": 0.5,
+        "totalBars": 1.0,
+        "seed": 42,
+        "seedMode": "moving",
+        "nodeId": 23,
+        "activeSlot": 0,
+        "upstreamSlotCount": 3,
+        "upstreamActiveSlot": 0
+      },
+      "expectedSemantics": "per_event"
+    },
+    {
+      "id": "sequence_sample_slot_rand_cycle",
+      "fieldKey": "sample_slot",
+      "expression": "[rand]",
+      "nodeType": "sequence",
+      "seed": 99,
+      "bpm": 120,
+      "totalDurationSec": 8.0,
+      "sequenceDriver": {
+        "sequence": [1, 0, 1, 0],
+        "stepLength": 0.5,
+        "totalBars": 2.0,
+        "seed": 99,
+        "seedMode": "moving",
+        "nodeId": 24,
+        "activeSlot": 0,
+        "upstreamSlotCount": 4,
+        "upstreamActiveSlot": 0
+      },
+      "expectedSemantics": "per_event"
+    }
+  ],
+  "invalidCases": [
+    { "id": "unclosed_bracket", "expression": "<0 1", "kind": "numeric" },
+    { "id": "empty_bracket", "expression": "<>", "kind": "numeric" },
+    { "id": "invalid_numeric_token", "expression": "<foo bar>", "kind": "numeric" }
+  ]
+}

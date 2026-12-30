@@ -28,6 +28,7 @@ export interface RealtimePlanLoadedResult {
     bpm?: number;
     bus_ids?: string[];
     manifest?: { nodes: Record<string, any> };
+    gain_automations?: Record<string, any[]>;
     master_peaks?: number[];
     bus_peaks?: Record<string, number[]>;
     bus_waveforms?: Record<string, number[]>;

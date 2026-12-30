@@ -763,6 +763,7 @@ def render(
             seed=seed,
             reroll=reroll_scope,
             resolved_playlists_out=resolved_playlists,
+            snapshot_meta=(snap_data.get("meta") if isinstance(snap_data, dict) and isinstance(snap_data.get("meta"), dict) else None),
         )
     except PlaylistResolutionError as e:
         _emit_cli_error(
@@ -796,7 +797,18 @@ def render(
                 pqs += c_pqs
             return ops, pqs
 
+        def _collect_gain_automations(node: AudioNodeModel) -> Dict[str, List[Dict[str, Any]]]:
+            out_map: Dict[str, List[Dict[str, Any]]] = {}
+            if getattr(node, "gain_automations", None):
+                key = str(node.node_id) if node.node_id is not None else str(node.node_name)
+                out_map.setdefault(key, []).extend(node.gain_automations)
+            for child in node.children:
+                for ck, cv in _collect_gain_automations(child).items():
+                    out_map.setdefault(ck, []).extend(cv)
+            return out_map
+
         field_ops_count, pool_queries_count = _count_ops_and_queries(model)
+        resolved_gain_automations = _collect_gain_automations(model)
         result_payload: Dict[str, Any] = {
             "status": "success",
             "dry_run": True,
@@ -811,6 +823,7 @@ def render(
             "children_count": len(model.children),
             "field_operators_count": field_ops_count,
             "pool_queries_count": pool_queries_count,
+            "gain_automations": resolved_gain_automations,
             "resolved_playlists": resolved_playlists,
         }
         snap_playlists = (
@@ -836,6 +849,9 @@ def render(
         else:
             typer.secho(f"[DRY RUN] Graph '{model.node_name}' compiled successfully.", fg=typer.colors.GREEN)
             typer.echo(f"  BPM: {model.bpm} | Key: {model.key or '-'} | Bars: {model.total_bars} | Submix children: {len(model.children)} | Field ops: {field_ops_count} | Pool queries: {pool_queries_count}")
+            if resolved_gain_automations:
+                bp_total = sum(len(a.get("breakpoints") or []) for lst in resolved_gain_automations.values() for a in lst)
+                typer.echo(f"  Gain automations: {len(resolved_gain_automations)} bus(es), {bp_total} breakpoint(s)")
             for pl in resolved_playlists:
                 typer.echo(
                     f"  Playlist #{pl['playlist_id']} '{pl['playlist_name']}' "

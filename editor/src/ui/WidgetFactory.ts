@@ -21,14 +21,16 @@ import {
     getPoolItemCallName,
     isCalculatedPoolQuery,
     isFieldOperatorExpression,
+    validateFieldOperatorExpression,
 } from '../../../ermes/ts/slotLanguage.ts';
 import { resolveEffectivePoolSeed, resolvePoolItemByQuery } from '../../../ermes/ts/assetResolver.ts';
 import { hasAudioDragPayload, resolveDroppedAudioItems } from './dragPayload.ts';
-import { findChainModuleParam, parseChainParamFieldKey } from '../dsp/processorRegistry.ts';
+import { findChainModuleParam, isFixedGainEndpoint, parseChainParamFieldKey } from '../dsp/processorRegistry.ts';
 import { attachSnapshotDeltaIndicator } from './snapshotDeltaUi.ts';
 import { renderIcon } from '../../../packages/ui/src/icons.js';
 import { enhanceSelect } from '../../../packages/ui/src/dropdown.js';
 import { enhanceRangeSlider } from '../../../packages/ui/src/slider.js';
+import { fieldOperatorOverlayState } from './fieldOperatorOverlayState.ts';
 
 function formatDb(db: number): string {
     if (db <= -35.9) return "-inf dB";
@@ -197,6 +199,9 @@ export class WidgetFactory {
         getExpression: () => string;
         onToggle: (nextActive: boolean) => void | Promise<void>;
         onCommitExpression: (expr: string) => void | Promise<void>;
+        validate?: (expr: string) => string | null;
+        onDraftInput?: (draft: string) => void;
+        onDraftEnd?: () => void;
     }): {
         element: HTMLDivElement;
         toggleBtn: HTMLButtonElement;
@@ -218,7 +223,34 @@ export class WidgetFactory {
         input.placeholder = options.placeholder || 'rand, min..max, or list';
         input.setAttribute('aria-label', `${options.ariaLabel} dynamic expression`);
 
-        drawer.append(toggleBtn, input);
+        const errorEl = document.createElement('div');
+        errorEl.className = 'td-dynamic-error';
+        errorEl.hidden = true;
+        errorEl.setAttribute('role', 'alert');
+
+        drawer.append(toggleBtn, input, errorEl);
+
+        const applyValidation = (expr: string) => {
+            if (!options.validate || !expr.trim()) {
+                errorEl.hidden = true;
+                errorEl.textContent = '';
+                input.removeAttribute('aria-invalid');
+                drawer.classList.remove('has-error');
+                return;
+            }
+            const err = options.validate(expr.trim());
+            if (err) {
+                errorEl.hidden = false;
+                errorEl.textContent = err;
+                input.setAttribute('aria-invalid', 'true');
+                drawer.classList.add('has-error');
+            } else {
+                errorEl.hidden = true;
+                errorEl.textContent = '';
+                input.removeAttribute('aria-invalid');
+                drawer.classList.remove('has-error');
+            }
+        };
 
         const sync = () => {
             const active = Boolean(options.isDynamicActive());
@@ -237,6 +269,7 @@ export class WidgetFactory {
             if (typeof document === 'undefined' || document.activeElement !== input) {
                 input.value = expr;
             }
+            applyValidation(active ? input.value : '');
         };
 
         const focusInput = () => {
@@ -270,7 +303,14 @@ export class WidgetFactory {
         input.addEventListener('focus', () => {
             committedOnEnter = false;
         });
+        input.addEventListener('input', () => {
+            if (!input.disabled) {
+                applyValidation(input.value);
+                options.onDraftInput?.(input.value);
+            }
+        });
         input.addEventListener('blur', () => {
+            options.onDraftEnd?.();
             if (!committedOnEnter) {
                 commit();
             } else {
@@ -281,11 +321,13 @@ export class WidgetFactory {
             if (event.key === 'Enter') {
                 event.preventDefault();
                 committedOnEnter = true;
+                options.onDraftEnd?.();
                 commit();
                 input.blur();
             } else if (event.key === 'Escape') {
                 event.preventDefault();
                 committedOnEnter = true;
+                options.onDraftEnd?.();
                 input.blur();
                 sync();
             }
@@ -318,6 +360,26 @@ export class WidgetFactory {
             ariaLabel: field.label,
             isDynamicActive: () => Boolean(node.isFieldDynamicActive?.(field.key)),
             getExpression: () => String(node.getSavedDynamicExpression?.(field.key) ?? ''),
+            validate: (expr: string) => {
+                const chainKey = parseChainParamFieldKey(field.key);
+                let allowRegions = false;
+                if (chainKey) {
+                    const found = findChainModuleParam(node, field.key);
+                    const mod = found?.module;
+                    const modId = String(mod?.id || '').toLowerCase();
+                    allowRegions = Boolean(
+                        mod
+                        && (isFixedGainEndpoint(mod) || modId === 'fader')
+                        && (chainKey.paramKey === 'gain_db' || chainKey.paramKey === 'gain')
+                    );
+                }
+                const gBpm = (node as any).graph?.extra?.global_parameters?.bpm
+                    ?? node.properties?.bpm
+                    ?? node.properties?.target_bpm;
+                const hasTempo = gBpm == null ? true : (Number.isFinite(Number(gBpm)) && Number(gBpm) > 0);
+                const kind = isAssetCall ? 'pool' : (field.key === 'sample_slot' ? 'slot' : 'numeric');
+                return validateFieldOperatorExpression(expr, kind, { allowRegions, hasTempo });
+            },
             onToggle: (nextActive) => {
                 if (isAssetCall) {
                     const prevVal = String(node.properties?.pool_query ?? '');
@@ -452,6 +514,21 @@ export class WidgetFactory {
                 onAfterSync?.();
                 onChange(field.key, updated, prevVal);
             },
+            onDraftInput: (draft) => {
+                fieldOperatorOverlayState.updateLiveDraft(Number(node.id), field.key, draft, {
+                    label: field.label,
+                    unit: field.unit,
+                    min: field.min,
+                    max: field.max,
+                    step: field.step,
+                    isInteger: field.type === 'int',
+                    fallback: typeof field.default === 'number' ? field.default : undefined,
+                    selectOptions: (field.type === 'select' || field.type === 'radio') ? (field.options as any) : undefined,
+                });
+            },
+            onDraftEnd: () => {
+                fieldOperatorOverlayState.clearLiveDraft(Number(node.id), field.key);
+            },
         });
     }
 
@@ -524,6 +601,32 @@ export class WidgetFactory {
         if (field.type === 'select' && widget instanceof HTMLSelectElement) {
             enhanceSelect(widget);
         }
+
+        const selectForOverlay = () => {
+            const hasExpr = Boolean(node.hasFieldOperator?.(field.key))
+                || Boolean(node.properties?.field_operators?.[field.key])
+                || (field.key === 'sample_slot' && isFieldOperatorExpression(node.properties?.sample_slot));
+            if (hasExpr || !row.querySelector('.td-dynamic-drawer')?.hasAttribute('hidden')) {
+                fieldOperatorOverlayState.setTarget({
+                    nodeId: Number(node.id),
+                    fieldKey: field.key,
+                    slotIndex: typeof (node as any).activeSlotIndex === 'number' ? (node as any).activeSlotIndex : undefined,
+                    fieldLabel: field.label,
+                    schemaHint: {
+                        label: field.label,
+                        unit: field.unit,
+                        min: field.min,
+                        max: field.max,
+                        step: field.step,
+                        isInteger: field.type === 'int',
+                        fallback: typeof field.default === 'number' ? field.default : undefined,
+                        selectOptions: (field.type === 'select' || field.type === 'radio') ? (field.options as any) : undefined,
+                    },
+                });
+            }
+        };
+        row.addEventListener('pointerdown', selectForOverlay);
+        row.addEventListener('focusin', selectForOverlay);
 
         if (this.isFieldDynamicAllowed(field)) {
             row.classList.add('td-param-row-dynamic');

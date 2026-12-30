@@ -22,12 +22,14 @@ from core.playlist_resolver import (
 )
 from ermes.py.slot_language import (
     evaluate_numeric_field_operator,
+    has_region_selector,
     hash_seed,
     is_field_operator_expression,
     mulberry32,
     normalize_numeric_seed,
     resolve_cycle_seeds,
     resolve_modifier_slot_seeds,
+    resolve_region_breakpoints,
     resolve_section_slot,
     resolve_step_slots,
     validate_field_operator_expression,
@@ -313,6 +315,18 @@ def validate_graph(doc: Dict[str, Any]) -> Tuple[bool, List[str]]:
                 errors.append(f"Audio connection cycle detected involving node '{nid}'.")
                 break
 
+    raw_bpm = settings.get("bpm") if isinstance(settings, dict) else None
+    try:
+        has_tempo = (
+            isinstance(settings, dict)
+            and settings.get("has_tempo") is not False
+            and raw_bpm is not None
+            and math.isfinite(float(raw_bpm))
+            and float(raw_bpm) > 0.0
+        )
+    except (TypeError, ValueError):
+        has_tempo = False
+
     for node in nodes:
         if not isinstance(node, dict):
             continue
@@ -322,7 +336,13 @@ def validate_graph(doc: Dict[str, Any]) -> Tuple[bool, List[str]]:
         if src is not None:
             errors.extend(validate_playlist_source_errors(src, node_label=str(nid or "?")))
         if nid and ntype in AUDIO_NODE_TYPES:
-            _validate_and_clean_node_props(ntype, node.get("properties") or {}, str(nid), collect_errors=errors)
+            _validate_and_clean_node_props(
+                ntype,
+                node.get("properties") or {},
+                str(nid),
+                collect_errors=errors,
+                has_tempo=has_tempo,
+            )
 
     return len(errors) == 0, errors
 
@@ -355,9 +375,15 @@ PROCESSOR_NODE_TYPES = frozenset({"preamp_denoise", "voice_isolator"})
 
 from importlib import resources as _importlib_resources
 
-_FIELD_OP_SPEC: Dict[str, Dict[str, List[str]]] = json.loads(
+_FIELD_OP_SPEC_RAW: Dict[str, Any] = json.loads(
     _importlib_resources.files("ermes").joinpath("field_operator_spec.json").read_text(encoding="utf-8")
 )
+# Only entries describing a node type (with `numeric_operators`) feed the per-type tables;
+# other top-level keys (e.g. `region_selector`) are shared metadata.
+_FIELD_OP_SPEC: Dict[str, Dict[str, List[str]]] = {
+    nt: spec for nt, spec in _FIELD_OP_SPEC_RAW.items()
+    if isinstance(spec, dict) and "numeric_operators" in spec
+}
 SUPPORTED_FIELD_OPERATORS_BY_TYPE: Dict[str, frozenset[str]] = {
     nt: frozenset(spec["numeric_operators"] + spec["string_operators"])
     for nt, spec in _FIELD_OP_SPEC.items()
@@ -404,12 +430,134 @@ def _parse_chain_field_key(key: str) -> Optional[Tuple[str, str]]:
     return (parts[1], parts[2]) if len(parts) == 3 and parts[1] and parts[2] else None
 
 
+def _classify_bus_gain_module(mod: Optional[Dict[str, Any]]) -> Optional[str]:
+    """Return 'pre_gain' | 'volume' | 'post_gain' if `mod` is a bus gain stage, else None."""
+    if not isinstance(mod, dict):
+        return None
+    mod_id = str(mod.get("id") or "").strip().lower()
+    mod_name = str(mod.get("name") or "").strip().lower()
+    mod_type = str(mod.get("type") or "").strip().lower()
+    if mod_id == "mute" or mod_type != "gain":
+        return None
+    if mod_id == "pre" or mod_id.startswith("pre_gain") or (bool(mod.get("fixed")) and mod_name == "pre gain"):
+        return "pre_gain"
+    if mod_id == "fader":
+        return "volume"
+    if mod_id == "post" or mod_id.startswith("post_gain") or (bool(mod.get("fixed")) and mod_name == "post gain") or bool(mod.get("fixed")):
+        return "post_gain"
+    return None
+
+
+def _is_region_allowed_chain_target(mod: Optional[Dict[str, Any]], param_key: str) -> bool:
+    """True iff `chain.<mod>.<param_key>` targets a bus gain param (`gain_db` or `gain`)."""
+    return _classify_bus_gain_module(mod) is not None and param_key in ("gain_db", "gain")
+
+
+def _probe_audio_duration_sec(filepath: Optional[str]) -> Optional[float]:
+    if not filepath:
+        return None
+    p = Path(str(filepath))
+    if not p.is_file():
+        return None
+    try:
+        from core import virtual_cut
+        if virtual_cut.is_virtual_cut_path(str(p)):
+            meta = virtual_cut.cut_metadata(str(p))
+            dur = float(meta.get("duration_seconds") or 0.0)
+            return dur if dur > 0.0 else None
+    except Exception:
+        pass
+    try:
+        import soundfile as sf
+        info = sf.info(str(p))
+        if info.samplerate > 0 and info.frames > 0:
+            return float(info.frames) / float(info.samplerate)
+    except Exception:
+        pass
+    return None
+
+
+def resolve_node_cut_window(
+    node_props: Dict[str, Any],
+    upstream_sample_props: Optional[List[Dict[str, Any]]] = None,
+    bpm: Optional[float] = None,
+    *,
+    snapshot_meta: Optional[Dict[str, Any]] = None,
+    total_bars: Optional[float] = None,
+) -> Tuple[float, Optional[float], float, float]:
+    """Return `(cut_start_sec, cut_end_sec, clip_crop_start_sec, eff_rate)` for a node's active cut window."""
+    src_props = node_props
+    if upstream_sample_props:
+        if not src_props.get("filepath") and src_props.get("crop_start") is None and src_props.get("crop_end") is None:
+            src_props = upstream_sample_props[0]
+        elif upstream_sample_props[0].get("filepath") and not src_props.get("filepath"):
+            src_props = upstream_sample_props[0]
+
+    raw_cs = src_props.get("crop_start")
+    raw_ce = src_props.get("crop_end")
+    cs = max(0.0, min(1.0, float(raw_cs))) if raw_cs is not None else 0.0
+    ce = max(cs, min(1.0, float(raw_ce))) if raw_ce is not None else 1.0
+
+    dur_sec: Optional[float] = None
+    raw_dur = src_props.get("duration_seconds")
+    if raw_dur is not None:
+        try:
+            d = float(raw_dur)
+            if math.isfinite(d) and d > 0.0:
+                dur_sec = d
+        except (TypeError, ValueError):
+            pass
+    if dur_sec is None:
+        dur_sec = _probe_audio_duration_sec(src_props.get("filepath"))
+
+    clip_crop_start_sec = cs * dur_sec if dur_sec is not None else 0.0
+    clip_crop_end_sec: Optional[float] = ce * dur_sec if dur_sec is not None else None
+
+    cut_start_sec = clip_crop_start_sec
+    cut_end_sec = clip_crop_end_sec
+
+    if isinstance(snapshot_meta, dict):
+        sm_start = snapshot_meta.get("start_sec")
+        sm_end = snapshot_meta.get("end_sec")
+        if sm_start is not None:
+            try:
+                v = float(sm_start)
+                if math.isfinite(v) and v >= 0.0:
+                    cut_start_sec = v
+            except (TypeError, ValueError):
+                pass
+        if sm_end is not None:
+            try:
+                v = float(sm_end)
+                if math.isfinite(v) and v >= cut_start_sec:
+                    cut_end_sec = v
+            except (TypeError, ValueError):
+                pass
+        if sm_start is None and snapshot_meta.get("crop_start") is not None and dur_sec is not None:
+            try:
+                cut_start_sec = max(0.0, min(1.0, float(snapshot_meta["crop_start"]))) * dur_sec
+            except (TypeError, ValueError):
+                pass
+        if sm_end is None and snapshot_meta.get("crop_end") is not None and dur_sec is not None:
+            try:
+                cut_end_sec = max(0.0, min(1.0, float(snapshot_meta["crop_end"]))) * dur_sec
+            except (TypeError, ValueError):
+                pass
+
+    if cut_end_sec is None and total_bars is not None and total_bars > 0.0 and bpm is not None and bpm > 0.0:
+        cut_end_sec = cut_start_sec + float(total_bars) * 4.0 * (60.0 / float(bpm))
+
+    return cut_start_sec, cut_end_sec, clip_crop_start_sec, 1.0
+
+
 def _validate_operator_dict(
     raw_ops: Any,
     ntype: str,
-    chain_ids: Set[str],
+    chain_by_id: Dict[str, Dict[str, Any]],
     node_label: str,
     emit: Any,
+    *,
+    has_tempo: bool = True,
 ) -> Optional[Dict[str, str]]:
     if raw_ops is None or (isinstance(raw_ops, dict) and not raw_ops):
         return None
@@ -425,11 +573,14 @@ def _validate_operator_dict(
             emit(f"Node '{node_label}': field_operators['{op_key}'] must be a non-empty string.")
             continue
         chain_ref = _parse_chain_field_key(op_key)
+        allow_regions = False
         if chain_ref is not None:
-            if chain_ref[0] not in chain_ids:
+            mod = chain_by_id.get(chain_ref[0])
+            if mod is None:
                 emit(f"Node '{node_label}': field_operators['{op_key}'] references unknown chain module '{chain_ref[0]}'.")
                 continue
             kind = "numeric"
+            allow_regions = _is_region_allowed_chain_target(mod, chain_ref[1])
         elif op_key in allowed:
             kind = "pool" if op_key == "pool_query" else ("slot" if op_key == "sample_slot" else "numeric")
         else:
@@ -438,7 +589,7 @@ def _validate_operator_dict(
                 f"Hint: supported keys are {allowed_hint}."
             )
             continue
-        err = validate_field_operator_expression(v, kind)
+        err = validate_field_operator_expression(v, kind, allow_regions=allow_regions, has_tempo=has_tempo)
         if err:
             emit(f"Node '{node_label}': field_operators['{op_key}']: {err}")
         else:
@@ -452,6 +603,7 @@ def _validate_and_clean_node_props(
     node_label: str,
     *,
     collect_errors: Optional[List[str]] = None,
+    has_tempo: bool = True,
 ) -> Tuple[Optional[str], Optional[Dict[str, str]]]:
     def emit(msg: str) -> None:
         if collect_errors is not None:
@@ -459,8 +611,8 @@ def _validate_and_clean_node_props(
         else:
             raise ValueError(msg)
 
-    chain_ids = {
-        str(m.get("id")) for m in (props.get("chain") or [])
+    chain_by_id = {
+        str(m.get("id")): m for m in (props.get("chain") or [])
         if isinstance(m, dict) and m.get("id") is not None
     }
 
@@ -476,7 +628,7 @@ def _validate_and_clean_node_props(
             if not isinstance(ss, str):
                 emit(f"Node '{label}': 'sample_slot' must be a string (got {ss!r}).")
             elif ss.strip():
-                err = validate_field_operator_expression(ss, "slot")
+                err = validate_field_operator_expression(ss, "slot", allow_regions=False, has_tempo=has_tempo)
                 if err:
                     emit(f"Node '{label}': sample_slot: {err}")
         clean_pq: Optional[str] = None
@@ -485,12 +637,19 @@ def _validate_and_clean_node_props(
             if not isinstance(raw_pq, str):
                 emit(f"Node '{label}': 'pool_query' must be a string (got {raw_pq!r}).")
             elif raw_pq.strip():
-                err = validate_field_operator_expression(raw_pq.strip(), "pool")
+                err = validate_field_operator_expression(raw_pq.strip(), "pool", allow_regions=False, has_tempo=has_tempo)
                 if err:
                     emit(f"Node '{label}': pool_query: {err}")
                 else:
                     clean_pq = raw_pq.strip()
-        return clean_pq, _validate_operator_dict(mapping.get("field_operators"), ntype, chain_ids, label, emit)
+        return clean_pq, _validate_operator_dict(
+            mapping.get("field_operators"),
+            ntype,
+            chain_by_id,
+            label,
+            emit,
+            has_tempo=has_tempo,
+        )
 
     clean_pq, clean_ops = _check_scope(props, ("start_beat", "key_match_transpose") + _NODE_NUMERIC_PROPS_BY_TYPE.get(ntype, ()), node_label)
 
@@ -1215,9 +1374,19 @@ def _compile_node_tree(
     resolve_modifiers: Any,
     *,
     lead_key_override: Optional[str] = None,
+    snapshot_meta: Optional[Dict[str, Any]] = None,
 ) -> AudioNodeModel:
     """Shared prop-to-AudioNodeModel tree compiler for canonical sin-graphs and LiteGraph workspaces."""
-    global_bpm = float(global_params.get("bpm", 120.0))
+    raw_global_bpm = global_params.get("bpm", 120.0)
+    try:
+        global_bpm = float(raw_global_bpm)
+    except (TypeError, ValueError):
+        global_bpm = 120.0
+    has_tempo = (
+        global_params.get("has_tempo") is not False
+        and math.isfinite(global_bpm)
+        and global_bpm > 0.0
+    )
     if "total_bars" in global_params:
         raw_global_bars = global_params.get("total_bars")
         global_bars: Optional[float] = (
@@ -1252,7 +1421,9 @@ def _compile_node_tree(
         node_label = str(key_id)
 
         attached_pool_num_id = resolve_modifiers(key_id, props)
-        pool_query_val, field_ops_val = _validate_and_clean_node_props(ntype, props, node_label)
+        pool_query_val, field_ops_val = _validate_and_clean_node_props(
+            ntype, props, node_label, has_tempo=has_tempo,
+        )
 
         raw_chain = _normalize_gain_into_chain(props, remove_top_gain=False)
         fx_chain: List[FxModuleModel] = []
@@ -1267,8 +1438,14 @@ def _compile_node_tree(
                     params=copy.deepcopy(fx.get("params", {})),
                 ))
 
+        node_gain_automations: List[Dict[str, Any]] = []
         if field_ops_val and fx_chain:
             eff_chain_seed = field_seed if field_seed is not None else (props.get("seed") if props.get("seed") is not None else 42)
+            raw_upstream_props = [
+                nodes_by_key[cid].get("properties", {})
+                for cid in incoming_audio.get(key_id, [])
+                if cid in nodes_by_key and str(nodes_by_key[cid].get("type") or "").lower() == "sample"
+            ]
             for op_key, op_expr in field_ops_val.items():
                 chain_ref = _parse_chain_field_key(op_key)
                 if chain_ref is None:
@@ -1278,13 +1455,79 @@ def _compile_node_tree(
                     if str(mod.id) == mod_id:
                         raw_fb = mod.params.get(param_key, 0.0)
                         fb = float(raw_fb) if isinstance(raw_fb, (int, float)) and not isinstance(raw_fb, bool) else 0.0
-                        mod.params[param_key] = evaluate_numeric_field_operator(
-                            op_expr,
-                            trigger_count=0,
-                            seed=eff_chain_seed,
-                            salt=normalize_numeric_seed(op_key, 0xF1E1),
-                            fallback=fb,
-                        )
+                        if has_region_selector(op_expr):
+                            mod_dict = {"id": mod.id, "type": mod.type, "name": mod.name, "fixed": mod.fixed}
+                            target_role = _classify_bus_gain_module(mod_dict)
+                            if target_role is None or param_key not in ("gain_db", "gain"):
+                                raise ValueError(
+                                    f"Node '{node_label}': field_operators['{op_key}']: "
+                                    "Region selectors ('@(...)' / 'at(...)') are only supported on bus gain chain parameters "
+                                    "(pre/post/fader 'gain_db' or 'gain')."
+                                )
+                            eff_cut_bpm = global_bpm if has_tempo else None
+                            raw_tb = props.get("total_bars")
+                            tb_val: Optional[float] = None
+                            if raw_tb is not None and not _is_auto_bars(raw_tb) and str(raw_tb).lower() != "global":
+                                try:
+                                    tb_val = float(raw_tb)
+                                except (TypeError, ValueError):
+                                    tb_val = None
+                            cut_start_sec, cut_end_sec, clip_origin_sec, _ = resolve_node_cut_window(
+                                props,
+                                raw_upstream_props,
+                                eff_cut_bpm,
+                                snapshot_meta=snapshot_meta,
+                                total_bars=tb_val,
+                            )
+                            resolved = resolve_region_breakpoints(
+                                op_expr,
+                                fallback=fb,
+                                bpm=eff_cut_bpm,
+                                cut_start_sec=cut_start_sec,
+                                cut_end_sec=cut_end_sec,
+                            )
+                            base_val = float(resolved["base_value"])
+                            mod.params[param_key] = base_val
+                            if param_key == "gain_db":
+                                mod.params["gain"] = 0.0 if base_val <= -35.9 else round(float(10.0 ** (base_val / 20.0)), 6)
+                            elif param_key == "gain":
+                                mod.params["gain_db"] = -120.0 if base_val <= 1e-6 else round(float(20.0 * math.log10(base_val)), 4)
+
+                            def _val_to_lin(v: float) -> float:
+                                if param_key == "gain_db":
+                                    return 0.0 if v <= -35.9 else float(10.0 ** (v / 20.0))
+                                return max(0.0, float(v))
+
+                            if resolved["breakpoints"]:
+                                node_gain_automations.append({
+                                    "target": target_role,
+                                    "module_id": str(mod.id),
+                                    "param_key": param_key,
+                                    "field_key": op_key,
+                                    "expression": op_expr,
+                                    "base_value": base_val,
+                                    "base_gain_lin": _val_to_lin(base_val),
+                                    "cut_start_sec": resolved["cut_start_sec"],
+                                    "cut_end_sec": resolved["cut_end_sec"],
+                                    "clip_origin_sec": clip_origin_sec,
+                                    "breakpoints": [
+                                        {
+                                            "cut_time_sec": bp["cut_time_sec"],
+                                            "source_time_sec": bp["source_time_sec"],
+                                            "value": bp["value"],
+                                            "gain_lin": round(_val_to_lin(bp["value"]), 6),
+                                        }
+                                        for bp in resolved["breakpoints"]
+                                    ],
+                                })
+                        else:
+                            mod.params[param_key] = evaluate_numeric_field_operator(
+                                op_expr,
+                                trigger_count=0,
+                                seed=eff_chain_seed,
+                                salt=normalize_numeric_seed(op_key, 0xF1E1),
+                                fallback=fb,
+                            )
                         break
 
         target_bpm = props.get("target_bpm") or props.get("bpm") or global_bpm
@@ -1430,6 +1673,7 @@ def _compile_node_tree(
             key_match_mode=props.get("key_match_mode", "off"),
             key_match_algorithm=props.get("key_match_algorithm", "nearest"),
             chain=fx_chain,
+            gain_automations=node_gain_automations,
             processor_params=_extract_processor_params(ntype, props),
             children=children,
         )
@@ -1454,6 +1698,7 @@ def compile_canonical_graph_to_audio_node_model(
     *,
     lead_key_override: Optional[str] = None,
     _playlists_resolved: bool = False,
+    snapshot_meta: Optional[Dict[str, Any]] = None,
 ) -> AudioNodeModel:
     """Compile a canonical sin-graph document directly to an AudioNodeModel tree."""
     valid, errors = validate_graph(doc)
@@ -1506,7 +1751,9 @@ def compile_canonical_graph_to_audio_node_model(
 
     return _compile_node_tree(
         nodes_by_id, incoming_audio, target_root, settings, settings,
-        _resolve_meta, _resolve_modifiers, lead_key_override=lead_key_override,
+        _resolve_meta, _resolve_modifiers,
+        lead_key_override=lead_key_override,
+        snapshot_meta=snapshot_meta,
     )
 
 
@@ -1516,6 +1763,7 @@ def compile_workspace_to_audio_node_model(
     *,
     lead_key_override: Optional[str] = None,
     _playlists_resolved: bool = False,
+    snapshot_meta: Optional[Dict[str, Any]] = None,
 ) -> AudioNodeModel:
     """Compile a LiteGraph workspace preset dictionary directly to an AudioNodeModel tree."""
     if not _playlists_resolved:
@@ -1570,7 +1818,9 @@ def compile_workspace_to_audio_node_model(
 
     return _compile_node_tree(
         nodes_by_num_id, incoming_audio, target_root_id, globals_params, extra,
-        _resolve_meta, _resolve_modifiers, lead_key_override=lead_key_override,
+        _resolve_meta, _resolve_modifiers,
+        lead_key_override=lead_key_override,
+        snapshot_meta=snapshot_meta,
     )
 
 
@@ -2035,6 +2285,7 @@ def compile_any_to_audio_node_model(
     seed: Optional[Union[str, float, int]] = None,
     reroll: str = "none",
     resolved_playlists_out: Optional[List[Dict[str, Any]]] = None,
+    snapshot_meta: Optional[Dict[str, Any]] = None,
 ) -> AudioNodeModel:
     """Universal compiler: inspects format, resolves live playlists, applies pre-compile overrides, and produces canonical AudioNodeModel."""
     resolved_source, resolved_playlists = resolve_graph_playlist_sources(data)
@@ -2055,6 +2306,7 @@ def compile_any_to_audio_node_model(
             root_id=isolate_target,
             lead_key_override=key_override,
             _playlists_resolved=True,
+            snapshot_meta=snapshot_meta,
         )
     elif "graph" in effective_data and "nodes" in effective_data.get("graph", {}):
         num_target = int(isolate_target) if isolate_target and isolate_target.isdigit() else None

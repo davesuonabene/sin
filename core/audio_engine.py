@@ -89,6 +89,16 @@ class _SinChainStageDesc(ctypes.Structure):
     ]
 
 
+class _SinGainBreakpointDesc(ctypes.Structure):
+    _fields_ = [
+        ("bus_id", ctypes.c_uint32),
+        ("target", ctypes.c_uint32),
+        ("time_sec", ctypes.c_double),
+        ("gain_lin", ctypes.c_float),
+        ("_pad", ctypes.c_uint32),
+    ]
+
+
 class _SinTelemetry(ctypes.Structure):
     _fields_ = [
         ("playhead_seconds", ctypes.c_double),
@@ -246,6 +256,17 @@ def _bind_functions(lib: ctypes.CDLL) -> None:
         ctypes.c_double, ctypes.c_double,
     ]
     lib.sin_engine_load_plan_with_chains.restype = ctypes.c_int32
+
+    if hasattr(lib, "sin_engine_load_plan_v2"):
+        lib.sin_engine_load_plan_v2.argtypes = [
+            c_void_p,
+            ctypes.POINTER(_SinBusDesc), ctypes.c_uint32,
+            ctypes.POINTER(_SinClipDesc), ctypes.c_uint32,
+            ctypes.POINTER(_SinChainStageDesc), ctypes.c_uint32,
+            ctypes.POINTER(_SinGainBreakpointDesc), ctypes.c_uint32,
+            ctypes.c_double, ctypes.c_double,
+        ]
+        lib.sin_engine_load_plan_v2.restype = ctypes.c_int32
 
     lib.sin_engine_set_param.argtypes = [c_void_p, ctypes.c_uint32, ctypes.c_uint16, ctypes.c_float, ctypes.c_float]
     lib.sin_engine_set_param.restype = None
@@ -717,17 +738,52 @@ class SinAudioEngine:
                 params=p_arr,
             )
 
-        rc = self._lib.sin_engine_load_plan_with_chains(
-            self._handle,
-            c_buses if n_buses > 0 else None,
-            n_buses,
-            c_clips if n_clips > 0 else None,
-            n_clips,
-            c_stages if n_stages > 0 else None,
-            n_stages,
-            float(plan.explicit_duration_sec),
-            float(plan.bpm or 120.0),
-        )
+        # Pack optional time-region gain automation breakpoints (skip completely when empty)
+        bp_descs: List[_SinGainBreakpointDesc] = []
+        for b in plan.buses:
+            for auto in getattr(b, "gain_automations", None) or []:
+                for bp in getattr(auto, "breakpoints", None) or []:
+                    bp_descs.append(_SinGainBreakpointDesc(
+                        bus_id=int(b.bus_id),
+                        target=int(auto.target),
+                        time_sec=float(bp.time_sec),
+                        gain_lin=float(bp.gain_lin),
+                        _pad=0,
+                    ))
+
+        if bp_descs:
+            if not hasattr(self._lib, "sin_engine_load_plan_v2"):
+                raise RuntimeError(
+                    "Loaded native libsin_dsp binary predates sin_engine_load_plan_v2 (time-region gain). "
+                    "Rebuild with tools/build-engine.ps1 (Windows) or tools/build-engine.sh (macOS/Linux)."
+                )
+            n_bps = len(bp_descs)
+            c_bps = (_SinGainBreakpointDesc * n_bps)(*bp_descs)
+            rc = self._lib.sin_engine_load_plan_v2(
+                self._handle,
+                c_buses if n_buses > 0 else None,
+                n_buses,
+                c_clips if n_clips > 0 else None,
+                n_clips,
+                c_stages if n_stages > 0 else None,
+                n_stages,
+                c_bps,
+                n_bps,
+                float(plan.explicit_duration_sec),
+                float(plan.bpm or 120.0),
+            )
+        else:
+            rc = self._lib.sin_engine_load_plan_with_chains(
+                self._handle,
+                c_buses if n_buses > 0 else None,
+                n_buses,
+                c_clips if n_clips > 0 else None,
+                n_clips,
+                c_stages if n_stages > 0 else None,
+                n_stages,
+                float(plan.explicit_duration_sec),
+                float(plan.bpm or 120.0),
+            )
         if rc == 0:
             # Prune obsolete non-preview sources (< 90001) so switching large presets never leaks RAM
             obsolete_ids = [

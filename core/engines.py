@@ -305,6 +305,7 @@ def build_node_object(node_data: Any) -> AudioObject:
     obj.global_seed = _get_val(node_data, "global_seed", None)
     obj.field_seed = _get_val(node_data, "field_seed", None)
     obj.pool_node_id = _get_val(node_data, "pool_node_id", None)
+    obj.gain_automations = list(_get_val(node_data, "gain_automations", None) or [])
     if not hasattr(obj, "field_operators") or obj.field_operators is None:
         obj.field_operators = dict(_get_val(node_data, "field_operators", None) or {})
 

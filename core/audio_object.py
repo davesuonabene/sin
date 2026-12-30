@@ -134,9 +134,10 @@ class AudioObject(BaseObject):
         if buffer.shape[-1] == 0:
             return buffer
         sr = system.sample_rate if system is not None else 44100
-        if self.chain:
+        gain_autos = getattr(self, "gain_automations", None) or []
+        if self.chain or gain_autos:
             from core.fx import process_chain
-            buffer = process_chain(buffer, self.chain, sample_rate=sr)
+            buffer = process_chain(buffer, self.chain, sample_rate=sr, gain_automations=gain_autos)
         if self.volume == 1.0:
             return buffer.astype(np.float32, copy=False)
         return (buffer * self.volume).astype(np.float32, copy=False)

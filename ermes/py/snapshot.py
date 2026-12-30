@@ -25,6 +25,19 @@ def _set_nested_prop(properties: Dict[str, Any], path: str, value: Any) -> None:
         return
 
     parts = path.split(".")
+    if parts[0] == "field_operators" and len(parts) >= 2:
+        op_key = ".".join(parts[1:])
+        ops = properties.get("field_operators")
+        if value is None or (isinstance(value, str) and not value.strip()):
+            if isinstance(ops, dict):
+                ops.pop(op_key, None)
+            return
+        if not isinstance(ops, dict):
+            ops = {}
+            properties["field_operators"] = ops
+        ops[op_key] = value
+        return
+
     # FX Chain handling: chain.<module_id>.params.<param_name> or chain.<module_id>.enabled
     if parts[0] == "chain" and len(parts) >= 3:
         module_id = parts[1]
@@ -155,7 +168,13 @@ def diff_snapshot(
         # Check top-level properties
         all_keys = set(base_props.keys()) | set(mod_props.keys())
         for key in all_keys:
-            if key == "chain":
+            if key == "field_operators":
+                b_ops = base_props.get("field_operators") if isinstance(base_props.get("field_operators"), dict) else {}
+                m_ops = mod_props.get("field_operators") if isinstance(mod_props.get("field_operators"), dict) else {}
+                for op_key in set(b_ops.keys()) | set(m_ops.keys()):
+                    if m_ops.get(op_key) != b_ops.get(op_key):
+                        node_overrides[f"field_operators.{op_key}"] = m_ops.get(op_key)
+            elif key == "chain":
                 # Compare FX modules
                 base_chain = {m["id"]: m for m in base_props.get("chain", []) if isinstance(m, dict) and "id" in m}
                 mod_chain = {m["id"]: m for m in mod_props.get("chain", []) if isinstance(m, dict) and "id" in m}

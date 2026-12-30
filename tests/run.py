@@ -29,6 +29,8 @@ SUITES = {
         "test_dag_cache.py",
         "test_ermes_snapshot.py",
         "test_slot_language.py",
+        "test_region_gain.py",
+        "test_field_operator_overlay_parity.py",
         "test_sin_native_engine.py",
         "test_processor_env.py",
         "test_processor_nodes.py",

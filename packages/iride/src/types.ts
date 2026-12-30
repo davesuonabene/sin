@@ -100,6 +100,46 @@ export interface ArrangementSignal {
     accentColor?: string;
 }
 
+export type FieldOperatorOverlaySemantics = 'per_event' | 'per_cycle' | 'once_per_render' | 'time_region';
+
+export interface FieldOperatorOverlayPoint {
+    timeSec: number;
+    endTimeSec: number;
+    value: number;
+    triggerIndex: number;
+    cycleIndex: number;
+    label?: string;
+}
+
+export interface FieldOperatorOverlayData {
+    valid: boolean;
+    error: string | null;
+    semantics: FieldOperatorOverlaySemantics;
+    semanticsLabel: string;
+    expression: string;
+    fieldKey: string;
+    fieldLabel: string;
+    unit: string;
+    displayScale: number;
+    isInteger: boolean;
+    min: number;
+    max: number;
+    points: FieldOperatorOverlayPoint[];
+    constantValue?: number;
+}
+
+export interface FieldOperatorOverlaySignal {
+    data: FieldOperatorOverlayData;
+    viewStartSec: number;
+    viewEndSec: number;
+    cropStartSec?: number;
+    cropEndSec?: number;
+    accentColor?: string;
+    compact?: boolean;
+    playheadSec?: number | null;
+    formatValue?: (value: number, unit: string, isInteger: boolean, displayScale: number) => string;
+}
+
 export type ScopeMode = 'full' | 'drawn' | 'scrolled';
 
 export interface RendererOptions {

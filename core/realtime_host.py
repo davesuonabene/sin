@@ -738,6 +738,7 @@ class RealtimeAudioHost:
             "bpm": plan.bpm,
             "bus_ids": list(plan.bus_id_map.keys()),
             "manifest": {"nodes": plan.manifest_nodes},
+            "gain_automations": plan.serialize_gain_automations(),
             "pack_ms": elapsed_ms,
         }
 
@@ -874,6 +875,7 @@ class RealtimeAudioHost:
             "bpm": plan.bpm,
             "bus_ids": list(plan.bus_id_map.keys()),
             "manifest": {"nodes": plan.manifest_nodes},
+            "gain_automations": plan.serialize_gain_automations(),
             "processor_statuses": dict(sys_obj.processor_statuses),
             "master_peaks": master_peaks,
             "bus_peaks": bus_peaks,
@@ -896,7 +898,10 @@ class RealtimeAudioHost:
             bpm=plan.bpm,
             explicit_duration_sec=plan.explicit_duration_sec,
             sources=list(plan.sources),
-            buses=[copy.copy(b) for b in plan.buses],
+            buses=[
+                copy.copy(b)
+                for b in plan.buses
+            ],
             clips=list(plan.clips),
             stages=[
                 ChainStageSpec(

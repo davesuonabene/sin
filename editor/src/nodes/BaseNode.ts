@@ -15,6 +15,7 @@ import {
     WaveformRenderer,
     OscilloscopeRenderer,
     SpectrumRenderer,
+    FieldOperatorOverlayRenderer,
     type RenderBox,
     type SignalTelemetry,
     type WaveformSignal,
@@ -23,6 +24,7 @@ import {
 } from '../../../packages/iride/src/index.ts';
 import { globalAudioScheduler } from '../audioScheduler.ts';
 import { irideProbeRegistry } from '../irideProbeRegistry.ts';
+import { fieldOperatorOverlayState } from '../ui/fieldOperatorOverlayState.ts';
 import {
     evaluateNumericFieldOperator,
     evaluateSelectFieldOperator,
@@ -221,6 +223,35 @@ export abstract class BaseNode extends LGraphNode {
     private _sharedWaveformRenderer?: WaveformRenderer;
     private _sharedOscilloscopeRenderer?: OscilloscopeRenderer;
     private _sharedSpectrumRenderer?: SpectrumRenderer;
+    private _sharedFieldOverlayRenderer?: FieldOperatorOverlayRenderer;
+
+    protected get sharedFieldOverlayRenderer(): FieldOperatorOverlayRenderer {
+        if (!this._sharedFieldOverlayRenderer) {
+            this._sharedFieldOverlayRenderer = new FieldOperatorOverlayRenderer({ accentColor: '#d97706' });
+        }
+        return this._sharedFieldOverlayRenderer;
+    }
+
+    protected drawFieldOperatorOverlay(ctx: CanvasRenderingContext2D, bounds: RenderBox, telemetry?: SignalTelemetry): void {
+        const target = fieldOperatorOverlayState.getTarget();
+        if (!target || target.nodeId !== Number(this.id)) return;
+        const graph = (this as any).graph;
+        const duration = Math.max(0.1, Number(telemetry?.duration || this.properties?.duration_seconds || 4));
+        const signal = fieldOperatorOverlayState.resolveForContext(graph, this, {
+            viewStartSec: 0,
+            viewEndSec: duration,
+            totalDurationSec: duration,
+            cropStart: typeof this.properties?.crop_start === 'number' ? this.properties.crop_start : undefined,
+            cropEnd: typeof this.properties?.crop_end === 'number' ? this.properties.crop_end : undefined,
+            isLooped: Boolean(this.properties?.repeat ?? this.properties?.sample_type === 'loop'),
+            playheadSec: telemetry?.isPlaying ? telemetry.time : null,
+            compact: bounds.height < 42 || bounds.width < 190,
+            accentColor: '#d97706',
+        });
+        if (!signal) return;
+        this.sharedFieldOverlayRenderer.setSignal(signal);
+        this.sharedFieldOverlayRenderer.render(ctx, bounds, telemetry);
+    }
 
     protected get sharedWaveformRenderer(): WaveformRenderer {
         if (!this._sharedWaveformRenderer) {
@@ -1765,6 +1796,7 @@ export abstract class BaseNode extends LGraphNode {
             });
             this.sharedOscilloscopeRenderer.setSignal(signal);
             this.sharedOscilloscopeRenderer.render(ctx, bounds, telemetry);
+            this.drawFieldOperatorOverlay(ctx, bounds, telemetry);
             return;
         }
         if (vizType === 'spectrum') {
@@ -1781,6 +1813,7 @@ export abstract class BaseNode extends LGraphNode {
             });
             this.sharedSpectrumRenderer.setSignal(signal);
             this.sharedSpectrumRenderer.render(ctx, bounds, telemetry);
+            this.drawFieldOperatorOverlay(ctx, bounds, telemetry);
             return;
         }
         if (vizType === 'loop') {
@@ -1792,9 +1825,11 @@ export abstract class BaseNode extends LGraphNode {
             });
             this.sharedWaveformRenderer.setSignal(signal);
             this.sharedWaveformRenderer.render(ctx, bounds, telemetry);
+            this.drawFieldOperatorOverlay(ctx, bounds, telemetry);
             return;
         }
         this.drawDedicatedVisualization(ctx, bounds, telemetry);
+        this.drawFieldOperatorOverlay(ctx, bounds, telemetry);
     }
 
     protected drawDedicatedVisualization(ctx: CanvasRenderingContext2D, bounds: RenderBox, telemetry?: SignalTelemetry): void {

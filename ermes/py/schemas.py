@@ -137,6 +137,7 @@ class AudioNodeModel(BaseModel):
     key_match_mode: Optional[str] = "off"
     key_match_algorithm: Optional[str] = "nearest"
     chain: List[FxModuleModel] = []
+    gain_automations: List[Dict[str, Any]] = []
     processor_params: Dict[str, Any] = {}
     allow_bypassed_export: bool = False
     modulators: Optional[List[Dict[str, Any]]] = None
@@ -165,7 +166,7 @@ class AudioNodeModel(BaseModel):
     @field_validator('section_points', 'section_enabled', 'section_probability',
                      'section_quant', 'section_quant_anchor',
                      'slots', 'step_slots', 'cycle_seeds', 'section_slots',
-                     'chain', 'children', mode='before')
+                     'chain', 'gain_automations', 'children', mode='before')
     @classmethod
     def sanitize_lists(cls, v):
         return [] if v is None else v

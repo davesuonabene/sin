@@ -1,4 +1,6 @@
 import { fetchAudioBuffer, fetchAudioPeaks, getCachedAudioBufferSync, getSharedAudioContext } from '../audioBufferCache.ts';
+import { FieldOperatorOverlayRenderer } from '../../../packages/iride/src/renderers/FieldOperatorOverlayRenderer.ts';
+import type { FieldOperatorOverlaySignal } from '../../../packages/iride/src/types.ts';
 
 export interface WaveformRulerOptions {
     mode?: 'time';
@@ -145,6 +147,9 @@ export class WaveformVisualizer {
     private onCropChange?: (start: number, end: number) => void;
     private onScrub?: (normPos: number) => void;
     private externalPlayheadNorm: number | null = null;
+    private fieldOverlaySignal: FieldOperatorOverlaySignal | null = null;
+    private fieldOverlayRenderer: FieldOperatorOverlayRenderer | null = null;
+    private onViewRangeChange?: () => void;
     private rulerOptions: WaveformRulerOptions = {
         mode: 'time',
         snapEnabled: false,
@@ -190,6 +195,19 @@ export class WaveformVisualizer {
             return;
         }
         this.externalPlayheadNorm = next;
+        this.draw();
+    }
+
+    public setOnViewRangeChange(cb: (() => void) | undefined): void {
+        this.onViewRangeChange = cb;
+    }
+
+    public setFieldOperatorOverlay(signal: FieldOperatorOverlaySignal | null): void {
+        this.fieldOverlaySignal = signal;
+        if (signal && !this.fieldOverlayRenderer) {
+            this.fieldOverlayRenderer = new FieldOperatorOverlayRenderer({ accentColor: '#d97706' });
+        }
+        // Foreground-only redraw: never touches maskCanvas/tintCanvas or peak fetches
         this.draw();
     }
 
@@ -287,6 +305,7 @@ export class WaveformVisualizer {
 
         this.viewStart = s;
         this.viewEnd = e;
+        this.onViewRangeChange?.();
         this.draw();
         // On long peak-backed files, lazily fetch crisp zoomed peaks on demand
         if (!this.audioBuffer && this.currentFilepath && this.peaksDuration > 0) {
@@ -941,6 +960,17 @@ export class WaveformVisualizer {
             this.ctx.setLineDash([4, 4]);
             this.ctx.strokeRect(zx1, topMargin, zx2 - zx1, height - topMargin - bottomMargin);
             this.ctx.setLineDash([]);
+        }
+
+        // 8. Field-Operator Overlay (transparent, zero waveform/peak recomputation)
+        if (this.fieldOverlaySignal && this.fieldOverlayRenderer) {
+            this.fieldOverlayRenderer.setSignal(this.fieldOverlaySignal);
+            this.fieldOverlayRenderer.render(this.ctx, {
+                x: 0,
+                y: topMargin,
+                width,
+                height: Math.max(0, height - topMargin - bottomMargin),
+            });
         }
 
         this.ctx.restore();

@@ -81,6 +81,7 @@ import { applySignalFlowColors } from './graphColorEngine';
 import { TimelineView } from './timeline/TimelineView';
 import { computeScopedAncestorPath } from './timeline/timelineModel';
 import { irideProbeRegistry } from './irideProbeRegistry';
+import { fieldOperatorOverlayState } from './ui/fieldOperatorOverlayState';
 import { SnapshotController } from './state/SnapshotController';
 import { HistoryManager, type HistoryCategory, type HistoryRecordMeta, type HistoryStatePayload } from './state/HistoryManager';
 import { SnapshotFooterManager } from './ui/SnapshotFooterManager';
@@ -98,6 +99,11 @@ irideProbeRegistry.subscribe((probes) => {
     if (sinRealtime.available && sinRealtimeLoaded) {
         sinRealtime.setProbes(probes);
     }
+});
+
+fieldOperatorOverlayState.subscribe(() => {
+    const canvas = (window as any).editorCanvas as LGraphCanvas | undefined;
+    canvas?.setDirty(true, false);
 });
 let sinRealtimePlaying = false;
 let sinRealtimeDurationSec = 0;
@@ -2711,6 +2717,7 @@ globalSeedInput?.addEventListener('change', () => {
     const graph = (window as any).editorGraph as LGraph;
     if (!graph) return;
     setGlobalSeed(graph, Number(globalSeedInput.value));
+    fieldOperatorOverlayState.notifyContextChanged();
     void applyGlobalSeedChange(graph).then(() => {
         recordEditorHistoryEdit({ label: `Global Seed → ${Number(globalSeedInput.value) || 0}`, category: 'global', coalesceKey: 'global:seed' }, graph);
     });
@@ -5942,7 +5949,19 @@ const STAGE_SAVE_ERROR_COOLDOWN_MS = 8000;
 let lastStageSaveErrorAt = 0;
 let lastStageSaveErrorMessage: string | null = null;
 
-const GAIA_API_BASE = 'http://127.0.0.1:8001';
+const GAIA_API_BASE = (() => {
+    try {
+        if (typeof window !== 'undefined') {
+            const raw = new URLSearchParams(window.location.search).get('gaia_url')?.trim();
+            if (raw && /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(raw)) {
+                return raw.replace(/\/+$/, '');
+            }
+        }
+    } catch {
+        // fallback to default
+    }
+    return 'http://127.0.0.1:8001';
+})();
 let linkedGaiaProjectId: number | null = null;
 let linkedGaiaProjectTitle: string | null = null;
 const sinLockClientId = (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function')
@@ -6264,6 +6283,9 @@ const snapshotController = new SnapshotController({
         }
         if (snapshotChanged) {
             clearActiveWorkspaceManifest({ keepPeaks: true });
+            fieldOperatorOverlayState.notifyContextChanged(snapshotController.getActiveSnapshotId());
+        } else {
+            fieldOperatorOverlayState.notifyContextChanged();
         }
         if (resetTimelineZoom) {
             timelineViewInstance?.resetZoomToFit();
@@ -8309,6 +8331,9 @@ async function calculatePreview(
                 sinRealtimeTargetMode = 'graph';
                 sinRealtimeDurationSec = Number(rtRes.duration_sec || 0);
                 sinRealtimeBpm = Number(rtRes.bpm || payload.bpm || globalParameters.bpm || 120);
+                (window as any).__sinLastPlanGainAutomations = (rtRes.gain_automations && typeof rtRes.gain_automations === 'object')
+                    ? rtRes.gain_automations
+                    : {};
                 timelineViewInstance?.onPlanLoaded(rtRes);
                 activeRamPreviewNodeId = nodeId;
                 (window as any).activeRamPreviewNodeId = nodeId;

@@ -722,33 +722,160 @@ def apply_gain(audio: np.ndarray, params: Dict[str, Any]) -> np.ndarray:
     return _GAIN_PROCESSOR.process(audio, params)
 
 
+def _is_fixed_pre_or_post_gain(module: Dict[str, Any]) -> bool:
+    mod_id = str(module.get("id") or "").strip().lower()
+    mod_name = str(module.get("name") or "").strip().lower()
+    mod_type = str(module.get("type") or "").strip().lower()
+    if mod_id in ("mute", "fader"):
+        return True
+    if mod_type != "gain":
+        return False
+    return (
+        mod_id == "pre" or mod_id.startswith("pre_gain")
+        or mod_id == "post" or mod_id.startswith("post_gain")
+        or (bool(module.get("fixed")) and mod_name in ("pre gain", "post gain"))
+        or bool(module.get("fixed"))
+    )
+
+
+def _eval_automation_envelope(breakpoints: List[Dict[str, Any]], num_frames: int, sample_rate: int) -> np.ndarray:
+    """Vectorized piecewise-linear gain multiplier curve matching C++ BusGainLane::eval."""
+    n_bp = len(breakpoints)
+    if n_bp == 0 or num_frames <= 0 or sample_rate <= 0:
+        return np.ones(num_frames, dtype=np.float32)
+    frames = np.array(
+        [int(round(float(bp.get("time_sec", bp.get("cut_time_sec", 0.0))) * sample_rate)) for bp in breakpoints],
+        dtype=np.int64,
+    )
+    gains = np.array([max(0.0, float(bp.get("gain_lin", 1.0))) for bp in breakpoints], dtype=np.float32)
+    order = np.argsort(frames, kind="stable")
+    frames = frames[order]
+    gains = gains[order]
+
+    idx = np.arange(num_frames, dtype=np.int64)
+    pos = np.searchsorted(frames, idx, side="right")
+    out = np.empty(num_frames, dtype=np.float32)
+
+    low_mask = pos <= 0
+    high_mask = pos >= n_bp
+    mid_mask = ~(low_mask | high_mask)
+    if np.any(low_mask):
+        out[low_mask] = gains[0]
+    if np.any(high_mask):
+        out[high_mask] = gains[-1]
+    if np.any(mid_mask):
+        p = pos[mid_mask]
+        f0 = frames[p - 1]
+        f1 = frames[p]
+        g0 = gains[p - 1]
+        g1 = gains[p]
+        span = f1 - f0
+        safe_span = np.where(span > 0, span, 1)
+        frac = np.where(span > 0, (idx[mid_mask] - f0) / safe_span, 1.0).astype(np.float32)
+        out[mid_mask] = g0 + (g1 - g0) * frac
+    return out
+
+
+def _apply_automations_for_targets(
+    buffer: np.ndarray,
+    gain_automations: Optional[List[Dict[str, Any]]],
+    targets: frozenset[str],
+    sample_rate: int,
+) -> np.ndarray:
+    if not gain_automations or buffer.shape[-1] == 0:
+        return buffer
+    out = buffer
+    n_frames = int(buffer.shape[-1])
+    for auto in gain_automations:
+        if not isinstance(auto, dict):
+            continue
+        if str(auto.get("target") or "").lower() not in targets:
+            continue
+        raw_bps = auto.get("breakpoints") or []
+        if not raw_bps:
+            continue
+        base_lin = float(auto.get("base_gain_lin", 1.0)) if auto.get("base_gain_lin") is not None else 1.0
+        bps = []
+        for bp in raw_bps:
+            if not isinstance(bp, dict):
+                continue
+            abs_lin = float(bp.get("gain_lin", 1.0))
+            rel_lin = (abs_lin / base_lin) if base_lin > 1e-6 else abs_lin
+            t_sec = bp.get("time_sec") if bp.get("time_sec") is not None else bp.get("cut_time_sec", 0.0)
+            bps.append({"time_sec": float(t_sec), "gain_lin": rel_lin})
+        env = _eval_automation_envelope(bps, n_frames, sample_rate)
+        out = (out * env if out.ndim == 1 else out * env[np.newaxis, :]).astype(np.float32, copy=False)
+    return out
+
+
 def process_chain(
     audio_data: np.ndarray,
     chain_config: List[Dict[str, Any]],
     sample_rate: int = 44100,
+    gain_automations: Optional[List[Dict[str, Any]]] = None,
 ) -> np.ndarray:
     """Execute registered In -> Out DspProcessor modules sequentially on `audio_data`."""
-    if audio_data.shape[-1] == 0 or not chain_config:
+    if audio_data.shape[-1] == 0 or (not chain_config and not gain_automations):
         return audio_data
 
     buffer = np.asarray(audio_data, dtype=np.float32)
 
-    for module in chain_config:
-        if not isinstance(module, dict) or not module.get("enabled", True):
-            continue
+    if not gain_automations:
+        for module in chain_config:
+            if not isinstance(module, dict) or not module.get("enabled", True):
+                continue
 
+            mod_type = str(module.get("type", "")).strip().lower()
+            processor = PROCESSOR_REGISTRY.get(mod_type)
+            if processor is not None:
+                try:
+                    buffer = processor.process(
+                        buffer,
+                        module.get("params", {}) or {},
+                        sample_rate=sample_rate,
+                    )
+                except Exception as e:
+                    logging.getLogger("beat_generator.dsp").error(
+                        f"Error processing DSP module {mod_type}: {e}"
+                    )
+        return buffer.astype(np.float32, copy=False)
+
+    zero_base_mod_ids = {
+        str(a.get("module_id") or "")
+        for a in gain_automations
+        if isinstance(a, dict)
+        and a.get("base_gain_lin") is not None
+        and float(a["base_gain_lin"]) <= 1e-6
+    }
+    pre_modules = [m for m in chain_config if isinstance(m, dict) and str(m.get("id") or "").lower().startswith("pre")]
+    post_modules = [m for m in chain_config if isinstance(m, dict) and m not in pre_modules and _is_fixed_pre_or_post_gain(m)]
+    mid_modules = [m for m in chain_config if isinstance(m, dict) and m not in pre_modules and m not in post_modules]
+
+    for module in pre_modules:
+        if not module.get("enabled", True) or str(module.get("id") or "") in zero_base_mod_ids:
+            continue
+        proc = PROCESSOR_REGISTRY.get(str(module.get("type", "")).strip().lower())
+        if proc is not None:
+            buffer = proc.process(buffer, module.get("params", {}) or {}, sample_rate=sample_rate)
+    buffer = _apply_automations_for_targets(buffer, gain_automations, frozenset({"pre_gain"}), sample_rate)
+
+    for module in mid_modules:
+        if not module.get("enabled", True):
+            continue
         mod_type = str(module.get("type", "")).strip().lower()
-        processor = PROCESSOR_REGISTRY.get(mod_type)
-        if processor is not None:
+        proc = PROCESSOR_REGISTRY.get(mod_type)
+        if proc is not None:
             try:
-                buffer = processor.process(
-                    buffer,
-                    module.get("params", {}) or {},
-                    sample_rate=sample_rate,
-                )
+                buffer = proc.process(buffer, module.get("params", {}) or {}, sample_rate=sample_rate)
             except Exception as e:
-                logging.getLogger("beat_generator.dsp").error(
-                    f"Error processing DSP module {mod_type}: {e}"
-                )
+                logging.getLogger("beat_generator.dsp").error(f"Error processing DSP module {mod_type}: {e}")
+
+    for module in post_modules:
+        if not module.get("enabled", True) or str(module.get("id") or "") in zero_base_mod_ids:
+            continue
+        proc = PROCESSOR_REGISTRY.get(str(module.get("type", "")).strip().lower())
+        if proc is not None:
+            buffer = proc.process(buffer, module.get("params", {}) or {}, sample_rate=sample_rate)
+    buffer = _apply_automations_for_targets(buffer, gain_automations, frozenset({"volume", "post_gain"}), sample_rate)
 
     return buffer.astype(np.float32, copy=False)

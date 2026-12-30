@@ -7,8 +7,10 @@ import {
     type NodeSlot,
     evaluateNumericFieldOperator,
     evaluateSelectFieldOperator,
+    hasRegionSelector,
     isFieldOperatorExpression,
     normalizeNumericSeed,
+    parseRegionExpression,
     resolveCycleSeeds,
     resolveSectionSlot,
     resolveStepSlots,
@@ -299,6 +301,18 @@ export function serializeNodeSubtree(
                 if (!mod) continue;
                 const evalSeed = field_seed ?? 42;
                 const salt = normalizeNumericSeed(opKey, 0xF1E1);
+                if (hasRegionSelector(opExpr)) {
+                    try {
+                        const parsedReg = parseRegionExpression(opExpr, {
+                            fallback: Number(mod.params[parsedChainKey.paramKey] ?? found.param.defaultValue),
+                            bpm: Number.isFinite(resolvedBpm) && resolvedBpm > 0 ? resolvedBpm : null,
+                        });
+                        mod.params[parsedChainKey.paramKey] = parsedReg.base_value;
+                    } catch {
+                        // Leave base parameter untouched; validation surfaces the error in UI/compiler.
+                    }
+                    continue;
+                }
                 if (found.schema.type === 'select' && Array.isArray(found.schema.options)) {
                     const resolvedOpt = evaluateSelectFieldOperator(opExpr, found.schema.options as any, {
                         triggerCount: 0,

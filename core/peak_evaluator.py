@@ -32,8 +32,10 @@ from core.render_plan import (
     SIN_PARAM_PRE_GAIN_DB,
     SIN_PARAM_SOLO,
     SIN_PARAM_VOLUME,
+    BusGainAutomation,
     BusSpec,
     ClipSpec,
+    GainBreakpoint,
     SinRenderPlan,
     SourceSpec,
 )
@@ -56,7 +58,21 @@ def _file_sig(path: Optional[str]) -> Tuple[str, int, int]:
 def _bus_topology_sig(plan: SinRenderPlan) -> Tuple[Any, ...]:
     return (
         int(plan.sample_rate),
-        tuple((b.bus_id, b.parent_bus_id, b.node_key) for b in plan.buses),
+        tuple(
+            (
+                b.bus_id,
+                b.parent_bus_id,
+                b.node_key,
+                tuple(
+                    (
+                        a.target,
+                        tuple((round(bp.time_sec, 6), round(bp.gain_lin, 6)) for bp in a.breakpoints),
+                    )
+                    for a in (getattr(b, "gain_automations", None) or [])
+                ),
+            )
+            for b in plan.buses
+        ),
         tuple(
             (st.bus_id, st.stage_index, st.processor_type, st.resource_source_id, _file_sig(st.resource_filepath))
             for st in plan.stages
@@ -382,17 +398,84 @@ def _build_strided_proxy_plan(
             if src is not None:
                 proxy_sources.append(src)
 
+    proxy_buses = []
+    for b in plan.buses:
+        b_kwargs = dict(vars(b))
+        b_autos = b_kwargs.get("gain_automations") or []
+        if b_autos:
+            b_kwargs["gain_automations"] = _remap_bus_automations_for_proxy(b_autos, start_sec, span_sec, cols, sr)
+        else:
+            b_kwargs["gain_automations"] = []
+        proxy_buses.append(BusSpec(**b_kwargs))
+
     return SinRenderPlan(
         sample_rate=sr,
         bpm=plan.bpm,
         explicit_duration_sec=float(total_proxy_frames) / float(sr),
         sources=proxy_sources,
-        buses=[BusSpec(**vars(b)) for b in plan.buses],
+        buses=proxy_buses,
         clips=proxy_clips,
         stages=list(plan.stages),
         bus_id_map=dict(plan.bus_id_map),
         bus_key_map=dict(plan.bus_key_map),
     )
+
+
+def _remap_bus_automations_for_proxy(
+    automations: List[BusGainAutomation],
+    start_sec: float,
+    span_sec: float,
+    cols: int,
+    sr: int,
+) -> List[BusGainAutomation]:
+    if not automations:
+        return []
+    win_sec = PROXY_WINDOW_FRAMES / float(sr)
+    out: List[BusGainAutomation] = []
+    for auto in automations:
+        bps = auto.breakpoints
+        if not bps:
+            continue
+
+        def _eval(t_s: float) -> float:
+            if t_s < bps[0].time_sec:
+                return float(bps[0].gain_lin)
+            if t_s >= bps[-1].time_sec:
+                return float(bps[-1].gain_lin)
+            lo, hi = 0, len(bps)
+            while lo < hi:
+                mid = (lo + hi) // 2
+                if bps[mid].time_sec <= t_s:
+                    lo = mid + 1
+                else:
+                    hi = mid
+            p0 = bps[lo - 1]
+            p1 = bps[lo]
+            if p1.time_sec <= p0.time_sec + 1e-12:
+                return float(p1.gain_lin)
+            frac = (t_s - p0.time_sec) / (p1.time_sec - p0.time_sec)
+            return float(p0.gain_lin + (p1.gain_lin - p0.gain_lin) * frac)
+
+        proxy_bps: List[GainBreakpoint] = []
+        for col in range(cols):
+            real_t = start_sec + (col / float(cols)) * span_sec
+            pt_t0 = col * win_sec
+            pt_t1 = pt_t0 + win_sec
+            g0 = _eval(real_t)
+            g1 = _eval(real_t + win_sec)
+            proxy_bps.append(GainBreakpoint(time_sec=pt_t0, gain_lin=g0))
+            if abs(g1 - g0) > 1e-4:
+                proxy_bps.append(GainBreakpoint(time_sec=pt_t1, gain_lin=g1))
+        out.append(BusGainAutomation(
+            target=auto.target,
+            field_key=auto.field_key,
+            module_id=auto.module_id,
+            param_key=auto.param_key,
+            expression=auto.expression,
+            base_value=auto.base_value,
+            breakpoints=proxy_bps,
+        ))
+    return out
 
 
 class PlanPeakEvaluator:

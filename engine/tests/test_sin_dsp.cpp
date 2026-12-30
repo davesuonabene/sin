@@ -1571,6 +1571,172 @@ static int test_offline_stream_parity_and_sequential_reads() {
     return 0;
 }
 
+static int test_gain_region_breakpoints() {
+    constexpr uint32_t sr = 10000;
+    constexpr uint32_t N = 10000; // 1.0s DC = 1.0
+    std::vector<float> dc(N, 1.0f);
+
+    // 1. Offline ramp-in, flat -3 dB, ramp-out, after region + zero-alloc trap
+    {
+        SinEngineConfig cfg{sr, 256, 1};
+        SinEngine* eng = sin_engine_create(&cfg);
+        CHECK(eng != nullptr, "region engine create failed");
+        CHECK(sin_engine_register_pcm_source(eng, 1, dc.data(), dc.data(), N, sr, 9001) == 0, "reg dc");
+
+        SinBusDesc master{1, 0, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0, 0, {0, 0}};
+        SinClipDesc clip{1, 1, 1, 0, 0, 0.0, 1.0, 1.0f, 1.0f, 0, 0, 0, 0};
+
+        const float dip = std::pow(10.0f, -3.0f / 20.0f); // ~0.70794578
+        SinGainBreakpointDesc bps[4] = {
+            {1, SIN_AUTO_POST_GAIN, 0.20, 1.0f, 0},
+            {1, SIN_AUTO_POST_GAIN, 0.22, dip,  0},
+            {1, SIN_AUTO_POST_GAIN, 0.38, dip,  0},
+            {1, SIN_AUTO_POST_GAIN, 0.40, 1.0f, 0},
+        };
+        CHECK(sin_engine_load_plan_v2(eng, &master, 1, &clip, 1, nullptr, 0, bps, 4, 1.0, 120.0) == 0, "load_plan_v2");
+
+        std::vector<float> out_l(N, 0.0f), out_r(N, 0.0f);
+        g_trapped_count.store(0, std::memory_order_relaxed);
+        g_trap_allocs.store(true, std::memory_order_release);
+        for (uint32_t off = 0; off < N; off += 256) {
+            const uint32_t blk = std::min<uint32_t>(256, N - off);
+            sin_engine_process(eng, out_l.data() + off, out_r.data() + off, blk);
+        }
+        g_trap_allocs.store(false, std::memory_order_release);
+        CHECK(g_trapped_count.load() == 0, "ZERO heap allocations allowed with gain breakpoints");
+
+        CHECK(std::abs(out_l[1000] - 1.0f) < 1e-6f, "before region must be unity");
+        CHECK(std::abs(out_l[2100] - 0.5f * (1.0f + dip)) < 1e-4f, "ramp-in midpoint must be linear");
+        CHECK(std::abs(out_l[3000] - dip) < 1e-6f, "inside region must be -3 dB");
+        CHECK(std::abs(out_l[3900] - 0.5f * (1.0f + dip)) < 1e-4f, "ramp-out midpoint must be linear");
+        CHECK(std::abs(out_l[5000] - 1.0f) < 1e-6f, "after region must be unity");
+
+        // 2. Zero-ramp instantaneous step [0.5, 0.6) at 0.5x
+        SinGainBreakpointDesc step_bps[4] = {
+            {1, SIN_AUTO_POST_GAIN, 0.50, 1.0f, 0},
+            {1, SIN_AUTO_POST_GAIN, 0.50, 0.5f, 0},
+            {1, SIN_AUTO_POST_GAIN, 0.60, 0.5f, 0},
+            {1, SIN_AUTO_POST_GAIN, 0.60, 1.0f, 0},
+        };
+        CHECK(sin_engine_load_plan_v2(eng, &master, 1, &clip, 1, nullptr, 0, step_bps, 4, 1.0, 120.0) == 0, "load step");
+        sin_engine_reset(eng);
+        sin_engine_process(eng, out_l.data(), out_r.data(), N);
+        CHECK(std::abs(out_l[4999] - 1.0f) < 1e-6f, "just before 0ms step must be 1.0");
+        CHECK(std::abs(out_l[5000] - 0.5f) < 1e-6f, "at 0ms step start must be 0.5");
+        CHECK(std::abs(out_l[5999] - 0.5f) < 1e-6f, "just before 0ms step end must be 0.5");
+        CHECK(std::abs(out_l[6000] - 1.0f) < 1e-6f, "at 0ms step end must be 1.0");
+
+        sin_engine_destroy(eng);
+    }
+
+    // 3. PreGain vs PostGain around a hard clipper (threshold -6 dB -> ~0.5)
+    {
+        SinEngineConfig cfg{sr, 256, 1};
+        SinEngine* eng = sin_engine_create(&cfg);
+        CHECK(sin_engine_register_pcm_source(eng, 1, dc.data(), dc.data(), N, sr, 9002) == 0, "reg dc2");
+        SinBusDesc master{1, 0, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0, 0, {0, 0}};
+        SinClipDesc clip{1, 1, 1, 0, 0, 0.0, 1.0, 1.0f, 1.0f, 0, 0, 0, 0};
+        SinChainStageDesc stage{};
+        stage.bus_id = 1;
+        stage.stage_index = 0;
+        stage.processor_type = SIN_PROC_CLIPPER;
+        stage.enabled = 1;
+        stage.num_params = 5;
+        stage.params[0] = 0.0f;  // mode = Hard
+        stage.params[1] = 0.0f;  // drive_db = 0
+        stage.params[2] = -6.0f; // ceiling_db = -6 dB (~0.501)
+        stage.params[3] = 0.0f;  // softness = 0
+        stage.params[4] = 0.0f;  // output_db = 0
+
+        SinGainBreakpointDesc pre_bps[4] = {
+            {1, SIN_AUTO_PRE_GAIN, 0.20, 1.0f, 0},
+            {1, SIN_AUTO_PRE_GAIN, 0.20, 0.25f, 0},
+            {1, SIN_AUTO_PRE_GAIN, 0.40, 0.25f, 0},
+            {1, SIN_AUTO_PRE_GAIN, 0.40, 1.0f, 0},
+        };
+        CHECK(sin_engine_load_plan_v2(eng, &master, 1, &clip, 1, &stage, 1, pre_bps, 4, 1.0, 120.0) == 0, "load pre");
+        std::vector<float> pre_l(N), pre_r(N);
+        sin_engine_process(eng, pre_l.data(), pre_r.data(), N);
+
+        SinGainBreakpointDesc post_bps[4] = {
+            {1, SIN_AUTO_POST_GAIN, 0.20, 1.0f, 0},
+            {1, SIN_AUTO_POST_GAIN, 0.20, 0.25f, 0},
+            {1, SIN_AUTO_POST_GAIN, 0.40, 0.25f, 0},
+            {1, SIN_AUTO_POST_GAIN, 0.40, 1.0f, 0},
+        };
+        CHECK(sin_engine_load_plan_v2(eng, &master, 1, &clip, 1, &stage, 1, post_bps, 4, 1.0, 120.0) == 0, "load post");
+        std::vector<float> post_l(N), post_r(N);
+        sin_engine_reset(eng);
+        sin_engine_process(eng, post_l.data(), post_r.data(), N);
+
+        // Pre-gain dips 1.0 -> 0.25 BEFORE clipper, so output stays 0.25 (below ceiling ~0.5)
+        // Post-gain dips AFTER clipper, so clipped signal (~0.5) is scaled by 0.25 -> ~0.125
+        CHECK(std::abs(pre_l[3000] - 0.25f) < 0.02f, "pre_gain dip must occur before clipper stage");
+        CHECK(post_l[3000] < pre_l[3000] * 0.7f, "post_gain dip must occur after clipper stage");
+        sin_engine_destroy(eng);
+    }
+
+    // 4. RT seek into region, loop wrap across region, pause/resume & RT-vs-offline parity
+    {
+        SinEngineConfig rt_cfg{sr, 256, 0};
+        SinEngine* rt = sin_engine_create(&rt_cfg);
+        CHECK(sin_engine_register_pcm_source(rt, 1, dc.data(), dc.data(), N, sr, 9003) == 0, "reg rt");
+        SinBusDesc master{1, 0, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0, 0, {0, 0}};
+        SinClipDesc clip{1, 1, 1, 0, 0, 0.0, 1.0, 1.0f, 1.0f, 0, 0, 0, 0};
+        const float dip = 0.5f;
+        SinGainBreakpointDesc bps[4] = {
+            {1, SIN_AUTO_POST_GAIN, 0.20, 1.0f, 0},
+            {1, SIN_AUTO_POST_GAIN, 0.20, dip,  0},
+            {1, SIN_AUTO_POST_GAIN, 0.40, dip,  0},
+            {1, SIN_AUTO_POST_GAIN, 0.40, 1.0f, 0},
+        };
+        CHECK(sin_engine_load_plan_v2(rt, &master, 1, &clip, 1, nullptr, 0, bps, 4, 1.0, 120.0) == 0, "load rt");
+
+        // Seek directly into the middle of the region (0.30s) and skip declick tail
+        sin_engine_set_transport(rt, 1, 0.30, 120.0, 0.15, 0.45, 1);
+        std::vector<float> rt_l(2500, 0.0f), rt_r(2500, 0.0f);
+        sin_engine_process(rt, rt_l.data(), rt_r.data(), 2500);
+        // After 5ms declick (50 frames), playhead 0.305s -> 0.399s is inside region (0.5)
+        CHECK(std::abs(rt_l[200] - dip) < 1e-4f, "seek into region must evaluate dip gain");
+        // At frame 1000 -> playhead 0.40s..0.449s is outside region (1.0)
+        CHECK(std::abs(rt_l[1200] - 1.0f) < 1e-4f, "after region in RT must restore 1.0");
+        // Loop wrapped at 0.45s -> 0.15s (frame 1500), so at frame 2100 -> 0.21s (inside region again = 0.5!)
+        CHECK(std::abs(rt_l[2100] - dip) < 1e-4f, "loop wrap must re-enter region cleanly");
+
+        // Pause inside region, then resume -> still produces exact dip gain
+        sin_engine_set_transport(rt, 0, 0.30, 120.0, 0.0, 0.0, 0);
+        std::vector<float> paused_l(512, 0.0f), paused_r(512, 0.0f);
+        sin_engine_process(rt, paused_l.data(), paused_r.data(), 512);
+        sin_engine_set_transport(rt, 1, -1.0, 120.0, 0.0, 0.0, 0);
+        sin_engine_process(rt, paused_l.data(), paused_r.data(), 512);
+        CHECK(std::abs(paused_l[400] - dip) < 1e-4f, "resume inside region must restore dip gain");
+
+        sin_engine_destroy(rt);
+    }
+
+    // 5. Byte-identical output with num_gain_breakpoints == 0 vs load_plan
+    {
+        SinEngineConfig cfg{sr, 256, 1};
+        SinEngine* eng_a = sin_engine_create(&cfg);
+        SinEngine* eng_b = sin_engine_create(&cfg);
+        CHECK(sin_engine_register_pcm_source(eng_a, 1, dc.data(), dc.data(), 2048, sr, 9004) == 0, "reg a");
+        CHECK(sin_engine_register_pcm_source(eng_b, 1, dc.data(), dc.data(), 2048, sr, 9004) == 0, "reg b");
+        SinBusDesc master{1, 0, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0, 0, {0, 0}};
+        SinClipDesc clip{1, 1, 1, 0, 0, 0.0, 1.0, 1.0f, 1.0f, 0, 0, 0, 0};
+        CHECK(sin_engine_load_plan(eng_a, &master, 1, &clip, 1, 0.0, 120.0) == 0, "load a");
+        CHECK(sin_engine_load_plan_v2(eng_b, &master, 1, &clip, 1, nullptr, 0, nullptr, 0, 0.0, 120.0) == 0, "load b");
+        std::vector<float> al(2048), ar(2048), bl(2048), br(2048);
+        sin_engine_process(eng_a, al.data(), ar.data(), 2048);
+        sin_engine_process(eng_b, bl.data(), br.data(), 2048);
+        CHECK(std::memcmp(al.data(), bl.data(), sizeof(float) * 2048) == 0, "byte-identical L");
+        CHECK(std::memcmp(ar.data(), br.data(), sizeof(float) * 2048) == 0, "byte-identical R");
+        sin_engine_destroy(eng_a);
+        sin_engine_destroy(eng_b);
+    }
+
+    return 0;
+}
+
 int main() {
     if (test_default_sr_and_unity_passthrough() != 0) return 1;
     if (test_resampling_and_bus_solo_mute() != 0) return 1;
@@ -1589,6 +1755,7 @@ int main() {
     if (test_noise_gate() != 0) return 1;
     if (test_convolver_zero_latency_and_zero_alloc() != 0) return 1;
     if (test_offline_stream_parity_and_sequential_reads() != 0) return 1;
+    if (test_gain_region_breakpoints() != 0) return 1;
     std::printf("ALL sin_dsp C++ TESTS PASSED!\n");
     return 0;
 }

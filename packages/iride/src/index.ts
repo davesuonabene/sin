@@ -10,3 +10,4 @@ export * from './renderers/OscilloscopeRenderer.ts';
 export * from './renderers/SpectrumRenderer.ts';
 export * from './renderers/SequenceRenderer.ts';
 export * from './renderers/ArrangementRenderer.ts';
+export * from './renderers/FieldOperatorOverlayRenderer.ts';

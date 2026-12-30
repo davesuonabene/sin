@@ -81,6 +81,44 @@ export interface FieldEvalContext {
     triggerCount?: number;
 }
 
+export interface RegionSelector {
+    raw: string;
+    start: number;
+    startUnit: 's' | 'ms' | 'bar';
+    end: number;
+    endUnit: 's' | 'ms' | 'bar';
+    ramp: number | null;
+    rampUnit: 's' | 'ms' | null;
+    value: number;
+}
+
+export interface ResolvedRegionBreakpoint {
+    cut_time_sec: number;
+    source_time_sec: number;
+    value: number;
+}
+
+export interface ResolvedRegionBreakpointsResult {
+    base_value: number;
+    cut_start_sec: number;
+    cut_end_sec: number | null;
+    breakpoints: ResolvedRegionBreakpoint[];
+}
+
+export interface ParsedRegionExpression {
+    base_value: number;
+    has_explicit_base: boolean;
+    regions: Array<{
+        raw: string;
+        start_sec: number;
+        end_sec: number;
+        ramp_sec: number;
+        value: number;
+    }>;
+}
+
+export const DEFAULT_REGION_RAMP_SEC = 0.010;
+
 export type FieldScope = 'wrapper' | 'cycle' | 'event' | 'global';
 
 export type FieldAstNode =
@@ -88,6 +126,7 @@ export type FieldAstNode =
     | { kind: 'global_group'; items: FieldAstNode[] }
     | { kind: 'cycle_group'; items: FieldAstNode[]; groupIndex: number }
     | { kind: 'event_group'; items: FieldAstNode[]; groupIndex: number }
+    | ({ kind: 'region'; tokenIndex: number } & RegionSelector)
     | { kind: 'atom'; value: string; tokenIndex: number };
 
 export interface ResolvedFieldLeaf {
@@ -332,6 +371,103 @@ export function deduplicatePoolItemName(
     return `${stem} (${Date.now()})${ext}`;
 }
 
+const REGION_OUTER_RE = /^(?:@|at)\s*\((.*)\)$/i;
+const REGION_CANDIDATE_RE = /^(?:@|\bat\s*\()/i;
+const REGION_RANGE_RE = /^\s*([+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*(ms|s|bars?|b)?\s*\.\.\s*([+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*(ms|s|bars?|b)?\s*$/i;
+const REGION_NUMBER_RE = /^\s*([+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*$/;
+const REGION_RAMP_RE = /^\s*(?:ramp\s*=\s*)?([+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*(ms|s)?\s*$/i;
+
+function normRegionTimeUnit(rawUnit?: string): 's' | 'ms' | 'bar' {
+    const u = String(rawUnit ?? 's').trim().toLowerCase();
+    if (u === 'ms') return 'ms';
+    if (u === 'b' || u === 'bar' || u === 'bars') return 'bar';
+    return 's';
+}
+
+function cleanZero(val: number, digits: number = 9): number {
+    const r = Number(val.toFixed(digits));
+    return Object.is(r, -0) ? 0 : r;
+}
+
+/**
+ * Returns true if `token` looks like a `@(...)` or `at(...)` region selector (valid or malformed).
+ */
+export function isRegionTokenCandidate(token: unknown): boolean {
+    const raw = String(token ?? '').trim();
+    if (!raw) return false;
+    return REGION_CANDIDATE_RE.test(raw);
+}
+
+/**
+ * Parses `@(start..end, value[, ramp])` or `at(start..end, value[, ramp])` identically
+ * (mirroring `parse_region_selector_token` in `ermes/py/slot_language.py`).
+ */
+export function parseRegionSelectorToken(token: unknown): RegionSelector | null {
+    const raw = String(token ?? '').trim();
+    if (!raw) return null;
+    const mOuter = raw.match(REGION_OUTER_RE);
+    if (!mOuter) return null;
+    const parts = mOuter[1].split(',').map(p => p.trim());
+    if ((parts.length !== 2 && parts.length !== 3) || parts.some(p => !p)) {
+        return null;
+    }
+
+    const mRange = parts[0].match(REGION_RANGE_RE);
+    if (!mRange) return null;
+    const startVal = Number(mRange[1]);
+    const endVal = Number(mRange[3]);
+    if (!Number.isFinite(startVal) || !Number.isFinite(endVal)) return null;
+    const startUnit = normRegionTimeUnit(mRange[2]);
+    const endUnit = normRegionTimeUnit(mRange[4]);
+    if (startVal < 0 || endVal < 0) return null;
+
+    const startIsBar = startUnit === 'bar';
+    const endIsBar = endUnit === 'bar';
+    if (startIsBar === endIsBar) {
+        const cmpStart = startUnit === 'ms' ? startVal * 0.001 : startVal;
+        const cmpEnd = endUnit === 'ms' ? endVal * 0.001 : endVal;
+        if (cmpEnd <= cmpStart) return null;
+    }
+
+    const mVal = parts[1].match(REGION_NUMBER_RE);
+    if (!mVal) return null;
+    const value = Number(mVal[1]);
+    if (!Number.isFinite(value)) return null;
+
+    let rampVal: number | null = null;
+    let rampUnit: 's' | 'ms' | null = null;
+    if (parts.length === 3) {
+        const mRamp = parts[2].match(REGION_RAMP_RE);
+        if (!mRamp) return null;
+        const parsedRamp = Number(mRamp[1]);
+        if (!Number.isFinite(parsedRamp) || parsedRamp < 0) return null;
+        rampVal = parsedRamp;
+        const ru = normRegionTimeUnit(mRamp[2]);
+        rampUnit = ru === 'ms' ? 'ms' : 's';
+    }
+
+    return {
+        raw,
+        start: startVal,
+        startUnit,
+        end: endVal,
+        endUnit,
+        ramp: rampVal,
+        rampUnit,
+        value,
+    };
+}
+
+export function isRegionSelectorToken(token: unknown): boolean {
+    return parseRegionSelectorToken(token) !== null;
+}
+
+export function hasRegionSelector(expr: unknown): boolean {
+    const raw = String(expr ?? '').trim();
+    if (!raw || (!raw.includes('@') && !raw.toLowerCase().includes('at'))) return false;
+    return lexFieldOperator(raw).some(tok => isRegionTokenCandidate(tok));
+}
+
 /**
  * Parses a range operator token such as "-12..12", "0.1..0.9", or "rand(-5, 5)".
  * Returns `{ min, max }` when matched, or `null` otherwise.
@@ -387,7 +523,7 @@ export function lexFieldOperator(expr: unknown): string[] {
     }
 
     const tokens: string[] = [];
-    const regex = /"([^"]+)"|'([^']+)'|((?:rand|random)\s*\([^)]+\))|(\[|\]|<|>)|[^\s,[\]<>]+/gi;
+    const regex = /"([^"]+)"|'([^']+)'|((?:rand|random)\s*\([^)]+\))|((?:@|\bat)\s*\([^)]*\))|(\[|\]|<|>)|[^\s,[\]<>]+/gi;
     let match: RegExpExecArray | null;
     while ((match = regex.exec(raw)) !== null) {
         if (match[1] !== undefined) {
@@ -469,7 +605,12 @@ export function parseFieldOperatorAST(expr: unknown): Extract<FieldAstNode, { ki
                 }
             } else {
                 pos++;
-                items.push({ kind: 'atom', value: tok, tokenIndex: nextTokenIndex++ });
+                const parsedReg = parseRegionSelectorToken(tok);
+                if (parsedReg) {
+                    items.push({ kind: 'region', ...parsedReg, tokenIndex: nextTokenIndex++ });
+                } else {
+                    items.push({ kind: 'atom', value: tok, tokenIndex: nextTokenIndex++ });
+                }
             }
         }
         return items;
@@ -529,7 +670,7 @@ export function isFieldOperatorExpression(expr: unknown, poolItems?: any[]): boo
     if (tokens.length === 0) return false;
     if (tokens.length > 1) return true;
     const single = tokens[0];
-    return isRandomToken(single) || isRangeOperatorToken(single) !== null;
+    return isRandomToken(single) || isRangeOperatorToken(single) !== null || isRegionTokenCandidate(single);
 }
 
 /**
@@ -544,13 +685,50 @@ export function isCalculatedPoolQuery(expr: unknown, poolItems?: any[]): boolean
     return isFieldOperatorExpression(raw, poolItems);
 }
 
+function regionErrorMessage(tok: string): string {
+    if (tok.includes('(') && !tok.includes(')')) {
+        return `Unclosed '(' in region selector '${tok}'. Hint: use '@(start..end, value)' or 'at(start..end, value, ramp)'.`;
+    }
+    const mOuter = tok.trim().match(REGION_OUTER_RE);
+    if (mOuter) {
+        const parts = mOuter[1].split(',').map(p => p.trim());
+        if ((parts.length === 2 || parts.length === 3) && parts[0]) {
+            const mRange = parts[0].match(REGION_RANGE_RE);
+            if (mRange) {
+                const sv = Number(mRange[1]);
+                const ev = Number(mRange[3]);
+                const su = normRegionTimeUnit(mRange[2]);
+                const eu = normRegionTimeUnit(mRange[4]);
+                if (sv < 0) {
+                    return `Region start must be >= 0 in '${tok}'.`;
+                }
+                if ((su === 'bar') === (eu === 'bar')) {
+                    const cs = su === 'ms' ? sv * 0.001 : sv;
+                    const ce = eu === 'ms' ? ev * 0.001 : ev;
+                    if (ce <= cs) {
+                        return `Region end must be strictly greater than start in '${tok}'.`;
+                    }
+                }
+            }
+            if (parts.length === 3 && parts[2]) {
+                const mRamp = parts[2].match(REGION_RAMP_RE);
+                if (mRamp && Number(mRamp[1]) < 0) {
+                    return `Region ramp must be >= 0 in '${tok}'.`;
+                }
+            }
+        }
+    }
+    return `Invalid region selector '${tok}'. Hint: use '@(start..end, value)' or 'at(start..end, value, ramp)' (units: s, ms, or b/bar/bars when tempo is set).`;
+}
+
 /**
  * Validate a Field Operator expression string; returns an error message or null when valid.
  * Rules match `validate_field_operator_expression` in `ermes/py/slot_language.py`.
  */
 export function validateFieldOperatorExpression(
     expr: unknown,
-    kind: 'numeric' | 'slot' | 'pool' = 'numeric'
+    kind: 'numeric' | 'slot' | 'pool' = 'numeric',
+    options?: { allowRegions?: boolean; hasTempo?: boolean }
 ): string | null {
     if (typeof expr !== 'string' || !expr.trim()) {
         return 'Field Operator expression must be a non-empty string.';
@@ -560,9 +738,13 @@ export function validateFieldOperatorExpression(
         return null;
     }
 
+    const allowRegions = options?.allowRegions !== false;
+    const hasTempo = options?.hasTempo;
     const lexemes = lexFieldOperator(raw);
     const stack: Array<[string, number]> = [];
     let leafCount = 0;
+    const regionTokens: RegionSelector[] = [];
+    const nonRegionTokens: string[] = [];
 
     for (const tok of lexemes) {
         if (!tok) continue;
@@ -586,14 +768,34 @@ export function validateFieldOperatorExpression(
             continue;
         }
 
+        if (isRegionTokenCandidate(tok)) {
+            if (kind !== 'numeric' || !allowRegions) {
+                return "Region selectors ('@(...)' / 'at(...)') are only supported on bus gain chain parameters (pre/post/fader 'gain_db' or 'gain').";
+            }
+            if (stack.length > 0) {
+                return `Region selector cannot be nested inside '[...]' or '<...>' brackets in '${raw}'.`;
+            }
+            const parsed = parseRegionSelectorToken(tok);
+            if (!parsed) {
+                return regionErrorMessage(tok);
+            }
+            if ((parsed.startUnit === 'bar' || parsed.endUnit === 'bar') && hasTempo === false) {
+                return `Region selector uses bar units ('${tok}') but the graph has no tempo (BPM). Hint: set a valid BPM or specify times in seconds ('s'/'ms').`;
+            }
+            regionTokens.push(parsed);
+            leafCount += 1;
+            continue;
+        }
+
         if (stack.length > 0) stack[stack.length - 1][1] += 1;
         leafCount += 1;
+        nonRegionTokens.push(tok);
 
         if (kind === 'numeric') {
             if (!isRandomToken(tok) && isRangeOperatorToken(tok) === null) {
                 const num = Number(tok);
                 if (!Number.isFinite(num)) {
-                    return `Invalid numeric token '${tok}' in Field Operator '${raw}'. Hint: use finite numbers, 'rand'/'random', 'min..max', or 'rand(min, max)'.`;
+                    return `Invalid numeric token '${tok}' in Field Operator '${raw}'. Hint: use finite numbers, 'rand'/'random', 'min..max', 'rand(min, max)', or '@(start..end, value)' / 'at(start..end, value)'.`;
                 }
             }
         } else if (kind === 'slot') {
@@ -616,7 +818,227 @@ export function validateFieldOperatorExpression(
     if (leafCount === 0) {
         return `Field Operator '${raw}' contains no tokens.`;
     }
+    if (regionTokens.length > 0) {
+        if (nonRegionTokens.length > 1) {
+            return "Region expressions accept at most one finite numeric base value plus one or more '@(start..end, value)' / 'at(start..end, value)' clauses.";
+        }
+        if (nonRegionTokens.length === 1) {
+            const bt = nonRegionTokens[0];
+            if (isRandomToken(bt) || isRangeOperatorToken(bt) !== null) {
+                return "Region expressions accept at most one finite numeric base value plus one or more '@(start..end, value)' / 'at(start..end, value)' clauses.";
+            }
+        }
+    }
     return null;
+}
+
+function regionTimeToSec(val: number, unit: 's' | 'ms' | 'bar', bpm?: number | null): number {
+    if (unit === 'ms') return val * 0.001;
+    if (unit === 'bar') {
+        if (bpm == null || !Number.isFinite(Number(bpm)) || Number(bpm) <= 0) {
+            throw new Error("Region selector uses bar units but the graph has no tempo (BPM). Hint: set a valid BPM or specify times in seconds ('s'/'ms').");
+        }
+        return val * 4.0 * (60.0 / Number(bpm));
+    }
+    return val;
+}
+
+export function parseRegionExpression(
+    expr: unknown,
+    options: { fallback?: number; bpm?: number | null } = {}
+): ParsedRegionExpression {
+    const bpm = options.bpm;
+    const hasTempo = bpm != null && Number.isFinite(Number(bpm)) && Number(bpm) > 0;
+    const err = validateFieldOperatorExpression(expr, 'numeric', { allowRegions: true, hasTempo });
+    if (err) throw new Error(err);
+
+    const lexemes = lexFieldOperator(expr);
+    let baseValue = Number.isFinite(Number(options.fallback)) ? Number(options.fallback) : 0;
+    let hasExplicitBase = false;
+    const regions: ParsedRegionExpression['regions'] = [];
+
+    for (const tok of lexemes) {
+        const parsed = parseRegionSelectorToken(tok);
+        if (parsed) {
+            const startSec = regionTimeToSec(parsed.start, parsed.startUnit, bpm);
+            const endSec = regionTimeToSec(parsed.end, parsed.endUnit, bpm);
+            if (endSec <= startSec) {
+                throw new Error(`Region end must be strictly greater than start in '${parsed.raw}'.`);
+            }
+            const rampSec = parsed.ramp === null
+                ? DEFAULT_REGION_RAMP_SEC
+                : regionTimeToSec(parsed.ramp, parsed.rampUnit ?? 's', bpm);
+            regions.push({
+                raw: parsed.raw,
+                start_sec: startSec,
+                end_sec: endSec,
+                ramp_sec: rampSec,
+                value: parsed.value,
+            });
+        } else {
+            baseValue = Number(tok);
+            hasExplicitBase = true;
+        }
+    }
+
+    return {
+        base_value: baseValue,
+        has_explicit_base: hasExplicitBase,
+        regions,
+    };
+}
+
+function regionAlpha(
+    region: { start_sec: number; end_sec: number; ramp_sec: number },
+    t: number,
+    side: 'left' | 'right'
+): number {
+    const s = region.start_sec;
+    const e = region.end_sec;
+    const dur = e - s;
+    if (dur <= 0) return 0;
+    const effRamp = Math.min(region.ramp_sec, 0.5 * dur);
+    if (effRamp <= 1e-12) {
+        if (side === 'left') return (s < t && t <= e) ? 1 : 0;
+        return (s <= t && t < e) ? 1 : 0;
+    }
+    if (t <= s || t >= e) return 0;
+    if (t < s + effRamp) return (t - s) / effRamp;
+    if (t > e - effRamp) return (e - t) / effRamp;
+    return 1;
+}
+
+export function resolveRegionBreakpoints(
+    expr: unknown,
+    options: {
+        fallback?: number;
+        bpm?: number | null;
+        cutStartSec?: number;
+        cutEndSec?: number | null;
+    } = {}
+): ResolvedRegionBreakpointsResult {
+    const parsed = parseRegionExpression(expr, { fallback: options.fallback, bpm: options.bpm });
+    const baseVal = parsed.base_value;
+    const cStart = Math.max(0, Number(options.cutStartSec ?? 0) || 0);
+    const cEnd = (options.cutEndSec != null && Number.isFinite(Number(options.cutEndSec)))
+        ? Number(options.cutEndSec)
+        : null;
+    const cutDur = cEnd !== null ? Math.max(0, cEnd - cStart) : null;
+
+    const activeRegions = parsed.regions.filter(r => {
+        if (r.end_sec <= 0) return false;
+        if (cutDur !== null && r.start_sec >= cutDur) return false;
+        return true;
+    });
+
+    if (activeRegions.length === 0) {
+        return {
+            base_value: baseVal,
+            cut_start_sec: cleanZero(cStart),
+            cut_end_sec: cEnd !== null ? cleanZero(cEnd) : null,
+            breakpoints: [],
+        };
+    }
+
+    const times: number[] = [];
+    for (const r of activeRegions) {
+        const effR = Math.min(r.ramp_sec, 0.5 * (r.end_sec - r.start_sec));
+        times.push(r.start_sec, r.start_sec + effR, r.end_sec - effR, r.end_sec);
+    }
+    if (cutDur !== null) {
+        times.push(0, cutDur);
+    }
+
+    const clampedTimes = times
+        .filter(t => t >= -1e-12 && (cutDur === null || t <= cutDur + 1e-12))
+        .map(t => (t < 0 ? 0 : (cutDur !== null && t > cutDur ? cutDur : t)))
+        .sort((a, b) => a - b);
+
+    const uniqueTimes: number[] = [];
+    for (const t of clampedTimes) {
+        if (uniqueTimes.length === 0 || Math.abs(t - uniqueTimes[uniqueTimes.length - 1]) > 1e-12) {
+            uniqueTimes.push(t);
+        }
+    }
+
+    const evalAt = (t: number, side: 'left' | 'right'): number => {
+        let v = baseVal;
+        for (const r of activeRegions) {
+            const a = regionAlpha(r, t, side);
+            if (a > 0) v = (1 - a) * v + a * r.value;
+        }
+        return v;
+    };
+
+    const rawPts: Array<[number, number]> = [];
+    for (const t of uniqueTimes) {
+        const vMinus = evalAt(t, 'left');
+        const vPlus = evalAt(t, 'right');
+        rawPts.push([t, vMinus]);
+        if (Math.abs(vPlus - vMinus) > 1e-9) {
+            rawPts.push([t, vPlus]);
+        }
+    }
+
+    const dedup: Array<[number, number]> = [];
+    for (const [t, v] of rawPts) {
+        if (dedup.length > 0 && Math.abs(t - dedup[dedup.length - 1][0]) <= 1e-12 && Math.abs(v - dedup[dedup.length - 1][1]) <= 1e-9) {
+            continue;
+        }
+        dedup.push([t, v]);
+    }
+
+    const simplified: Array<[number, number]> = [];
+    for (const pt of dedup) {
+        while (simplified.length >= 2) {
+            const [t0, v0] = simplified[simplified.length - 2];
+            const [t1, v1] = simplified[simplified.length - 1];
+            const [t2, v2] = pt;
+            if (Math.abs(t2 - t0) > 1e-12 && t0 < t1 && t1 < t2) {
+                const expected = v0 + (v2 - v0) * ((t1 - t0) / (t2 - t0));
+                if (Math.abs(v1 - expected) <= 1e-6) {
+                    simplified.pop();
+                    continue;
+                }
+            }
+            break;
+        }
+        simplified.push(pt);
+    }
+
+    if (simplified.every(([, v]) => Math.abs(v - baseVal) <= 1e-6)) {
+        return {
+            base_value: baseVal,
+            cut_start_sec: cleanZero(cStart),
+            cut_end_sec: cEnd !== null ? cleanZero(cEnd) : null,
+            breakpoints: [],
+        };
+    }
+
+    let firstNonBase = 0;
+    while (firstNonBase < simplified.length && Math.abs(simplified[firstNonBase][1] - baseVal) <= 1e-6) {
+        firstNonBase++;
+    }
+    const startIdx = firstNonBase > 1 ? firstNonBase - 1 : 0;
+
+    let lastNonBase = simplified.length - 1;
+    while (lastNonBase >= 0 && Math.abs(simplified[lastNonBase][1] - baseVal) <= 1e-6) {
+        lastNonBase--;
+    }
+    const endIdx = lastNonBase < simplified.length - 2 ? lastNonBase + 2 : simplified.length;
+
+    const breakpoints = simplified.slice(startIdx, endIdx).map(([t, v]) => ({
+        cut_time_sec: cleanZero(t),
+        source_time_sec: cleanZero(cStart + t),
+        value: cleanZero(v),
+    }));
+
+    return {
+        base_value: baseVal,
+        cut_start_sec: cleanZero(cStart),
+        cut_end_sec: cEnd !== null ? cleanZero(cEnd) : null,
+        breakpoints,
+    };
 }
 
 /**
@@ -654,6 +1076,9 @@ export function resolveFieldOperatorLeaf(
         activeSliceIdx: number,
         inSubdividedWindow: boolean
     ): ResolvedFieldLeaf | null => {
+        if (node.kind === 'region') {
+            return null;
+        }
         if (node.kind === 'atom') {
             return {
                 expr: node.value,

@@ -151,6 +151,127 @@ def is_inline_pool_item(item: Any) -> bool:
     )
 
 
+DEFAULT_REGION_RAMP_SEC = 0.010
+
+_REGION_OUTER_RE = re.compile(r"^(?:@|at)\s*\((.*)\)$", re.IGNORECASE)
+_REGION_CANDIDATE_RE = re.compile(r"^(?:@|\bat\s*\()", re.IGNORECASE)
+_REGION_RANGE_RE = re.compile(
+    r"^\s*([+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*(ms|s|bars?|b)?\s*\.\.\s*([+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*(ms|s|bars?|b)?\s*$",
+    re.IGNORECASE,
+)
+_REGION_NUMBER_RE = re.compile(r"^\s*([+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*$")
+_REGION_RAMP_RE = re.compile(
+    r"^\s*(?:ramp\s*=\s*)?([+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*(ms|s)?\s*$",
+    re.IGNORECASE,
+)
+
+
+def _norm_region_time_unit(raw_unit: Optional[str]) -> str:
+    u = (raw_unit or "s").strip().lower()
+    if u == "ms":
+        return "ms"
+    if u in ("b", "bar", "bars"):
+        return "bar"
+    return "s"
+
+
+def _clean_zero(val: float, digits: int = 9) -> float:
+    r = round(float(val), digits)
+    return 0.0 if r == 0.0 else r
+
+
+def is_region_token_candidate(token: Any) -> bool:
+    """Returns True if `token` looks like a `@(...)` or `at(...)` region selector (valid or malformed)."""
+    raw = str(token if token is not None else "").strip()
+    if not raw:
+        return False
+    return bool(_REGION_CANDIDATE_RE.match(raw))
+
+
+def parse_region_selector_token(token: Any) -> Optional[Dict[str, Any]]:
+    """Parses `@(start..end, value[, ramp])` or `at(start..end, value[, ramp])` identically."""
+    raw = str(token if token is not None else "").strip()
+    if not raw:
+        return None
+    m_outer = _REGION_OUTER_RE.match(raw)
+    if not m_outer:
+        return None
+    inner = m_outer.group(1)
+    parts = [p.strip() for p in inner.split(",")]
+    if len(parts) not in (2, 3) or any(not p for p in parts):
+        return None
+
+    m_range = _REGION_RANGE_RE.match(parts[0])
+    if not m_range:
+        return None
+    try:
+        start_val = float(m_range.group(1))
+        end_val = float(m_range.group(3))
+    except (ValueError, TypeError):
+        return None
+    if not (math.isfinite(start_val) and math.isfinite(end_val)):
+        return None
+    start_unit = _norm_region_time_unit(m_range.group(2))
+    end_unit = _norm_region_time_unit(m_range.group(4))
+    if start_val < 0.0 or end_val < 0.0:
+        return None
+
+    start_is_bar = start_unit == "bar"
+    end_is_bar = end_unit == "bar"
+    if start_is_bar == end_is_bar:
+        cmp_start = start_val * 0.001 if start_unit == "ms" else start_val
+        cmp_end = end_val * 0.001 if end_unit == "ms" else end_val
+        if cmp_end <= cmp_start:
+            return None
+
+    m_val = _REGION_NUMBER_RE.match(parts[1])
+    if not m_val:
+        return None
+    try:
+        value = float(m_val.group(1))
+    except (ValueError, TypeError):
+        return None
+    if not math.isfinite(value):
+        return None
+
+    ramp_val: Optional[float] = None
+    ramp_unit: Optional[str] = None
+    if len(parts) == 3:
+        m_ramp = _REGION_RAMP_RE.match(parts[2])
+        if not m_ramp:
+            return None
+        try:
+            ramp_val = float(m_ramp.group(1))
+        except (ValueError, TypeError):
+            return None
+        if not math.isfinite(ramp_val) or ramp_val < 0.0:
+            return None
+        ramp_unit = _norm_region_time_unit(m_ramp.group(2))
+
+    return {
+        "raw": raw,
+        "start": start_val,
+        "startUnit": start_unit,
+        "end": end_val,
+        "endUnit": end_unit,
+        "ramp": ramp_val,
+        "rampUnit": ramp_unit,
+        "value": value,
+    }
+
+
+def is_region_selector_token(token: Any) -> bool:
+    return parse_region_selector_token(token) is not None
+
+
+def has_region_selector(expr: Any) -> bool:
+    """Returns True if `expr` contains any `@(...)` or `at(...)` region selector token."""
+    raw = str(expr if expr is not None else "").strip()
+    if not raw or ("@" not in raw and "at" not in raw.lower()):
+        return False
+    return any(is_region_token_candidate(tok) for tok in lex_field_operator(raw))
+
+
 def is_range_operator_token(token: Any) -> Optional[Tuple[float, float]]:
     """Parses a range operator token such as '-12..12', '0.1..0.9', or 'rand(-5, 5)'."""
     raw = str(token if token is not None else "").strip()
@@ -216,7 +337,7 @@ def lex_field_operator(expr: Any) -> List[str]:
         return [raw]
 
     pattern = re.compile(
-        r'"([^"]+)"|\'([^\']+)\'|((?:rand|random)\s*\([^)]+\))|(\[|\]|<|>)|[^\s,\[\]<>]+',
+        r'"([^"]+)"|\'([^\']+)\'|((?:rand|random)\s*\([^)]+\))|((?:@|\bat)\s*\([^)]*\))|(\[|\]|<|>)|[^\s,\[\]<>]+',
         re.IGNORECASE,
     )
     tokens: List[str] = []
@@ -302,7 +423,11 @@ def parse_field_operator_ast(expr: Any) -> Dict[str, Any]:
                 pos += 1
                 t_idx = next_token_index
                 next_token_index += 1
-                items.append({"kind": "atom", "value": tok, "tokenIndex": t_idx})
+                parsed_reg = parse_region_selector_token(tok)
+                if parsed_reg is not None:
+                    items.append({"kind": "region", **parsed_reg, "tokenIndex": t_idx})
+                else:
+                    items.append({"kind": "atom", "value": tok, "tokenIndex": t_idx})
         return items
 
     ast = {"kind": "wrapper_group", "items": parse_items(None)}
@@ -355,7 +480,11 @@ def is_field_operator_expression(expr: Any, pool_items: Optional[List[Any]] = No
     if len(tokens) > 1:
         return True
     single = tokens[0]
-    return is_random_token(single) or (is_range_operator_token(single) is not None)
+    return (
+        is_random_token(single)
+        or (is_range_operator_token(single) is not None)
+        or is_region_token_candidate(single)
+    )
 
 
 def is_calculated_pool_query(expr: Any, pool_items: Optional[List[Any]] = None) -> bool:
@@ -368,7 +497,54 @@ def is_calculated_pool_query(expr: Any, pool_items: Optional[List[Any]] = None) 
     return is_field_operator_expression(raw, pool_items)
 
 
-def validate_field_operator_expression(expr: Any, kind: str = "numeric") -> Optional[str]:
+def _region_error_message(tok: str) -> str:
+    if "(" in tok and ")" not in tok:
+        return (
+            f"Unclosed '(' in region selector '{tok}'. "
+            "Hint: use '@(start..end, value)' or 'at(start..end, value, ramp)'."
+        )
+    m_outer = _REGION_OUTER_RE.match(tok.strip())
+    if m_outer:
+        parts = [p.strip() for p in m_outer.group(1).split(",")]
+        if len(parts) in (2, 3) and parts[0]:
+            m_range = _REGION_RANGE_RE.match(parts[0])
+            if m_range:
+                try:
+                    sv = float(m_range.group(1))
+                    ev = float(m_range.group(3))
+                    su = _norm_region_time_unit(m_range.group(2))
+                    eu = _norm_region_time_unit(m_range.group(4))
+                    if sv < 0.0:
+                        return f"Region start must be >= 0 in '{tok}'."
+                    if (su == "bar") == (eu == "bar"):
+                        cs = sv * 0.001 if su == "ms" else sv
+                        ce = ev * 0.001 if eu == "ms" else ev
+                        if ce <= cs:
+                            return f"Region end must be strictly greater than start in '{tok}'."
+                except (ValueError, TypeError):
+                    pass
+            if len(parts) == 3 and parts[2]:
+                m_ramp = _REGION_RAMP_RE.match(parts[2])
+                if m_ramp:
+                    try:
+                        if float(m_ramp.group(1)) < 0.0:
+                            return f"Region ramp must be >= 0 in '{tok}'."
+                    except (ValueError, TypeError):
+                        pass
+    return (
+        f"Invalid region selector '{tok}'. "
+        "Hint: use '@(start..end, value)' or 'at(start..end, value, ramp)' "
+        "(units: s, ms, or b/bar/bars when tempo is set)."
+    )
+
+
+def validate_field_operator_expression(
+    expr: Any,
+    kind: str = "numeric",
+    *,
+    allow_regions: bool = True,
+    has_tempo: Optional[bool] = None,
+) -> Optional[str]:
     """Validate a Field Operator expression string; returns an error message or None when valid."""
     if not isinstance(expr, str) or not expr.strip():
         return "Field Operator expression must be a non-empty string."
@@ -380,6 +556,9 @@ def validate_field_operator_expression(expr: Any, kind: str = "numeric") -> Opti
 
     stack: List[List[Any]] = []
     leaf_count = 0
+    region_tokens: List[Dict[str, Any]] = []
+    non_region_tokens: List[str] = []
+
     for tok in lexemes:
         if not tok:
             continue
@@ -399,9 +578,30 @@ def validate_field_operator_expression(expr: Any, kind: str = "numeric") -> Opti
                 return f"Empty bracket group '{opener}{tok}' in Field Operator '{raw}'."
             continue
 
+        if is_region_token_candidate(tok):
+            if kind != "numeric" or not allow_regions:
+                return (
+                    f"Region selectors ('@(...)' / 'at(...)') are only supported on bus gain chain parameters "
+                    "(pre/post/fader 'gain_db' or 'gain')."
+                )
+            if stack:
+                return f"Region selector cannot be nested inside '[...]' or '<...>' brackets in '{raw}'."
+            parsed = parse_region_selector_token(tok)
+            if parsed is None:
+                return _region_error_message(tok)
+            if (parsed["startUnit"] == "bar" or parsed["endUnit"] == "bar") and has_tempo is False:
+                return (
+                    f"Region selector uses bar units ('{tok}') but the graph has no tempo (BPM). "
+                    "Hint: set a valid BPM or specify times in seconds ('s'/'ms')."
+                )
+            region_tokens.append(parsed)
+            leaf_count += 1
+            continue
+
         if stack:
             stack[-1][1] += 1
         leaf_count += 1
+        non_region_tokens.append(tok)
         if kind == "numeric":
             if not is_random_token(tok) and is_range_operator_token(tok) is None:
                 try:
@@ -411,7 +611,8 @@ def validate_field_operator_expression(expr: Any, kind: str = "numeric") -> Opti
                 except (ValueError, TypeError):
                     return (
                         f"Invalid numeric token '{tok}' in Field Operator '{raw}'. "
-                        "Hint: use finite numbers, 'rand'/'random', 'min..max', or 'rand(min, max)'."
+                        "Hint: use finite numbers, 'rand'/'random', 'min..max', 'rand(min, max)', "
+                        "or '@(start..end, value)' / 'at(start..end, value)'."
                     )
         elif kind == "slot":
             if (
@@ -431,7 +632,271 @@ def validate_field_operator_expression(expr: Any, kind: str = "numeric") -> Opti
         return f"Unclosed bracket '{opener}' in Field Operator '{raw}' (missing '{expected}')."
     if leaf_count == 0:
         return f"Field Operator '{raw}' contains no tokens."
+    if region_tokens:
+        if len(non_region_tokens) > 1:
+            return (
+                "Region expressions accept at most one finite numeric base value plus one or more "
+                "'@(start..end, value)' / 'at(start..end, value)' clauses."
+            )
+        if len(non_region_tokens) == 1:
+            bt = non_region_tokens[0]
+            if is_random_token(bt) or is_range_operator_token(bt) is not None:
+                return (
+                    "Region expressions accept at most one finite numeric base value plus one or more "
+                    "'@(start..end, value)' / 'at(start..end, value)' clauses."
+                )
     return None
+
+
+def _region_time_to_sec(val: float, unit: str, bpm: Optional[float]) -> float:
+    if unit == "ms":
+        return float(val) * 0.001
+    if unit == "bar":
+        if bpm is None or not math.isfinite(float(bpm)) or float(bpm) <= 0.0:
+            raise ValueError(
+                "Region selector uses bar units but the graph has no tempo (BPM). "
+                "Hint: set a valid BPM or specify times in seconds ('s'/'ms')."
+            )
+        return float(val) * 4.0 * (60.0 / float(bpm))
+    return float(val)
+
+
+def parse_region_expression(
+    expr: Any,
+    *,
+    fallback: float = 0.0,
+    bpm: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Parse a region expression into a base value plus normalized second-domain regions."""
+    has_tempo = bpm is not None and math.isfinite(float(bpm)) and float(bpm) > 0.0
+    err = validate_field_operator_expression(expr, kind="numeric", allow_regions=True, has_tempo=has_tempo)
+    if err:
+        raise ValueError(err)
+
+    lexemes = lex_field_operator(expr)
+    base_value = float(fallback)
+    has_explicit_base = False
+    regions: List[Dict[str, Any]] = []
+
+    for tok in lexemes:
+        parsed = parse_region_selector_token(tok)
+        if parsed is not None:
+            start_sec = _region_time_to_sec(parsed["start"], parsed["startUnit"], bpm)
+            end_sec = _region_time_to_sec(parsed["end"], parsed["endUnit"], bpm)
+            if end_sec <= start_sec:
+                raise ValueError(f"Region end must be strictly greater than start in '{parsed['raw']}'.")
+            if parsed["ramp"] is None:
+                ramp_sec = DEFAULT_REGION_RAMP_SEC
+            else:
+                ramp_sec = _region_time_to_sec(parsed["ramp"], parsed["rampUnit"] or "s", bpm)
+            regions.append({
+                "raw": parsed["raw"],
+                "start_sec": start_sec,
+                "end_sec": end_sec,
+                "ramp_sec": ramp_sec,
+                "value": float(parsed["value"]),
+            })
+        else:
+            base_value = float(tok)
+            has_explicit_base = True
+
+    return {
+        "base_value": base_value,
+        "has_explicit_base": has_explicit_base,
+        "regions": regions,
+    }
+
+
+def _region_alpha(region: Dict[str, Any], t: float, side: str) -> float:
+    s = float(region["start_sec"])
+    e = float(region["end_sec"])
+    dur = e - s
+    if dur <= 0.0:
+        return 0.0
+    eff_ramp = min(float(region["ramp_sec"]), 0.5 * dur)
+    if eff_ramp <= 1e-12:
+        if side == "left":
+            return 1.0 if (s < t <= e) else 0.0
+        return 1.0 if (s <= t < e) else 0.0
+    if t <= s or t >= e:
+        return 0.0
+    if t < s + eff_ramp:
+        return (t - s) / eff_ramp
+    if t > e - eff_ramp:
+        return (e - t) / eff_ramp
+    return 1.0
+
+
+def resolve_region_breakpoints(
+    expr: Any,
+    *,
+    fallback: float = 0.0,
+    bpm: Optional[float] = None,
+    cut_start_sec: float = 0.0,
+    cut_end_sec: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Resolve a region expression into simplified piecewise-linear breakpoints (cut-relative & absolute source time)."""
+    parsed = parse_region_expression(expr, fallback=fallback, bpm=bpm)
+    base_val = float(parsed["base_value"])
+    c_start = max(0.0, float(cut_start_sec))
+    c_end: Optional[float] = float(cut_end_sec) if (cut_end_sec is not None and math.isfinite(float(cut_end_sec))) else None
+    cut_dur: Optional[float] = max(0.0, c_end - c_start) if c_end is not None else None
+
+    active_regions: List[Dict[str, Any]] = []
+    for r in parsed["regions"]:
+        if r["end_sec"] <= 0.0:
+            continue
+        if cut_dur is not None and r["start_sec"] >= cut_dur:
+            continue
+        active_regions.append(r)
+
+    if not active_regions:
+        return {
+            "base_value": base_val,
+            "cut_start_sec": _clean_zero(c_start),
+            "cut_end_sec": _clean_zero(c_end) if c_end is not None else None,
+            "breakpoints": [],
+        }
+
+    times: List[float] = []
+    for r in active_regions:
+        s = float(r["start_sec"])
+        e = float(r["end_sec"])
+        eff_r = min(float(r["ramp_sec"]), 0.5 * (e - s))
+        times.extend([s, s + eff_r, e - eff_r, e])
+    if cut_dur is not None:
+        times.extend([0.0, cut_dur])
+
+    def _in_cut(t: float) -> bool:
+        if t < -1e-12:
+            return False
+        if cut_dur is not None and t > cut_dur + 1e-12:
+            return False
+        return True
+
+    clamped_times = [
+        0.0 if t < 0.0 else (cut_dur if (cut_dur is not None and t > cut_dur) else t)
+        for t in times
+        if _in_cut(t)
+    ]
+    clamped_times.sort()
+    unique_times: List[float] = []
+    for t in clamped_times:
+        if not unique_times or abs(t - unique_times[-1]) > 1e-12:
+            unique_times.append(t)
+
+    def _eval_at(t: float, side: str) -> float:
+        v = base_val
+        for r in active_regions:
+            a = _region_alpha(r, t, side)
+            if a > 0.0:
+                v = (1.0 - a) * v + a * float(r["value"])
+        return v
+
+    raw_pts: List[Tuple[float, float]] = []
+    for t in unique_times:
+        v_minus = _eval_at(t, "left")
+        v_plus = _eval_at(t, "right")
+        raw_pts.append((t, v_minus))
+        if abs(v_plus - v_minus) > 1e-9:
+            raw_pts.append((t, v_plus))
+
+    # Drop exact duplicate (t, v) pairs
+    dedup: List[Tuple[float, float]] = []
+    for t, v in raw_pts:
+        if dedup and abs(t - dedup[-1][0]) <= 1e-12 and abs(v - dedup[-1][1]) <= 1e-9:
+            continue
+        dedup.append((t, v))
+
+    # Remove redundant collinear interior points
+    simplified: List[Tuple[float, float]] = []
+    for pt in dedup:
+        while len(simplified) >= 2:
+            t0, v0 = simplified[-2]
+            t1, v1 = simplified[-1]
+            t2, v2 = pt
+            if abs(t2 - t0) > 1e-12 and t0 < t1 < t2:
+                expected = v0 + (v2 - v0) * ((t1 - t0) / (t2 - t0))
+                if abs(v1 - expected) <= 1e-6:
+                    simplified.pop()
+                    continue
+            break
+        simplified.append(pt)
+
+    # Check if curve is effectively constant base
+    if all(abs(v - base_val) <= 1e-6 for _, v in simplified):
+        return {
+            "base_value": base_val,
+            "cut_start_sec": _clean_zero(c_start),
+            "cut_end_sec": _clean_zero(c_end) if c_end is not None else None,
+            "breakpoints": [],
+        }
+
+    # Trim leading base points except the last one before a change
+    first_non_base = 0
+    while first_non_base < len(simplified) and abs(simplified[first_non_base][1] - base_val) <= 1e-6:
+        first_non_base += 1
+    if first_non_base > 1:
+        simplified = simplified[first_non_base - 1 :]
+
+    # Trim trailing base points except the first one returning to base
+    last_non_base = len(simplified) - 1
+    while last_non_base >= 0 and abs(simplified[last_non_base][1] - base_val) <= 1e-6:
+        last_non_base -= 1
+    if last_non_base < len(simplified) - 2:
+        simplified = simplified[: last_non_base + 2]
+
+    breakpoints = [
+        {
+            "cut_time_sec": _clean_zero(t),
+            "source_time_sec": _clean_zero(c_start + t),
+            "value": _clean_zero(v),
+        }
+        for t, v in simplified
+    ]
+
+    return {
+        "base_value": base_val,
+        "cut_start_sec": _clean_zero(c_start),
+        "cut_end_sec": _clean_zero(c_end) if c_end is not None else None,
+        "breakpoints": breakpoints,
+    }
+
+
+def eval_breakpoints_at(
+    breakpoints: List[Dict[str, Any]],
+    t_sec: float,
+    base_value: float,
+    time_key: str = "source_time_sec",
+) -> float:
+    """Evaluate a sorted breakpoint lane at `t_sec` with half-open `[start, end)` step semantics."""
+    if not breakpoints:
+        return float(base_value)
+    n = len(breakpoints)
+    if t_sec < float(breakpoints[0][time_key]):
+        return float(breakpoints[0]["value"])
+    if t_sec >= float(breakpoints[-1][time_key]):
+        return float(breakpoints[-1]["value"])
+    # Upper bound: first index where bp[idx][time_key] > t_sec
+    lo, hi = 0, n
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if float(breakpoints[mid][time_key]) <= t_sec:
+            lo = mid + 1
+        else:
+            hi = mid
+    if lo == 0:
+        return float(breakpoints[0]["value"])
+    if lo >= n:
+        return float(breakpoints[-1]["value"])
+    p0 = breakpoints[lo - 1]
+    p1 = breakpoints[lo]
+    t0 = float(p0[time_key])
+    t1 = float(p1[time_key])
+    if t1 <= t0 + 1e-12:
+        return float(p1["value"])
+    frac = (t_sec - t0) / (t1 - t0)
+    return float(p0["value"]) + (float(p1["value"]) - float(p0["value"])) * frac
 
 
 def resolve_field_operator_leaf(
@@ -475,6 +940,8 @@ def resolve_field_operator_leaf(
         in_subdivided_window: bool,
     ) -> Optional[Dict[str, Any]]:
         kind = node["kind"]
+        if kind == "region":
+            return None
         if kind == "atom":
             return {
                 "token": node["value"],

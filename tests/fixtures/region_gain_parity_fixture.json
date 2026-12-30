@@ -1,0 +1,142 @@
+{
+  "valid_cases": [
+    {
+      "name": "basic_at_symbol",
+      "expr": "0 @(0.2..0.4, -3)",
+      "pair_expr": "0 at(0.2..0.4, -3)",
+      "fallback": 0.0,
+      "bpm": 120.0,
+      "cutStartSec": 0.0,
+      "cutEndSec": 1.0
+    },
+    {
+      "name": "omitted_base_uses_fallback",
+      "expr": "@(0.2s..0.4s, -6)",
+      "pair_expr": "at(0.2s..0.4s, -6)",
+      "fallback": -2.0,
+      "bpm": 120.0,
+      "cutStartSec": 10.0,
+      "cutEndSec": 11.0
+    },
+    {
+      "name": "custom_ramp_and_ramp_kwarg",
+      "expr": "-2 @(0.1..0.3, -5, 15ms) @(0.5..0.8, -6, ramp=50ms)",
+      "pair_expr": "-2 at(0.1..0.3, -5, ramp=15ms) at(0.5..0.8, -6, 50ms)",
+      "fallback": 0.0,
+      "bpm": 120.0,
+      "cutStartSec": 5.0,
+      "cutEndSec": 6.0
+    },
+    {
+      "name": "mixed_aliases_and_ms_units",
+      "expr": "0 @(200ms..400ms, -3, 5ms) at(600ms..800ms, -4, 10ms)",
+      "pair_expr": "0 at(0.2s..0.4s, -3, 0.005s) @(0.6s..0.8s, -4, 0.01s)",
+      "fallback": 0.0,
+      "bpm": 120.0,
+      "cutStartSec": 0.0,
+      "cutEndSec": 1.0
+    },
+    {
+      "name": "bar_units_with_tempo",
+      "expr": "0 @(0.5b..1b, -4, 20ms)",
+      "pair_expr": "0 at(0.5bar..1bars, -4, 20ms)",
+      "fallback": 0.0,
+      "bpm": 120.0,
+      "cutStartSec": 0.0,
+      "cutEndSec": 4.0
+    },
+    {
+      "name": "zero_ramp_step",
+      "expr": "0 @(0.25..0.5, -6, 0)",
+      "pair_expr": "0 at(0.25..0.5, -6, 0ms)",
+      "fallback": 0.0,
+      "bpm": 120.0,
+      "cutStartSec": 0.0,
+      "cutEndSec": 1.0
+    },
+    {
+      "name": "overlapping_last_wins",
+      "expr": "0 @(0.1..0.6, -3, 0) @(0.3..0.5, -9, 0)",
+      "pair_expr": "0 at(0.1..0.6, -3, 0ms) at(0.3..0.5, -9, 0ms)",
+      "fallback": 0.0,
+      "bpm": 120.0,
+      "cutStartSec": 0.0,
+      "cutEndSec": 1.0
+    },
+    {
+      "name": "overlapping_ramped_last_wins",
+      "expr": "0 @(0.1..0.6, -3, 20ms) @(0.3..0.5, -9, 20ms)",
+      "pair_expr": "0 at(0.1..0.6, -3, 20ms) at(0.3..0.5, -9, 20ms)",
+      "fallback": 0.0,
+      "bpm": 120.0,
+      "cutStartSec": 0.0,
+      "cutEndSec": 1.0
+    },
+    {
+      "name": "out_of_cut_dropped",
+      "expr": "0 @(2.0..2.5, -6)",
+      "pair_expr": "0 at(2.0..2.5, -6)",
+      "fallback": 0.0,
+      "bpm": 120.0,
+      "cutStartSec": 0.0,
+      "cutEndSec": 1.0
+    },
+    {
+      "name": "straddling_cut_end_clipped",
+      "expr": "0 @(0.8..1.5, -6, 0ms)",
+      "pair_expr": "0 at(0.8..1.5, -6, 0)",
+      "fallback": 0.0,
+      "bpm": 120.0,
+      "cutStartSec": 100.0,
+      "cutEndSec": 101.0
+    },
+    {
+      "name": "ramp_clamped_to_half_duration",
+      "expr": "0 @(0.2..0.24, -6, 100ms)",
+      "pair_expr": "0 at(0.2..0.24, -6, 100ms)",
+      "fallback": 0.0,
+      "bpm": 120.0,
+      "cutStartSec": 0.0,
+      "cutEndSec": 1.0
+    },
+    {
+      "name": "constant_region_equals_base_simplifies_empty",
+      "expr": "-3 @(0.2..0.5, -3)",
+      "pair_expr": "-3 at(0.2..0.5, -3)",
+      "fallback": 0.0,
+      "bpm": 120.0,
+      "cutStartSec": 0.0,
+      "cutEndSec": 1.0
+    },
+    {
+      "name": "case_insensitive_at_and_units",
+      "expr": "0 AT(200MS..400MS, -3, RAMP=10MS)",
+      "pair_expr": "0 @(0.2s..0.4s, -3, 10ms)",
+      "fallback": 0.0,
+      "bpm": 120.0,
+      "cutStartSec": 0.0,
+      "cutEndSec": 1.0
+    }
+  ],
+  "invalid_cases": [
+    { "name": "unclosed_at_sym", "expr": "@(0.1..0.2, -3", "kind": "numeric", "allowRegions": true, "hasTempo": true },
+    { "name": "unclosed_at_word", "expr": "at(0.1..0.2, -3", "kind": "numeric", "allowRegions": true, "hasTempo": true },
+    { "name": "missing_range", "expr": "@(0.1, -3)", "kind": "numeric", "allowRegions": true, "hasTempo": true },
+    { "name": "missing_value", "expr": "at(0.1..0.2)", "kind": "numeric", "allowRegions": true, "hasTempo": true },
+    { "name": "reversed_range_at_sym", "expr": "@(0.5..0.2, -3)", "kind": "numeric", "allowRegions": true, "hasTempo": true },
+    { "name": "equal_range_at_word", "expr": "at(0.5..0.5, -3)", "kind": "numeric", "allowRegions": true, "hasTempo": true },
+    { "name": "negative_start", "expr": "@(-0.1..0.5, -3)", "kind": "numeric", "allowRegions": true, "hasTempo": true },
+    { "name": "negative_ramp", "expr": "at(0.1..0.5, -3, -5ms)", "kind": "numeric", "allowRegions": true, "hasTempo": true },
+    { "name": "bar_unit_in_ramp", "expr": "@(0.1..0.5, -3, 1b)", "kind": "numeric", "allowRegions": true, "hasTempo": true },
+    { "name": "bar_unit_without_tempo_sym", "expr": "@(1b..2b, -3)", "kind": "numeric", "allowRegions": true, "hasTempo": false },
+    { "name": "bar_unit_without_tempo_word", "expr": "at(1bar..2bars, -3)", "kind": "numeric", "allowRegions": true, "hasTempo": false },
+    { "name": "nested_in_cycle_brackets", "expr": "[@(0.1..0.2, -3)]", "kind": "numeric", "allowRegions": true, "hasTempo": true },
+    { "name": "nested_in_event_brackets", "expr": "<at(0.1..0.2, -3)>", "kind": "numeric", "allowRegions": true, "hasTempo": true },
+    { "name": "mixed_with_rand", "expr": "rand @(0.1..0.2, -3)", "kind": "numeric", "allowRegions": true, "hasTempo": true },
+    { "name": "mixed_with_range", "expr": "-3..3 at(0.1..0.2, -3)", "kind": "numeric", "allowRegions": true, "hasTempo": true },
+    { "name": "multiple_base_values", "expr": "0 -1 @(0.1..0.2, -3)", "kind": "numeric", "allowRegions": true, "hasTempo": true },
+    { "name": "disallowed_non_gain_sym", "expr": "@(0.1..0.2, -3)", "kind": "numeric", "allowRegions": false, "hasTempo": true },
+    { "name": "disallowed_non_gain_word", "expr": "at(0.1..0.2, -3)", "kind": "numeric", "allowRegions": false, "hasTempo": true },
+    { "name": "disallowed_slot_kind", "expr": "at(0.1..0.2, 1)", "kind": "slot", "allowRegions": true, "hasTempo": true }
+  ]
+}

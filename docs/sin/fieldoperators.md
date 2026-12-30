@@ -117,6 +117,25 @@ Three scopes map directly to the runtime trigger hierarchy:
 | **Sample** | `pool_query` (Asset Selector), `crop_start`, `crop_end`, `transpose`, `cents`, `stretch_factor` | Evaluated deterministically per trigger/event in the DSP engine; also previewable in the Inspector. |
 | **Sequence** | `pool_query` (Sequence/MIDI Pool Selector), `sample_slot`, `step_length`, `release`, `fade_ms` | `sample_slot` evaluates per step (`idx % S`); `pool_query`, `step_length`, `release`, and `fade_ms` evaluate per cycle. `seed` supports integer/space-separated/`rand` seed sequences. |
 | **Arrangement** | `section_slots`, `seed` | UI `Slot` input accepts `*`, integer, or `rand`; canonical/JSON definitions also support full Field Operator expressions in `section_slots`. |
+| **Bus Gain Chain** (`pre`, `fader`, `post`) | `chain.<module_id>.gain_db`, `chain.<module_id>.gain` | Supports plain compile-time expressions and **time-region gain selectors** (`@(...)` / `at(...)`). Non-gain stages (`param_eq`, `comp`, `limiter`, etc.) reject region selectors. |
+
+### Time-Region Gain Selectors (`@(...)` and `at(...)`)
+
+Bus gain chain parameters accept time-region expressions using either `@(...)` or `at(...)` identically (both forms produce the exact same AST semantics and breakpoints):
+
+```
+[base_number] @( <start>[unit]..<end>[unit], <value> [, [ramp=]<ramp>[unit]] ) [...]
+[base_number] at( <start>[unit]..<end>[unit], <value> [, [ramp=]<ramp>[unit]] ) [...]
+```
+
+- **Units**: bare / `s` (seconds, cut-relative to `crop_start`..`crop_end`), `ms` (milliseconds), or `b` / `bar` / `bars` (valid only when the graph has a positive BPM).
+- **Ramps**: symmetric inward linear edge ramp; default is `10ms`; `0` / `0ms` creates a half-open `[start, end)` instantaneous step.
+- **Overlaps & Cut Bounds**: overlapping regions follow **last-region-wins** (painter's order); regions outside the cut are dropped and straddling regions are clipped at the cut boundary.
+- **Compilation**: resolved at compile time into absolute-source-time breakpoints (`gain_automations` in `sin render --dry-run --json` and `plan_loaded`). Graphs without region selectors emit no breakpoints and render byte-identically.
+- **Examples**:
+  - `0 @(12.4..12.6, -3)` ≡ `0 at(12.4..12.6, -3)` — `0 dB` base, `-3 dB` dip for 200 ms with 10 ms ramps.
+  - `@(12400ms..12600ms, -3, 5ms)` — omits explicit base (uses static parameter value), custom 5 ms ramp.
+  - `-2 at(1b..1.5b, -6, ramp=20ms)` — bar-based region (requires tempo/BPM).
 
 > **Canonical JSON / `sin-graph` Form:** Numeric parameters (`crop_start`, `crop_end`, `transpose`, `cents`, `stretch_factor`, `step_length`, `release`, `fade_ms`, and slot equivalents) must always store a **finite numeric fallback**. Put Field Operator expressions for numeric parameters in `properties.field_operators[<param>]` (or per-slot `slots[i].field_operators[<param>]`). String-typed fields (`pool_query`, `sample_slot`, `seed`, `section_slots`) hold expressions directly. Passing an operator string inside a numeric property fails validation and compilation with an error pointing to `properties.field_operators`.
 

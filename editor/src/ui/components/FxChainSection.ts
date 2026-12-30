@@ -16,6 +16,12 @@ import {
 import { getParameterWheelStep, registerParameterWheelControl, roundStepValue } from '../ParameterWheelMenu.ts';
 import { WidgetFactory } from '../WidgetFactory.ts';
 import { attachSnapshotDeltaIndicator } from '../snapshotDeltaUi.ts';
+import { fieldOperatorOverlayState } from '../fieldOperatorOverlayState.ts';
+import {
+    hasRegionSelector,
+    parseRegionExpression,
+    validateFieldOperatorExpression,
+} from '../../../../ermes/ts/slotLanguage.ts';
 import {
     createConvolverIrSelectorBar,
     createFxVisualWidget,
@@ -115,11 +121,43 @@ function makeGainTrimBar(
     };
     attachTrimDelta();
 
+    const opKey = module?.id ? `chain.${module.id}.gain_db` : '';
+    const hasChainOp = Boolean(opKey && typeof node?.properties?.field_operators?.[opKey] === 'string' && node.properties.field_operators[opKey].trim());
+    if (hasChainOp) {
+        box.classList.add('has-field-operator');
+        const badge = document.createElement('span');
+        badge.className = 'fx-op-badge';
+        badge.textContent = 'fx';
+        badge.title = `Field operator: ${node.properties.field_operators[opKey]} (evaluated once per render — click to inspect in Iride)`;
+        box.appendChild(badge);
+    }
+
+    const selectTrimForOverlay = () => {
+        if (!opKey || node?.id == null) return;
+        const activeOp = node?.properties?.field_operators?.[opKey];
+        if (typeof activeOp === 'string' && activeOp.trim()) {
+            fieldOperatorOverlayState.setTarget({
+                nodeId: Number(node.id),
+                fieldKey: opKey,
+                fieldLabel: label,
+                schemaHint: {
+                    label,
+                    unit: 'dB',
+                    min: param.min,
+                    max: param.max,
+                    step: param.step,
+                    fallback: currentVal,
+                },
+            });
+        }
+    };
+
     let dragging = false;
     let startX = 0;
     let startVal = currentVal;
     let pendingRaf = 0;
     box.addEventListener('pointerdown', event => {
+        selectTrimForOverlay();
         if (event.button !== 0) return;
         dragging = true;
         startX = event.clientX;
@@ -198,6 +236,70 @@ function makeGainTrimBar(
     });
 
     bar.appendChild(box);
+
+    if (opKey) {
+        const gBpm = (node as any).graph?.extra?.global_parameters?.bpm
+            ?? node.properties?.bpm
+            ?? node.properties?.target_bpm;
+        const hasTempo = gBpm == null ? true : (Number.isFinite(Number(gBpm)) && Number(gBpm) > 0);
+        const getExpr = () => String(node?.properties?.field_operators?.[opKey] || '').trim();
+        const drawerCtrl = WidgetFactory.createDynamicExpressionDrawer({
+            placeholder: '0 @(1.0..1.2, -3) or at(1.0..1.2, -3, 10ms)',
+            ariaLabel: `${label} region gain`,
+            isDynamicActive: () => Boolean(getExpr()),
+            getExpression: getExpr,
+            validate: (expr: string) => validateFieldOperatorExpression(expr, 'numeric', { allowRegions: true, hasTempo }),
+            onToggle: (nextActive) => {
+                const ops = { ...(node.properties.field_operators || {}) };
+                if (!nextActive) {
+                    delete ops[opKey];
+                    node.updateProperty('field_operators', ops);
+                    box.classList.remove('has-field-operator');
+                    onTrimChanged?.();
+                }
+            },
+            onCommitExpression: (rawExpr) => {
+                const trimmed = rawExpr.trim();
+                const ops = { ...(node.properties.field_operators || {}) };
+                if (!trimmed) {
+                    delete ops[opKey];
+                    node.updateProperty('field_operators', ops);
+                    box.classList.remove('has-field-operator');
+                    onTrimChanged?.();
+                    return;
+                }
+                const err = validateFieldOperatorExpression(trimmed, 'numeric', { allowRegions: true, hasTempo });
+                if (err) return;
+                ops[opKey] = trimmed;
+                node.updateProperty('field_operators', ops);
+                box.classList.add('has-field-operator');
+                if (hasRegionSelector(trimmed)) {
+                    try {
+                        const parsed = parseRegionExpression(trimmed, {
+                            fallback: currentVal,
+                            bpm: hasTempo ? Number(gBpm) : null,
+                        });
+                        commit(parsed.base_value);
+                    } catch {
+                        // Surface via inline validator
+                    }
+                }
+                onTrimChanged?.();
+            },
+        });
+        drawerCtrl.element.hidden = !hasChainOp;
+        const labelTrigger = box.querySelector('.float-label') as HTMLElement | null;
+        labelTrigger?.addEventListener('click', (evt) => {
+            evt.stopPropagation();
+            drawerCtrl.element.hidden = !drawerCtrl.element.hidden;
+            if (!drawerCtrl.element.hidden) {
+                drawerCtrl.sync();
+                drawerCtrl.focusInput();
+            }
+        });
+        bar.appendChild(drawerCtrl.element);
+    }
+
     return bar;
 }
 

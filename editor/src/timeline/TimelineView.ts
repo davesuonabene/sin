@@ -39,6 +39,8 @@ import {
 } from './timelineModel.ts';
 import { samplePeaksForColumns, TimelineWaveformCache } from './TimelineWaveformCache.ts';
 import { TimelineMiniGraphStrip } from './TimelineMiniGraphStrip.ts';
+import { FieldOperatorOverlayRenderer } from '../../../packages/iride/src/renderers/FieldOperatorOverlayRenderer.ts';
+import { fieldOperatorOverlayState } from '../ui/fieldOperatorOverlayState.ts';
 
 export interface TimelineViewCallbacks {
     getGraph: () => any;
@@ -136,6 +138,8 @@ export class TimelineView {
     private readonly tileStore = new TimelineTileOverlayStore();
     private readonly waveformCache: TimelineWaveformCache;
     private readonly miniGraphStrip: TimelineMiniGraphStrip;
+    private readonly fieldOverlayRenderer = new FieldOperatorOverlayRenderer({ accentColor: '#d97706' });
+    private unsubFieldOverlay: (() => void) | null = null;
 
     // Minimal top info strip (right-aligned info only — no snap or zoom clutter)
     private readonly summaryBtn: HTMLButtonElement;
@@ -357,6 +361,10 @@ export class TimelineView {
         this.element.appendChild(this.miniGraphStrip.element);
 
         this.bindEvents();
+        this.unsubFieldOverlay = fieldOperatorOverlayState.subscribe(() => {
+            // Strictly foreground repaint ONLY — never mark backing waveform dirty or refetch peaks!
+            this.requestDraw(false);
+        });
         this.syncToolbarControls();
     }
 
@@ -1521,6 +1529,42 @@ export class TimelineView {
             }
         }
 
+        // Field-operator overlay (foreground-only, ZERO backing redraw / ZERO peak refetch!)
+        const overlayTarget = fieldOperatorOverlayState.getTarget();
+        if (overlayTarget) {
+            const graph = this.callbacks.getGraph();
+            const targetNode = graph?.getNodeById?.(overlayTarget.nodeId);
+            if (targetNode) {
+                let overlayY = 0;
+                for (let idx = 0; idx < this.hierarchy.visibleLanes.length; idx++) {
+                    const lane = this.hierarchy.visibleLanes[idx];
+                    const laneH = lane.rowHeight;
+                    if (fieldOperatorOverlayState.matchesLane(lane.trackNodeId, lane.upstreamNodeIds)) {
+                        const clip = lane.clips.find(c => c.sampleNodeId === overlayTarget.nodeId) || lane.clips[0];
+                        const overlaySignal = fieldOperatorOverlayState.resolveForContext(graph, targetNode, {
+                            viewStartSec: this.viewStartSec,
+                            viewEndSec: this.viewEndSec,
+                            bpm: this.timebase.bpm,
+                            totalDurationSec: this.timebase.durationSec,
+                            clipStartSec: clip?.startSec,
+                            clipDurationSec: clip?.durationSec,
+                            cropStart: clip?.cropStart,
+                            cropEnd: clip?.cropEnd,
+                            isLooped: clip?.isLooped,
+                            playheadSec: this.playheadSec,
+                            compact: laneH < 38,
+                            accentColor: '#d97706',
+                        });
+                        if (overlaySignal) {
+                            this.fieldOverlayRenderer.setSignal(overlaySignal);
+                            this.fieldOverlayRenderer.render(ctx, { x: 0, y: overlayY, width: cssW, height: laneH });
+                        }
+                    }
+                    overlayY += laneH;
+                }
+            }
+        }
+
         // Playhead needle
         const playX = this.secToX(this.playheadSec, cssW);
         if (playX >= -1 && playX <= cssW + 1) {
@@ -2475,6 +2519,8 @@ export class TimelineView {
         }
         this.resizeObserver?.disconnect();
         this.resizeObserver = null;
+        this.unsubFieldOverlay?.();
+        this.unsubFieldOverlay = null;
         this.waveformCache.dispose();
         this.miniGraphStrip.dispose();
         this.trackMeterEls.clear();

@@ -8,5 +8,13 @@
     "numeric_operators": ["step_length", "release", "fade_ms"],
     "string_operators": ["sample_slot", "pool_query"],
     "slot_numeric_props": ["step_length", "release", "fade_ms"]
+  },
+  "region_selector": {
+    "syntaxes": ["@(start..end, value[, ramp])", "at(start..end, value[, ramp])"],
+    "default_ramp_ms": 10,
+    "supported_chain_targets": ["pre_gain", "fader", "post_gain"],
+    "supported_chain_params": ["gain_db", "gain"],
+    "time_units": ["s", "ms", "b", "bar", "bars"],
+    "overlap_rule": "last_wins"
   }
 }
