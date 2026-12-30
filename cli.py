@@ -719,19 +719,73 @@ def render(
     snap_data: Optional[Dict[str, Any]] = None
     if snapshot:
         snap_path = resolve_graph_path(snapshot, json_output=json_output)
-        if not snap_path.is_file():
-            _emit_cli_error(
-                "not_found",
-                f"Snapshot file not found: {snapshot}",
-                hint="Pass a valid path or save name for --snapshot.",
-                json_output=json_output,
-                exit_code=1,
+        if snap_path.is_file():
+            try:
+                with open(snap_path, "r", encoding="utf-8") as snap_file:
+                    snap_data = json.load(snap_file)
+            except Exception as e:
+                _emit_cli_error(
+                    "invalid_json",
+                    f"Error reading snapshot JSON from {snap_path}: {e}",
+                    hint="Verify the snapshot file contains valid JSON.",
+                    json_output=json_output,
+                    exit_code=1,
+                )
+        else:
+            embedded_snaps = (
+                data.get("snapshots_state", {}).get("snapshots")
+                if isinstance(data, dict) and isinstance(data.get("snapshots_state"), dict)
+                else None
             )
+            if isinstance(embedded_snaps, list):
+                query = str(snapshot).strip()
+                query_cf = query.casefold()
+                snap_data = next(
+                    (s for s in embedded_snaps if isinstance(s, dict) and str(s.get("id") or "") == query),
+                    None,
+                ) or next(
+                    (
+                        s for s in embedded_snaps
+                        if isinstance(s, dict)
+                        and (
+                            str(s.get("id") or "").casefold() == query_cf
+                            or str(s.get("label") or "").casefold() == query_cf
+                        )
+                    ),
+                    None,
+                )
+            if snap_data is None:
+                avail = (
+                    [str(s.get("id")) for s in embedded_snaps if isinstance(s, dict) and s.get("id")]
+                    if isinstance(embedded_snaps, list)
+                    else []
+                )
+                hint = (
+                    f"Pass a valid snapshot path or embedded snapshot id/label (available: {', '.join(avail)})."
+                    if avail
+                    else "Pass a valid path or save name for --snapshot."
+                )
+                _emit_cli_error(
+                    "not_found",
+                    f"Snapshot file not found: {snapshot}",
+                    hint=hint,
+                    json_output=json_output,
+                    exit_code=1,
+                )
         try:
-            with open(snap_path, "r", encoding="utf-8") as snap_file:
-                snap_data = json.load(snap_file)
             from ermes.py.snapshot import apply_snapshot
-            data = apply_snapshot(data, snap_data)
+
+            base_graph = (
+                data["snapshots_state"]["base_graph"]
+                if (
+                    isinstance(data, dict)
+                    and isinstance(data.get("snapshots_state"), dict)
+                    and isinstance(data["snapshots_state"].get("base_graph"), dict)
+                    and data["snapshots_state"]["base_graph"].get("format") == "sin-graph"
+                )
+                else data
+            )
+            data = apply_snapshot(base_graph, snap_data)
         except Exception as e:
             _emit_cli_error(
                 "snapshot_error",

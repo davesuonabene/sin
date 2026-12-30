@@ -75,41 +75,87 @@ def _set_nested_prop(properties: Dict[str, Any], path: str, value: Any) -> None:
     curr[parts[-1]] = value
 
 
+from ermes.py.schemas import NodeSlotModel
+
+_WORKSPACE_SLOT_SYNC_KEYS = (
+    frozenset(NodeSlotModel.model_fields.keys()) - {"slot", "step_slots", "cycle_seeds", "field_operators"}
+) | frozenset({"sample_type", "stretch_mode", "transpose", "cents", "stretch_factor"})
+
+
+def _build_node_map(doc: Dict[str, Any]) -> Tuple[Dict[str, Dict[str, Any]], bool]:
+    """Return `(node_map, is_workspace)` for a canonical `sin-graph` or LiteGraph workspace dict."""
+    nodes = doc.get("nodes")
+    if isinstance(nodes, list):
+        return (
+            {str(node["id"]): node for node in nodes if isinstance(node, dict) and node.get("id") is not None},
+            False,
+        )
+    graph = doc.get("graph")
+    if isinstance(graph, dict) and isinstance(graph.get("nodes"), list):
+        node_map: Dict[str, Dict[str, Any]] = {}
+        for node in graph["nodes"]:
+            if not isinstance(node, dict):
+                continue
+            props = node.get("properties") if isinstance(node.get("properties"), dict) else {}
+            cid = props.get("canonical_id")
+            if isinstance(cid, str) and cid.strip():
+                node_map[cid.strip()] = node
+            nid = node.get("id")
+            if nid is not None:
+                node_map.setdefault(str(nid), node)
+                node_map.setdefault(f"n-{nid}", node)
+        return node_map, True
+    return {}, False
+
+
 def apply_snapshot(
     graph: Dict[str, Any],
     snapshot: Optional[Dict[str, Any]] = None,
     transient_overrides: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Returns a deep-copied sin-graph with snapshot overrides and transient overrides applied.
+    """Returns a deep-copied sin-graph (or workspace dict) with snapshot and transient overrides applied.
 
     1. Base graph structure, topology, and properties are preserved.
-    2. Snapshot overrides are layered on matching node IDs.
+    2. Snapshot overrides are layered on matching node IDs (or `properties.canonical_id` for workspace saves).
     3. Missing node IDs are skipped safely without raising an error.
     4. Transient overrides (e.g. temporary solo, audition fader) are applied last.
     """
     resolved = copy.deepcopy(graph)
-    nodes = resolved.get("nodes", [])
-    node_map = {node["id"]: node for node in nodes if isinstance(node, dict) and "id" in node}
+    node_map, is_workspace = _build_node_map(resolved)
+
+    def _apply_override_map(ov_map: Optional[Dict[str, Any]]) -> None:
+        if not ov_map or not isinstance(ov_map, dict):
+            return
+        for node_id, prop_overrides in ov_map.items():
+            node = node_map.get(str(node_id))
+            if node is None or not isinstance(prop_overrides, dict):
+                continue
+            props = node.setdefault("properties", {})
+            for prop_path, value in prop_overrides.items():
+                _set_nested_prop(props, prop_path, value)
+            if (
+                is_workspace
+                and "slots" not in prop_overrides
+                and isinstance(props.get("slots"), list)
+                and props["slots"]
+            ):
+                active_raw = props.get("active_slot")
+                try:
+                    active_idx = max(0, min(len(props["slots"]) - 1, int(active_raw or 0)))
+                except (TypeError, ValueError):
+                    active_idx = 0
+                slot = props["slots"][active_idx]
+                if isinstance(slot, dict):
+                    for prop_path, value in prop_overrides.items():
+                        if prop_path in _WORKSPACE_SLOT_SYNC_KEYS:
+                            slot[prop_path] = copy.deepcopy(value)
 
     # 1. Apply Snapshot Overrides
     if snapshot and isinstance(snapshot, dict):
-        overrides = snapshot.get("overrides", {})
-        if isinstance(overrides, dict):
-            for node_id, prop_overrides in overrides.items():
-                if node_id in node_map and isinstance(prop_overrides, dict):
-                    node = node_map[node_id]
-                    props = node.setdefault("properties", {})
-                    for prop_path, value in prop_overrides.items():
-                        _set_nested_prop(props, prop_path, value)
+        _apply_override_map(snapshot.get("overrides"))
 
     # 2. Apply Transient Overrides (Audition / Solo)
-    if transient_overrides and isinstance(transient_overrides, dict):
-        for node_id, prop_overrides in transient_overrides.items():
-            if node_id in node_map and isinstance(prop_overrides, dict):
-                node = node_map[node_id]
-                props = node.setdefault("properties", {})
-                for prop_path, value in prop_overrides.items():
-                    _set_nested_prop(props, prop_path, value)
+    _apply_override_map(transient_overrides)
 
     return resolved
 
@@ -230,12 +276,32 @@ def validate_snapshot(graph: Dict[str, Any], snapshot: Dict[str, Any]) -> Tuple[
     if not isinstance(overrides, dict):
         errors.append("Snapshot 'overrides' must be a dictionary")
     else:
-        node_ids = {n["id"] for n in graph.get("nodes", []) if isinstance(n, dict) and "id" in n}
+        from ermes.py.compiler import validate_chain_param_value
+
+        node_map, _ = _build_node_map(graph if isinstance(graph, dict) else {})
         for node_id, prop_dict in overrides.items():
-            if node_id not in node_ids:
-                # Warning rather than hard failure, as stale nodes can happen
-                pass
             if not isinstance(prop_dict, dict):
                 errors.append(f"Overrides for node '{node_id}' must be a dictionary of property paths")
+                continue
+            node = node_map.get(str(node_id))
+            props = node.get("properties") if isinstance(node, dict) and isinstance(node.get("properties"), dict) else {}
+            chain_by_id = {
+                str(m.get("id")): m
+                for m in (props.get("chain") or [])
+                if isinstance(m, dict) and m.get("id") is not None
+            }
+            for prop_path, value in prop_dict.items():
+                if not isinstance(prop_path, str):
+                    continue
+                parts = prop_path.split(".")
+                if len(parts) == 4 and parts[0] == "chain" and parts[2] == "params":
+                    mod_id, param_key = parts[1], parts[3]
+                    mod = chain_by_id.get(mod_id)
+                    mod_type = str(mod.get("type") or "") if isinstance(mod, dict) else ""
+                    err = validate_chain_param_value(
+                        mod_type, mod_id, param_key, value, node_label=str(node_id)
+                    )
+                    if err:
+                        errors.append(err)
 
     return len(errors) == 0, errors

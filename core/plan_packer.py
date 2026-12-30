@@ -58,6 +58,7 @@ from ermes.py.compiler import (
     compile_canonical_graph_to_audio_node_model,
     compile_workspace_to_audio_node_model,
     resolve_node_cut_window,
+    validate_chain_param_value,
 )
 
 
@@ -295,6 +296,13 @@ def _chain_to_bus_gains(chain: Optional[List[Dict[str, Any]]], top_gain_db: Opti
         if not enabled or mod_type != "gain":
             continue
 
+        for p_key, p_val in params.items():
+            err = validate_chain_param_value(
+                mod_type, str(mod.get("id") or ""), str(p_key), p_val, node_label=str(mod.get("id") or "gain")
+            )
+            if err:
+                raise ValueError(err)
+
         if _is_fixed_pre_gain(mod):
             if params.get("gain_db") is not None:
                 db = float(params["gain_db"])
@@ -342,6 +350,13 @@ def _pack_chain_stages(
         if proc_id == SIN_PROC_NONE:
             continue
         mod_params = mod.get("params") or {}
+        if isinstance(mod_params, dict):
+            for p_key, p_val in mod_params.items():
+                err = validate_chain_param_value(
+                    mod_type, str(mod.get("id") or ""), str(p_key), p_val, node_label=f"bus:{bus_id}"
+                )
+                if err:
+                    raise ValueError(err)
         params_list = pack_processor_params(mod_type, mod_params)
         resource_source_id = 0
         resource_filepath: Optional[str] = None
@@ -1028,6 +1043,16 @@ def pack_canonical_graph(
         if not resolved_fp or not os.path.isfile(resolved_fp):
             continue
 
+        start_beat = float(props.get("start_beat") or 0.0)
+        start_frame = int(round(start_beat * (60.0 / bpm) * plan.sample_rate))
+        timeline_start_sec = float(start_frame) / float(plan.sample_rate)
+        needs_stretch = _needs_offline_stretch(props, bpm)
+        eff_sample_rate = (
+            _effective_stretch_params(props, bpm)[1]
+            if needs_stretch
+            else _varispeed_rate(props, bpm)
+        )
+
         sample_props_for_cut = dict(props)
         sample_props_for_cut["filepath"] = resolved_fp
         s_cut_start_sec, s_cut_end_sec, s_clip_origin_sec, _ = resolve_node_cut_window(
@@ -1044,6 +1069,8 @@ def pack_canonical_graph(
             cut_start_sec=s_cut_start_sec,
             cut_end_sec=s_cut_end_sec,
             clip_origin_sec=s_clip_origin_sec,
+            timeline_start_sec=timeline_start_sec,
+            eff_rate=eff_sample_rate,
             seed=props.get("seed") if props.get("seed") is not None else settings.get("field_seed", 42),
             node_label=nid,
         )
@@ -1106,7 +1133,7 @@ def pack_canonical_graph(
             bus_by_id[target_bid].crop_start = crop_start
             bus_by_id[target_bid].crop_end = crop_end
 
-        if _needs_offline_stretch(props, bpm):
+        if needs_stretch:
             cooked_audio, cooked_hash = _cook_stretched_sample(
                 resolved_fp,
                 props,
@@ -1137,14 +1164,12 @@ def pack_canonical_graph(
                 force_ram=False,  # auto: RAM < 30s, lock-free disk stream >= 30s (8GB safe!)
                 apply_layer_gains=(layer_idx is None),
             ))
-            rate = _varispeed_rate(props, bpm)
+            rate = eff_sample_rate
             clip_s0, clip_s1 = crop_start, crop_end
             flags = SIN_CLIP_LIVE_CROP_BOUND | SIN_CLIP_LIVE_RATE_BOUND
             if is_repeat:
                 flags |= SIN_CLIP_LOOP_SOURCE
 
-        start_beat = float(props.get("start_beat") or 0.0)
-        start_frame = int(round(start_beat * (60.0 / bpm) * plan.sample_rate))
         clip_len_frames = 0
         if is_repeat and plan.explicit_duration_sec > 0.0:
             clip_len_frames = max(0, int(round(plan.explicit_duration_sec * plan.sample_rate)) - start_frame)
@@ -1458,9 +1483,35 @@ def pack_audio_object(root_obj: Any, system: System) -> SinRenderPlan:
         raw_nid = getattr(obj, "node_id", None)
         node_key = str(raw_nid) if raw_nid is not None else f"bus_{bid}"
         pre_db, vol, post_db, muted = _chain_to_bus_gains(getattr(obj, "chain", None))
+        raw_gain_autos = getattr(obj, "gain_automations", None)
+        auto_eff_rate = 1.0
+        if raw_gain_autos and str(getattr(obj, "node_type", "") or "").lower() == "sample":
+            eff_target_bpm = float(getattr(obj, "target_bpm", None) or bpm)
+            slots = getattr(obj, "slots", None) or []
+            active_slot = int(getattr(obj, "active_slot", 0) or 0)
+            slot_cfg = slots[active_slot] if (0 <= active_slot < len(slots) and isinstance(slots[active_slot], dict)) else {}
+            props_like = {
+                "repeat": slot_cfg.get("repeat") if slot_cfg.get("repeat") is not None else getattr(obj, "repeat", None),
+                "warp": slot_cfg.get("warp") if slot_cfg.get("warp") is not None else getattr(obj, "warp", None),
+                "stretch_mode": getattr(obj, "stretch_mode", "time_stretch"),
+                "stretch_factor": slot_cfg.get("time_stretch") if slot_cfg.get("time_stretch") is not None else getattr(obj, "stretch_factor", 1.0),
+                "stretch_algorithm": getattr(obj, "stretch_algorithm", "rubberband"),
+                "transpose": slot_cfg.get("pitch_shift") if slot_cfg.get("pitch_shift") is not None else getattr(obj, "transpose", 0.0),
+                "cents": getattr(obj, "cents", 0.0),
+                "original_bpm": slot_cfg.get("original_bpm") if slot_cfg.get("original_bpm") is not None else getattr(obj, "original_bpm", None),
+                "target_bpm": eff_target_bpm,
+                "sample_type": getattr(obj, "sample_type", "loop"),
+                "key_match_mode": getattr(obj, "key_match_mode", "off"),
+                "key_match_algorithm": getattr(obj, "key_match_algorithm", "nearest"),
+            }
+            if _needs_offline_stretch(props_like, eff_target_bpm):
+                auto_eff_rate = _effective_stretch_params(props_like, eff_target_bpm)[1]
+            else:
+                auto_eff_rate = _varispeed_rate(props_like, eff_target_bpm)
         packed_autos, unity_targets = _pack_precompiled_gain_automations(
-            getattr(obj, "gain_automations", None),
+            raw_gain_autos,
             timeline_start_sec=float(start_frame_offset) / float(sr),
+            eff_rate=auto_eff_rate,
         )
         if SIN_AUTO_PRE_GAIN in unity_targets:
             pre_db = 0.0

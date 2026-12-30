@@ -34,7 +34,7 @@
           "source": {
             "type": "playlist",
             "id": 8,
-            "name": "ronald \u00b7 switch \u00b7 dark-loop-F#m"
+            "name": "ronald · switch · dark-loop-F#m"
           },
           "canonical_id": "bn-mel-pool",
           "node_type": "asset_filter",
@@ -432,7 +432,7 @@
           "source": {
             "type": "playlist",
             "id": 8,
-            "name": "ronald \u00b7 switch \u00b7 dark-loop-F#m"
+            "name": "ronald · switch · dark-loop-F#m"
           },
           "canonical_id": "bn-mel-hi-pool",
           "node_type": "asset_filter",
@@ -830,7 +830,7 @@
           "source": {
             "type": "playlist",
             "id": 3,
-            "name": "ronald \u00b7 switch \u00b7 808"
+            "name": "ronald · switch · 808"
           },
           "canonical_id": "bn-808-pool",
           "node_type": "asset_filter",
@@ -1388,7 +1388,7 @@
           "source": {
             "type": "playlist",
             "id": 4,
-            "name": "ronald \u00b7 switch \u00b7 kick"
+            "name": "ronald · switch · kick"
           },
           "canonical_id": "bn-kick-pool",
           "node_type": "asset_filter",
@@ -1940,7 +1940,7 @@
           "source": {
             "type": "playlist",
             "id": 5,
-            "name": "ronald \u00b7 switch \u00b7 snare-clap"
+            "name": "ronald · switch · snare-clap"
           },
           "canonical_id": "bn-snare-pool",
           "node_type": "asset_filter",
@@ -2332,7 +2332,7 @@
           "source": {
             "type": "playlist",
             "id": 6,
-            "name": "ronald \u00b7 switch \u00b7 hats"
+            "name": "ronald · switch · hats"
           },
           "canonical_id": "bn-hat-pool",
           "node_type": "asset_filter",
@@ -2725,7 +2725,7 @@
           "source": {
             "type": "playlist",
             "id": 6,
-            "name": "ronald \u00b7 switch \u00b7 hats"
+            "name": "ronald · switch · hats"
           },
           "canonical_id": "bn-hat-roll-pool",
           "node_type": "asset_filter",
@@ -3532,5 +3532,3487 @@
       }
     },
     "version": 0.4
+  },
+  "snapshots_state": {
+    "base_graph": {
+      "format": "sin-graph",
+      "version": 1,
+      "settings": {
+        "bpm": 144,
+        "total_bars": 72,
+        "key": "F#m"
+      },
+      "output": "master",
+      "nodes": [
+        {
+          "id": "bn-mel-pool",
+          "type": "asset_filter",
+          "properties": {
+            "node_name": "Benny Melody Pool",
+            "selected_items": [],
+            "playbackMode": "Random",
+            "refresh_mode": "global",
+            "output_type": "asset_path",
+            "source": {
+              "type": "playlist",
+              "id": 8,
+              "name": "ronald · switch · dark-loop-F#m"
+            }
+          }
+        },
+        {
+          "id": "bn-mel-src",
+          "type": "sample",
+          "properties": {
+            "node_name": "Benny Melody Main",
+            "sample_type": "one_shot",
+            "crop_start": 0.0,
+            "crop_end": 1.0,
+            "transpose": 0,
+            "chain": [
+              {
+                "id": "bn-mel-src_pre",
+                "type": "gain",
+                "name": "Pre Gain",
+                "enabled": true,
+                "fixed": true,
+                "params": {
+                  "gain": 0.4217,
+                  "gain_db": -7.5
+                }
+              },
+              {
+                "id": "bn-mel-src_post",
+                "type": "gain",
+                "name": "Post Gain",
+                "enabled": true,
+                "fixed": true,
+                "params": {
+                  "gain": 1.0,
+                  "gain_db": 0.0
+                }
+              }
+            ],
+            "key_match_mode": "follow",
+            "field_operators": {
+              "crop_start": "<0.0 0.25 0.5 0.75>",
+              "crop_end": "<0.35 0.6 0.85 1.0>"
+            },
+            "pool_query": ""
+          }
+        },
+        {
+          "id": "bn-mel-seq",
+          "type": "sequence",
+          "properties": {
+            "node_name": "Benny Melody Seq",
+            "sample_slot": "0",
+            "step_length": 1.0,
+            "total_bars": 4,
+            "play_mode": "gate",
+            "seed": "201",
+            "sequence": [
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0
+            ],
+            "step_parameters": [
+              {
+                "probability": 1,
+                "offset": 0.0,
+                "velocity": 0.85,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.95
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.95
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.95
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.95
+              },
+              {
+                "probability": 1,
+                "offset": 0.0,
+                "velocity": 0.85,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.95
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.95
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.95
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.95
+              },
+              {
+                "probability": 1,
+                "offset": 0.0,
+                "velocity": 0.85,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.95
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.95
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.95
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.95
+              },
+              {
+                "probability": 1,
+                "offset": 0.0,
+                "velocity": 0.85,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.95
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.95
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.95
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.95
+              }
+            ],
+            "release": 0.2
+          }
+        },
+        {
+          "id": "bn-mel-arr",
+          "type": "arrangement",
+          "properties": {
+            "node_name": "Benny Melody Arr",
+            "quant": "auto",
+            "quant_anchor": "start",
+            "total_bars": 72,
+            "section_points": [
+              16,
+              32,
+              48,
+              64
+            ],
+            "section_probability": [
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "section_quant": [
+              "auto",
+              "auto",
+              "auto",
+              "auto",
+              "auto"
+            ],
+            "section_quant_anchor": [
+              "start",
+              "start",
+              "start",
+              "start",
+              "start"
+            ]
+          }
+        },
+        {
+          "id": "bn-mel-hi-pool",
+          "type": "asset_filter",
+          "properties": {
+            "node_name": "Benny Hook Lift Pool",
+            "selected_items": [],
+            "playbackMode": "Random",
+            "refresh_mode": "global",
+            "output_type": "asset_path",
+            "source": {
+              "type": "playlist",
+              "id": 8,
+              "name": "ronald · switch · dark-loop-F#m"
+            }
+          }
+        },
+        {
+          "id": "bn-mel-hi-src",
+          "type": "sample",
+          "properties": {
+            "node_name": "Benny Hook Lift",
+            "sample_type": "one_shot",
+            "crop_start": 0.0,
+            "crop_end": 0.5,
+            "transpose": 12,
+            "chain": [
+              {
+                "id": "bn-mel-hi-src_pre",
+                "type": "gain",
+                "name": "Pre Gain",
+                "enabled": true,
+                "fixed": true,
+                "params": {
+                  "gain": 0.2661,
+                  "gain_db": -11.5
+                }
+              },
+              {
+                "id": "bn-mel-hi-src_post",
+                "type": "gain",
+                "name": "Post Gain",
+                "enabled": true,
+                "fixed": true,
+                "params": {
+                  "gain": 1.0,
+                  "gain_db": 0.0
+                }
+              }
+            ],
+            "key_match_mode": "follow",
+            "field_operators": {
+              "crop_start": "<0.0 0.5>",
+              "crop_end": "<0.4 0.9>"
+            },
+            "pool_query": ""
+          }
+        },
+        {
+          "id": "bn-mel-hi-seq",
+          "type": "sequence",
+          "properties": {
+            "node_name": "Benny Hook Lift Seq",
+            "sample_slot": "0",
+            "step_length": 1.0,
+            "total_bars": 4,
+            "play_mode": "gate",
+            "seed": "202",
+            "sequence": [
+              1,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "step_parameters": [
+              {
+                "probability": 1,
+                "offset": 0.0,
+                "velocity": 0.75,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.85
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.85
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.85
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.85
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.85
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.85
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.85
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.85
+              },
+              {
+                "probability": 1,
+                "offset": 0.0,
+                "velocity": 0.75,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.85
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.85
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.85
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.85
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.85
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.85
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.85
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.85
+              }
+            ],
+            "release": 0.25
+          }
+        },
+        {
+          "id": "bn-mel-hi-arr",
+          "type": "arrangement",
+          "properties": {
+            "node_name": "Benny Hook Lift Arr",
+            "quant": "auto",
+            "quant_anchor": "start",
+            "total_bars": 72,
+            "section_points": [
+              16,
+              32,
+              48,
+              64
+            ],
+            "section_probability": [
+              1,
+              0,
+              1,
+              0,
+              0
+            ],
+            "section_quant": [
+              "auto",
+              "auto",
+              "auto",
+              "auto",
+              "auto"
+            ],
+            "section_quant_anchor": [
+              "start",
+              "start",
+              "start",
+              "start",
+              "start"
+            ]
+          }
+        },
+        {
+          "id": "bn-808-pool",
+          "type": "asset_filter",
+          "properties": {
+            "node_name": "Benny 808 Pool",
+            "selected_items": [],
+            "playbackMode": "Random",
+            "refresh_mode": "global",
+            "output_type": "asset_path",
+            "source": {
+              "type": "playlist",
+              "id": 3,
+              "name": "ronald · switch · 808"
+            }
+          }
+        },
+        {
+          "id": "bn-808-src",
+          "type": "sample",
+          "properties": {
+            "node_name": "Benny Trap 808",
+            "sample_type": "one_shot",
+            "crop_start": 0,
+            "crop_end": 1.0,
+            "transpose": 0,
+            "chain": [
+              {
+                "id": "bn-808-src_pre",
+                "type": "gain",
+                "name": "Pre Gain",
+                "enabled": true,
+                "fixed": true,
+                "params": {
+                  "gain": 0.5957,
+                  "gain_db": -4.5
+                }
+              },
+              {
+                "id": "bn-808-src_post",
+                "type": "gain",
+                "name": "Post Gain",
+                "enabled": true,
+                "fixed": true,
+                "params": {
+                  "gain": 1.0,
+                  "gain_db": 0.0
+                }
+              }
+            ],
+            "key_match_mode": "follow",
+            "key_match_algorithm": "nearest",
+            "field_operators": {
+              "transpose": "<0 0 0 7 0 0 3 0>"
+            },
+            "pool_query": ""
+          }
+        },
+        {
+          "id": "bn-808-seq",
+          "type": "sequence",
+          "properties": {
+            "node_name": "Benny 808 Seq",
+            "sample_slot": "0",
+            "step_length": 0.25,
+            "total_bars": 2,
+            "play_mode": "gate",
+            "seed": "203",
+            "sequence": [
+              1,
+              0,
+              0,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              1,
+              0
+            ],
+            "step_parameters": [
+              {
+                "probability": 1,
+                "offset": 0.0,
+                "velocity": 0.9,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.85
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.85
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.85
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.85
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.85
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.85
+              },
+              {
+                "probability": 1,
+                "offset": 0.0,
+                "velocity": 0.9,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.85
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.85
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.85
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.85
+              },
+              {
+                "probability": 1,
+                "offset": 0.0,
+                "velocity": 0.9,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.85
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.85
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.85
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.85
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.85
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.85
+              },
+              {
+                "probability": 1,
+                "offset": 0.0,
+                "velocity": 0.9,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.85
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.85
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.85
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.85
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.85
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.85
+              },
+              {
+                "probability": 1,
+                "offset": 0.0,
+                "velocity": 0.9,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.85
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.85
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.85
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.85
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.85
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.85
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.85
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.85
+              },
+              {
+                "probability": 1,
+                "offset": 0.0,
+                "velocity": 0.9,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.85
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.85
+              }
+            ],
+            "release": 0.1
+          }
+        },
+        {
+          "id": "bn-808-arr",
+          "type": "arrangement",
+          "properties": {
+            "node_name": "Benny 808 Arr",
+            "quant": "auto",
+            "quant_anchor": "start",
+            "total_bars": 72,
+            "section_points": [
+              16,
+              32,
+              48,
+              64
+            ],
+            "section_probability": [
+              1,
+              1,
+              1,
+              1,
+              0
+            ],
+            "section_quant": [
+              "auto",
+              "auto",
+              "auto",
+              "auto",
+              "auto"
+            ],
+            "section_quant_anchor": [
+              "start",
+              "start",
+              "start",
+              "start",
+              "start"
+            ]
+          }
+        },
+        {
+          "id": "bn-kick-pool",
+          "type": "asset_filter",
+          "properties": {
+            "node_name": "Benny Kick Pool",
+            "selected_items": [],
+            "playbackMode": "Random",
+            "refresh_mode": "global",
+            "output_type": "asset_path",
+            "source": {
+              "type": "playlist",
+              "id": 4,
+              "name": "ronald · switch · kick"
+            }
+          }
+        },
+        {
+          "id": "bn-kick-src",
+          "type": "sample",
+          "properties": {
+            "node_name": "Benny Trap Kick",
+            "sample_type": "one_shot",
+            "crop_start": 0,
+            "crop_end": 1.0,
+            "transpose": 0,
+            "chain": [
+              {
+                "id": "bn-kick-src_pre",
+                "type": "gain",
+                "name": "Pre Gain",
+                "enabled": true,
+                "fixed": true,
+                "params": {
+                  "gain": 0.5957,
+                  "gain_db": -4.5
+                }
+              },
+              {
+                "id": "bn-kick-src_post",
+                "type": "gain",
+                "name": "Post Gain",
+                "enabled": true,
+                "fixed": true,
+                "params": {
+                  "gain": 1.0,
+                  "gain_db": 0.0
+                }
+              }
+            ],
+            "pool_query": ""
+          }
+        },
+        {
+          "id": "bn-kick-seq",
+          "type": "sequence",
+          "properties": {
+            "node_name": "Benny Kick Seq",
+            "sample_slot": "0",
+            "step_length": 0.25,
+            "total_bars": 2,
+            "play_mode": "trigger",
+            "seed": "204",
+            "sequence": [
+              1,
+              0,
+              0,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "step_parameters": [
+              {
+                "probability": 1,
+                "offset": 0.0,
+                "velocity": 0.9,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 1,
+                "offset": 0.0,
+                "velocity": 0.9,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 1,
+                "offset": 0.0,
+                "velocity": 0.9,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 1,
+                "offset": 0.0,
+                "velocity": 0.9,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 1,
+                "offset": 0.0,
+                "velocity": 0.9,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              }
+            ]
+          }
+        },
+        {
+          "id": "bn-kick-arr",
+          "type": "arrangement",
+          "properties": {
+            "node_name": "Benny Kick Arr",
+            "quant": "auto",
+            "quant_anchor": "start",
+            "total_bars": 72,
+            "section_points": [
+              16,
+              32,
+              48,
+              64
+            ],
+            "section_probability": [
+              1,
+              1,
+              1,
+              1,
+              0
+            ],
+            "section_quant": [
+              "auto",
+              "auto",
+              "auto",
+              "auto",
+              "auto"
+            ],
+            "section_quant_anchor": [
+              "start",
+              "start",
+              "start",
+              "start",
+              "start"
+            ]
+          }
+        },
+        {
+          "id": "bn-snare-pool",
+          "type": "asset_filter",
+          "properties": {
+            "node_name": "Benny Snare Pool",
+            "selected_items": [],
+            "playbackMode": "Random",
+            "refresh_mode": "global",
+            "output_type": "asset_path",
+            "source": {
+              "type": "playlist",
+              "id": 5,
+              "name": "ronald · switch · snare-clap"
+            }
+          }
+        },
+        {
+          "id": "bn-snare-src",
+          "type": "sample",
+          "properties": {
+            "node_name": "Benny Trap Snare",
+            "sample_type": "one_shot",
+            "crop_start": 0,
+            "crop_end": 1.0,
+            "transpose": 0,
+            "chain": [
+              {
+                "id": "bn-snare-src_pre",
+                "type": "gain",
+                "name": "Pre Gain",
+                "enabled": true,
+                "fixed": true,
+                "params": {
+                  "gain": 0.5309,
+                  "gain_db": -5.5
+                }
+              },
+              {
+                "id": "bn-snare-src_post",
+                "type": "gain",
+                "name": "Post Gain",
+                "enabled": true,
+                "fixed": true,
+                "params": {
+                  "gain": 1.0,
+                  "gain_db": 0.0
+                }
+              }
+            ],
+            "pool_query": ""
+          }
+        },
+        {
+          "id": "bn-snare-seq",
+          "type": "sequence",
+          "properties": {
+            "node_name": "Benny Snare Seq",
+            "sample_slot": "0",
+            "step_length": 0.25,
+            "total_bars": 1,
+            "play_mode": "trigger",
+            "seed": "205",
+            "sequence": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "step_parameters": [
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 1,
+                "offset": 0.0,
+                "velocity": 0.88,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              }
+            ]
+          }
+        },
+        {
+          "id": "bn-snare-arr",
+          "type": "arrangement",
+          "properties": {
+            "node_name": "Benny Snare Arr",
+            "quant": "auto",
+            "quant_anchor": "start",
+            "total_bars": 72,
+            "section_points": [
+              16,
+              32,
+              48,
+              64
+            ],
+            "section_probability": [
+              1,
+              1,
+              1,
+              1,
+              0
+            ],
+            "section_quant": [
+              "auto",
+              "auto",
+              "auto",
+              "auto",
+              "auto"
+            ],
+            "section_quant_anchor": [
+              "start",
+              "start",
+              "start",
+              "start",
+              "start"
+            ]
+          }
+        },
+        {
+          "id": "bn-hat-pool",
+          "type": "asset_filter",
+          "properties": {
+            "node_name": "Benny Hat Pool",
+            "selected_items": [],
+            "playbackMode": "Random",
+            "refresh_mode": "global",
+            "output_type": "asset_path",
+            "source": {
+              "type": "playlist",
+              "id": 6,
+              "name": "ronald · switch · hats"
+            }
+          }
+        },
+        {
+          "id": "bn-hat-src",
+          "type": "sample",
+          "properties": {
+            "node_name": "Benny Trap Hat",
+            "sample_type": "one_shot",
+            "crop_start": 0,
+            "crop_end": 1.0,
+            "transpose": 0,
+            "chain": [
+              {
+                "id": "bn-hat-src_pre",
+                "type": "gain",
+                "name": "Pre Gain",
+                "enabled": true,
+                "fixed": true,
+                "params": {
+                  "gain": 0.3548,
+                  "gain_db": -9.0
+                }
+              },
+              {
+                "id": "bn-hat-src_post",
+                "type": "gain",
+                "name": "Post Gain",
+                "enabled": true,
+                "fixed": true,
+                "params": {
+                  "gain": 1.0,
+                  "gain_db": 0.0
+                }
+              }
+            ],
+            "pool_query": ""
+          }
+        },
+        {
+          "id": "bn-hat-seq",
+          "type": "sequence",
+          "properties": {
+            "node_name": "Benny Hat Seq",
+            "sample_slot": "0",
+            "step_length": 0.25,
+            "total_bars": 1,
+            "play_mode": "gate",
+            "seed": "206",
+            "sequence": [
+              1,
+              0,
+              1,
+              0,
+              1,
+              0,
+              1,
+              0,
+              1,
+              0,
+              1,
+              0,
+              1,
+              0,
+              1,
+              0
+            ],
+            "step_parameters": [
+              {
+                "probability": 1,
+                "offset": 0.0,
+                "velocity": 0.72,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.55
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.55
+              },
+              {
+                "probability": 1,
+                "offset": 0.0,
+                "velocity": 0.72,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.55
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.55
+              },
+              {
+                "probability": 1,
+                "offset": 0.0,
+                "velocity": 0.72,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.55
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.55
+              },
+              {
+                "probability": 1,
+                "offset": 0.0,
+                "velocity": 0.72,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.55
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.55
+              },
+              {
+                "probability": 1,
+                "offset": 0.0,
+                "velocity": 0.72,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.55
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.55
+              },
+              {
+                "probability": 1,
+                "offset": 0.0,
+                "velocity": 0.72,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.55
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.55
+              },
+              {
+                "probability": 1,
+                "offset": 0.0,
+                "velocity": 0.72,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.55
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.55
+              },
+              {
+                "probability": 1,
+                "offset": 0.0,
+                "velocity": 0.72,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.55
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.55
+              }
+            ],
+            "release": 0.03
+          }
+        },
+        {
+          "id": "bn-hat-arr",
+          "type": "arrangement",
+          "properties": {
+            "node_name": "Benny Hat Arr",
+            "quant": "auto",
+            "quant_anchor": "start",
+            "total_bars": 72,
+            "section_points": [
+              16,
+              32,
+              48,
+              64
+            ],
+            "section_probability": [
+              1,
+              1,
+              1,
+              1,
+              0
+            ],
+            "section_quant": [
+              "auto",
+              "auto",
+              "auto",
+              "auto",
+              "auto"
+            ],
+            "section_quant_anchor": [
+              "start",
+              "start",
+              "start",
+              "start",
+              "start"
+            ]
+          }
+        },
+        {
+          "id": "bn-hat-roll-pool",
+          "type": "asset_filter",
+          "properties": {
+            "node_name": "Benny Hat Roll Pool",
+            "selected_items": [],
+            "playbackMode": "Random",
+            "refresh_mode": "global",
+            "output_type": "asset_path",
+            "source": {
+              "type": "playlist",
+              "id": 6,
+              "name": "ronald · switch · hats"
+            }
+          }
+        },
+        {
+          "id": "bn-hat-roll-src",
+          "type": "sample",
+          "properties": {
+            "node_name": "Benny Hat Rolls",
+            "sample_type": "one_shot",
+            "crop_start": 0,
+            "crop_end": 1.0,
+            "transpose": 0,
+            "chain": [
+              {
+                "id": "bn-hat-roll-src_pre",
+                "type": "gain",
+                "name": "Pre Gain",
+                "enabled": true,
+                "fixed": true,
+                "params": {
+                  "gain": 0.335,
+                  "gain_db": -9.5
+                }
+              },
+              {
+                "id": "bn-hat-roll-src_post",
+                "type": "gain",
+                "name": "Post Gain",
+                "enabled": true,
+                "fixed": true,
+                "params": {
+                  "gain": 1.0,
+                  "gain_db": 0.0
+                }
+              }
+            ],
+            "field_operators": {
+              "cents": "<-12..12>"
+            },
+            "pool_query": ""
+          }
+        },
+        {
+          "id": "bn-hat-roll-seq",
+          "type": "sequence",
+          "properties": {
+            "node_name": "Benny Hat Roll Seq",
+            "sample_slot": "0",
+            "step_length": 0.25,
+            "total_bars": 1,
+            "play_mode": "gate",
+            "seed": "207",
+            "sequence": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              1,
+              1
+            ],
+            "step_parameters": [
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 1,
+                "offset": 0.0,
+                "velocity": 0.75,
+                "subdivisions": 3,
+                "subdivision_enabled": true,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 1,
+                "offset": 0.0,
+                "velocity": 0.75,
+                "subdivisions": 4,
+                "subdivision_enabled": true,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 0,
+                "offset": 0.0,
+                "velocity": 0,
+                "subdivisions": 1,
+                "subdivision_enabled": false,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 1,
+                "offset": 0.0,
+                "velocity": 0.75,
+                "subdivisions": 2,
+                "subdivision_enabled": true,
+                "sample_start": 0,
+                "gate_length": 0.5
+              },
+              {
+                "probability": 1,
+                "offset": 0.0,
+                "velocity": 0.75,
+                "subdivisions": 3,
+                "subdivision_enabled": true,
+                "sample_start": 0,
+                "gate_length": 0.5
+              }
+            ],
+            "release": 0.025
+          }
+        },
+        {
+          "id": "bn-hat-roll-arr",
+          "type": "arrangement",
+          "properties": {
+            "node_name": "Benny Hat Roll Arr",
+            "quant": "auto",
+            "quant_anchor": "start",
+            "total_bars": 72,
+            "section_points": [
+              16,
+              32,
+              48,
+              64
+            ],
+            "section_probability": [
+              1,
+              0,
+              1,
+              0,
+              0
+            ],
+            "section_quant": [
+              "auto",
+              "auto",
+              "auto",
+              "auto",
+              "auto"
+            ],
+            "section_quant_anchor": [
+              "start",
+              "start",
+              "start",
+              "start",
+              "start"
+            ]
+          }
+        },
+        {
+          "id": "bn-mel-bus",
+          "type": "track",
+          "properties": {
+            "node_name": "Melody Bus",
+            "mix_mode": "sum"
+          }
+        },
+        {
+          "id": "bn-bass-bus",
+          "type": "track",
+          "properties": {
+            "node_name": "808 Bass Bus",
+            "mix_mode": "sum"
+          }
+        },
+        {
+          "id": "bn-drum-bus",
+          "type": "track",
+          "properties": {
+            "node_name": "Drum Bus",
+            "mix_mode": "sum"
+          }
+        },
+        {
+          "id": "master",
+          "type": "track",
+          "properties": {
+            "node_name": "Master Output",
+            "mix_mode": "sum",
+            "gain": -5.0
+          }
+        }
+      ],
+      "connections": [
+        {
+          "from": "bn-mel-src",
+          "to": "bn-mel-seq",
+          "type": "audio"
+        },
+        {
+          "from": "bn-mel-seq",
+          "to": "bn-mel-arr",
+          "type": "audio"
+        },
+        {
+          "from": "bn-mel-arr",
+          "to": "bn-mel-bus",
+          "type": "audio"
+        },
+        {
+          "from": "bn-mel-hi-src",
+          "to": "bn-mel-hi-seq",
+          "type": "audio"
+        },
+        {
+          "from": "bn-mel-hi-seq",
+          "to": "bn-mel-hi-arr",
+          "type": "audio"
+        },
+        {
+          "from": "bn-mel-hi-arr",
+          "to": "bn-mel-bus",
+          "type": "audio"
+        },
+        {
+          "from": "bn-808-src",
+          "to": "bn-808-seq",
+          "type": "audio"
+        },
+        {
+          "from": "bn-808-seq",
+          "to": "bn-808-arr",
+          "type": "audio"
+        },
+        {
+          "from": "bn-808-arr",
+          "to": "bn-bass-bus",
+          "type": "audio"
+        },
+        {
+          "from": "bn-kick-src",
+          "to": "bn-kick-seq",
+          "type": "audio"
+        },
+        {
+          "from": "bn-kick-seq",
+          "to": "bn-kick-arr",
+          "type": "audio"
+        },
+        {
+          "from": "bn-kick-arr",
+          "to": "bn-drum-bus",
+          "type": "audio"
+        },
+        {
+          "from": "bn-snare-src",
+          "to": "bn-snare-seq",
+          "type": "audio"
+        },
+        {
+          "from": "bn-snare-seq",
+          "to": "bn-snare-arr",
+          "type": "audio"
+        },
+        {
+          "from": "bn-snare-arr",
+          "to": "bn-drum-bus",
+          "type": "audio"
+        },
+        {
+          "from": "bn-hat-src",
+          "to": "bn-hat-seq",
+          "type": "audio"
+        },
+        {
+          "from": "bn-hat-seq",
+          "to": "bn-hat-arr",
+          "type": "audio"
+        },
+        {
+          "from": "bn-hat-arr",
+          "to": "bn-drum-bus",
+          "type": "audio"
+        },
+        {
+          "from": "bn-hat-roll-src",
+          "to": "bn-hat-roll-seq",
+          "type": "audio"
+        },
+        {
+          "from": "bn-hat-roll-seq",
+          "to": "bn-hat-roll-arr",
+          "type": "audio"
+        },
+        {
+          "from": "bn-hat-roll-arr",
+          "to": "bn-drum-bus",
+          "type": "audio"
+        },
+        {
+          "from": "bn-mel-bus",
+          "to": "master",
+          "type": "audio"
+        },
+        {
+          "from": "bn-bass-bus",
+          "to": "master",
+          "type": "audio"
+        },
+        {
+          "from": "bn-drum-bus",
+          "to": "master",
+          "type": "audio"
+        }
+      ],
+      "attachments": [
+        {
+          "owner": "bn-mel-src",
+          "modifier": "bn-mel-pool",
+          "type": "asset_pool"
+        },
+        {
+          "owner": "bn-mel-hi-src",
+          "modifier": "bn-mel-hi-pool",
+          "type": "asset_pool"
+        },
+        {
+          "owner": "bn-808-src",
+          "modifier": "bn-808-pool",
+          "type": "asset_pool"
+        },
+        {
+          "owner": "bn-kick-src",
+          "modifier": "bn-kick-pool",
+          "type": "asset_pool"
+        },
+        {
+          "owner": "bn-snare-src",
+          "modifier": "bn-snare-pool",
+          "type": "asset_pool"
+        },
+        {
+          "owner": "bn-hat-src",
+          "modifier": "bn-hat-pool",
+          "type": "asset_pool"
+        },
+        {
+          "owner": "bn-hat-roll-src",
+          "modifier": "bn-hat-roll-pool",
+          "type": "asset_pool"
+        }
+      ]
+    },
+    "snapshots": [
+      {
+        "format": "sin-snapshot",
+        "version": 1,
+        "id": "benny-pressure",
+        "label": "PRESSURE",
+        "root": "master",
+        "overrides": {
+          "master": {
+            "seed": 1
+          },
+          "bn-mel-src": {
+            "library_item_id": 13302,
+            "filepath": "C:\\web-projects\\sin\\assets\\vaults\\packs\\Chaos Hip Hop Melodies (BETA)\\Dark\\Cymatics - Paranoia - 144 BPM F# Min.wav",
+            "key": "F#min",
+            "original_bpm": 144,
+            "seed": 700417
+          },
+          "bn-mel-hi-src": {
+            "library_item_id": 13302,
+            "filepath": "C:\\web-projects\\sin\\assets\\vaults\\packs\\Chaos Hip Hop Melodies (BETA)\\Dark\\Cymatics - Paranoia - 144 BPM F# Min.wav",
+            "key": "F#min",
+            "original_bpm": 144,
+            "seed": 334387
+          },
+          "bn-808-src": {
+            "library_item_id": 2898,
+            "filepath": "C:\\web-projects\\sin\\assets\\vaults\\packs\\!Mike Zara's Stash\\808s\\MZ 808 [Analog].wav",
+            "key": "C",
+            "seed": 638078,
+            "field_operators.transpose": "<0 0 12 7 0 0 3 -2>",
+            "chain.bn-808-src_pre.params.gain_db": -3.5,
+            "chain.bn-808-src_pre.params.gain": 0.6683
+          },
+          "bn-kick-src": {
+            "library_item_id": 3534,
+            "filepath": "C:\\web-projects\\sin\\assets\\vaults\\packs\\!Mike Zara's Stash\\Kicks\\MZ Kick [A1].wav",
+            "seed": 256103,
+            "chain.bn-kick-src_pre.params.gain_db": -4.0,
+            "chain.bn-kick-src_pre.params.gain": 0.631
+          },
+          "bn-snare-src": {
+            "library_item_id": 3851,
+            "filepath": "C:\\web-projects\\sin\\assets\\vaults\\packs\\!Mike Zara's Stash\\Snares\\Common Snares\\MZ Snare [1499].wav",
+            "seed": 696165
+          },
+          "bn-hat-src": {
+            "library_item_id": 8362,
+            "filepath": "C:\\web-projects\\sin\\assets\\vaults\\packs\\Glitch With Friends_2\\Glitch With Friends- Samples Vol. 2\\Drums\\Hats and Percussion\\CLAUDE - Hat01.wav",
+            "seed": 535609
+          },
+          "bn-hat-roll-src": {
+            "library_item_id": 3432,
+            "filepath": "C:\\web-projects\\sin\\assets\\vaults\\packs\\!Mike Zara's Stash\\Hi Hats\\MZ Hi Hat [2020].wav",
+            "seed": 520553,
+            "chain.bn-hat-roll-src_pre.params.gain_db": -8.5,
+            "chain.bn-hat-roll-src_pre.params.gain": 0.3758
+          },
+          "bn-hat-roll-arr": {
+            "total_bars": 72,
+            "section_points": [
+              16,
+              32,
+              48,
+              64
+            ],
+            "section_probability": [
+              1,
+              0.65,
+              1,
+              0.65,
+              0
+            ],
+            "section_quant": [
+              "auto",
+              "bar",
+              "auto",
+              "bar",
+              "auto"
+            ],
+            "section_quant_anchor": [
+              "start",
+              "start",
+              "start",
+              "start",
+              "start"
+            ]
+          }
+        },
+        "meta": {
+          "playlists": {
+            "bn-mel-pool": {
+              "playlist_id": 8,
+              "playlist_name": "ronald · switch · dark-loop-F#m",
+              "item_ids": [
+                13302,
+                14272,
+                13300,
+                13315,
+                13352,
+                13305,
+                13330,
+                13294,
+                13322,
+                13337,
+                13345,
+                13341,
+                14231,
+                12840,
+                10206,
+                14253,
+                14213,
+                13290,
+                14264,
+                7959,
+                10200,
+                13509
+              ]
+            },
+            "bn-mel-hi-pool": {
+              "playlist_id": 8,
+              "playlist_name": "ronald · switch · dark-loop-F#m",
+              "item_ids": [
+                13302,
+                14272,
+                13300,
+                13315,
+                13352,
+                13305,
+                13330,
+                13294,
+                13322,
+                13337,
+                13345,
+                13341,
+                14231,
+                12840,
+                10206,
+                14253,
+                14213,
+                13290,
+                14264,
+                7959,
+                10200,
+                13509
+              ]
+            },
+            "bn-808-pool": {
+              "playlist_id": 3,
+              "playlist_name": "ronald · switch · 808",
+              "item_ids": [
+                2081,
+                2072,
+                2894,
+                11140,
+                11214,
+                11053,
+                9620,
+                13360,
+                7288,
+                2073,
+                2895,
+                11141,
+                11054,
+                13361,
+                2074,
+                2896,
+                11143,
+                11055,
+                2897,
+                2075,
+                2898,
+                11132
+              ]
+            },
+            "bn-kick-pool": {
+              "playlist_id": 4,
+              "playlist_name": "ronald · switch · kick",
+              "item_ids": [
+                13375,
+                13377,
+                13376,
+                3532,
+                2487,
+                2720,
+                11262,
+                8729,
+                13467,
+                1452,
+                352,
+                10248,
+                10570,
+                10130,
+                10218,
+                3533,
+                13468,
+                1453,
+                353,
+                2488,
+                3534,
+                7557
+              ]
+            },
+            "bn-snare-pool": {
+              "playlist_id": 5,
+              "playlist_name": "ronald · switch · snare-clap",
+              "item_ids": [
+                13388,
+                13391,
+                3096,
+                13389,
+                3218,
+                3097,
+                3927,
+                3851,
+                4003,
+                2718,
+                2632,
+                2403,
+                11528,
+                7623,
+                3098,
+                13390,
+                7624,
+                13396,
+                1312,
+                127,
+                2186,
+                3099
+              ]
+            },
+            "bn-hat-pool": {
+              "playlist_id": 6,
+              "playlist_name": "ronald · switch · hats",
+              "item_ids": [
+                13371,
+                13372,
+                13374,
+                13373,
+                3431,
+                3633,
+                3781,
+                2333,
+                2613,
+                2278,
+                8362,
+                7483,
+                11237,
+                3432,
+                11221,
+                13586,
+                1731,
+                858,
+                2334,
+                3433,
+                11222,
+                13587
+              ]
+            },
+            "bn-hat-roll-pool": {
+              "playlist_id": 6,
+              "playlist_name": "ronald · switch · hats",
+              "item_ids": [
+                13371,
+                13372,
+                13374,
+                13373,
+                3431,
+                3633,
+                3781,
+                2333,
+                2613,
+                2278,
+                8362,
+                7483,
+                11237,
+                3432,
+                11221,
+                13586,
+                1731,
+                858,
+                2334,
+                3433,
+                11222,
+                13587
+              ]
+            }
+          }
+        }
+      },
+      {
+        "format": "sin-snapshot",
+        "version": 1,
+        "id": "benny-takeover",
+        "label": "TAKEOVER",
+        "root": "master",
+        "overrides": {
+          "master": {
+            "seed": 2
+          },
+          "bn-mel-src": {
+            "library_item_id": 10206,
+            "filepath": "C:\\web-projects\\sin\\assets\\vaults\\packs\\Loopmasters\\Loopmasters_Free_Sample_Pack_Hip_Hop_&_Trap\\DABRO Music - Shaded Trap Vibes\\DMSTV_140_F#m_Sensual_Melodic_Synth_Combi_Loop.wav",
+            "key": "F#min",
+            "original_bpm": 140,
+            "seed": 674960,
+            "chain.bn-mel-src_pre.params.gain_db": -7.0,
+            "chain.bn-mel-src_pre.params.gain": 0.4467
+          },
+          "bn-mel-hi-src": {
+            "library_item_id": 14272,
+            "filepath": "C:\\web-projects\\sin\\assets\\vaults\\packs\\Cymatics-PianoStringLoopsVol1-PianoLoops\\Cymatics - Piano Loop 7 - 140 BPM F#min.wav",
+            "key": "F#min",
+            "original_bpm": 140,
+            "seed": 162182,
+            "chain.bn-mel-hi-src_pre.params.gain_db": -10.0,
+            "chain.bn-mel-hi-src_pre.params.gain": 0.3162
+          },
+          "bn-808-src": {
+            "library_item_id": 2073,
+            "filepath": "C:\\web-projects\\sin\\assets\\vaults\\packs\\artist drumkits\\808-A\\808 (Alien).wav",
+            "key": "A",
+            "seed": 653322,
+            "field_operators.transpose": "<0 0 3 7 0 0 12 7>"
+          },
+          "bn-kick-src": {
+            "library_item_id": 7557,
+            "filepath": "C:\\web-projects\\sin\\assets\\vaults\\packs\\Glitch With Friends_2\\Glitch With Friends- Samples Vol. 1\\Drums\\Kicks\\CLAUDE - kick01.wav",
+            "seed": 806301
+          },
+          "bn-snare-src": {
+            "library_item_id": 2632,
+            "filepath": "C:\\web-projects\\sin\\assets\\vaults\\packs\\artist drumkits\\Percs-A\\Filter Snare (Pursuit of Happiness).wav",
+            "seed": 372537
+          },
+          "bn-hat-src": {
+            "library_item_id": 2278,
+            "filepath": "C:\\web-projects\\sin\\assets\\vaults\\packs\\artist drumkits\\FX-A\\Open Hat (Have Some Love).wav",
+            "seed": 658454
+          },
+          "bn-hat-roll-src": {
+            "library_item_id": 11221,
+            "filepath": "C:\\web-projects\\sin\\assets\\vaults\\packs\\Glitch With Friends_2\\Glitch With Friends Samples Volume III\\Glitch With Friends Samples Volume III\\Drums\\Hats\\Jim Kimchi - lil metallic1.wav",
+            "seed": 929922
+          },
+          "bn-mel-arr": {
+            "total_bars": 72,
+            "section_points": [
+              16,
+              31,
+              32,
+              48,
+              64
+            ],
+            "section_probability": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "section_quant": [
+              "auto",
+              "auto",
+              "auto",
+              "auto",
+              "auto",
+              "auto"
+            ],
+            "section_quant_anchor": [
+              "start",
+              "start",
+              "start",
+              "start",
+              "start",
+              "start"
+            ]
+          },
+          "bn-mel-hi-arr": {
+            "total_bars": 72,
+            "section_points": [
+              16,
+              31,
+              32,
+              48,
+              64
+            ],
+            "section_probability": [
+              1,
+              0,
+              0,
+              1,
+              0,
+              0
+            ],
+            "section_quant": [
+              "auto",
+              "auto",
+              "auto",
+              "auto",
+              "auto",
+              "auto"
+            ],
+            "section_quant_anchor": [
+              "start",
+              "start",
+              "start",
+              "start",
+              "start",
+              "start"
+            ]
+          },
+          "bn-808-arr": {
+            "total_bars": 72,
+            "section_points": [
+              16,
+              31,
+              32,
+              48,
+              64
+            ],
+            "section_probability": [
+              1,
+              1,
+              0,
+              1,
+              1,
+              0
+            ],
+            "section_quant": [
+              "auto",
+              "auto",
+              "auto",
+              "auto",
+              "auto",
+              "auto"
+            ],
+            "section_quant_anchor": [
+              "start",
+              "start",
+              "start",
+              "start",
+              "start",
+              "start"
+            ]
+          },
+          "bn-kick-arr": {
+            "total_bars": 72,
+            "section_points": [
+              16,
+              31,
+              32,
+              48,
+              64
+            ],
+            "section_probability": [
+              1,
+              1,
+              0,
+              1,
+              1,
+              0
+            ],
+            "section_quant": [
+              "auto",
+              "auto",
+              "auto",
+              "auto",
+              "auto",
+              "auto"
+            ],
+            "section_quant_anchor": [
+              "start",
+              "start",
+              "start",
+              "start",
+              "start",
+              "start"
+            ]
+          },
+          "bn-snare-arr": {
+            "total_bars": 72,
+            "section_points": [
+              16,
+              31,
+              32,
+              48,
+              64
+            ],
+            "section_probability": [
+              1,
+              1,
+              0,
+              1,
+              1,
+              0
+            ],
+            "section_quant": [
+              "auto",
+              "auto",
+              "auto",
+              "auto",
+              "auto",
+              "auto"
+            ],
+            "section_quant_anchor": [
+              "start",
+              "start",
+              "start",
+              "start",
+              "start",
+              "start"
+            ]
+          },
+          "bn-hat-arr": {
+            "total_bars": 72,
+            "section_points": [
+              16,
+              31,
+              32,
+              48,
+              64
+            ],
+            "section_probability": [
+              1,
+              1,
+              0,
+              1,
+              1,
+              0
+            ],
+            "section_quant": [
+              "auto",
+              "auto",
+              "auto",
+              "auto",
+              "auto",
+              "auto"
+            ],
+            "section_quant_anchor": [
+              "start",
+              "start",
+              "start",
+              "start",
+              "start",
+              "start"
+            ]
+          },
+          "bn-hat-roll-arr": {
+            "total_bars": 72,
+            "section_points": [
+              16,
+              31,
+              32,
+              48,
+              64
+            ],
+            "section_probability": [
+              1,
+              0,
+              0,
+              1,
+              0,
+              0
+            ],
+            "section_quant": [
+              "auto",
+              "auto",
+              "auto",
+              "auto",
+              "auto",
+              "auto"
+            ],
+            "section_quant_anchor": [
+              "start",
+              "start",
+              "start",
+              "start",
+              "start",
+              "start"
+            ]
+          }
+        },
+        "meta": {
+          "playlists": {
+            "bn-mel-pool": {
+              "playlist_id": 8,
+              "playlist_name": "ronald · switch · dark-loop-F#m",
+              "item_ids": [
+                13302,
+                14272,
+                13300,
+                13315,
+                13352,
+                13305,
+                13330,
+                13294,
+                13322,
+                13337,
+                13345,
+                13341,
+                14231,
+                12840,
+                10206,
+                14253,
+                14213,
+                13290,
+                14264,
+                7959,
+                10200,
+                13509
+              ]
+            },
+            "bn-mel-hi-pool": {
+              "playlist_id": 8,
+              "playlist_name": "ronald · switch · dark-loop-F#m",
+              "item_ids": [
+                13302,
+                14272,
+                13300,
+                13315,
+                13352,
+                13305,
+                13330,
+                13294,
+                13322,
+                13337,
+                13345,
+                13341,
+                14231,
+                12840,
+                10206,
+                14253,
+                14213,
+                13290,
+                14264,
+                7959,
+                10200,
+                13509
+              ]
+            },
+            "bn-808-pool": {
+              "playlist_id": 3,
+              "playlist_name": "ronald · switch · 808",
+              "item_ids": [
+                2081,
+                2072,
+                2894,
+                11140,
+                11214,
+                11053,
+                9620,
+                13360,
+                7288,
+                2073,
+                2895,
+                11141,
+                11054,
+                13361,
+                2074,
+                2896,
+                11143,
+                11055,
+                2897,
+                2075,
+                2898,
+                11132
+              ]
+            },
+            "bn-kick-pool": {
+              "playlist_id": 4,
+              "playlist_name": "ronald · switch · kick",
+              "item_ids": [
+                13375,
+                13377,
+                13376,
+                3532,
+                2487,
+                2720,
+                11262,
+                8729,
+                13467,
+                1452,
+                352,
+                10248,
+                10570,
+                10130,
+                10218,
+                3533,
+                13468,
+                1453,
+                353,
+                2488,
+                3534,
+                7557
+              ]
+            },
+            "bn-snare-pool": {
+              "playlist_id": 5,
+              "playlist_name": "ronald · switch · snare-clap",
+              "item_ids": [
+                13388,
+                13391,
+                3096,
+                13389,
+                3218,
+                3097,
+                3927,
+                3851,
+                4003,
+                2718,
+                2632,
+                2403,
+                11528,
+                7623,
+                3098,
+                13390,
+                7624,
+                13396,
+                1312,
+                127,
+                2186,
+                3099
+              ]
+            },
+            "bn-hat-pool": {
+              "playlist_id": 6,
+              "playlist_name": "ronald · switch · hats",
+              "item_ids": [
+                13371,
+                13372,
+                13374,
+                13373,
+                3431,
+                3633,
+                3781,
+                2333,
+                2613,
+                2278,
+                8362,
+                7483,
+                11237,
+                3432,
+                11221,
+                13586,
+                1731,
+                858,
+                2334,
+                3433,
+                11222,
+                13587
+              ]
+            },
+            "bn-hat-roll-pool": {
+              "playlist_id": 6,
+              "playlist_name": "ronald · switch · hats",
+              "item_ids": [
+                13371,
+                13372,
+                13374,
+                13373,
+                3431,
+                3633,
+                3781,
+                2333,
+                2613,
+                2278,
+                8362,
+                7483,
+                11237,
+                3432,
+                11221,
+                13586,
+                1731,
+                858,
+                2334,
+                3433,
+                11222,
+                13587
+              ]
+            }
+          }
+        }
+      },
+      {
+        "format": "sin-snapshot",
+        "version": 1,
+        "id": "benny-no-days-off",
+        "label": "NO DAYS OFF",
+        "root": "master",
+        "overrides": {
+          "master": {
+            "seed": 7
+          },
+          "bn-mel-src": {
+            "library_item_id": 14272,
+            "filepath": "C:\\web-projects\\sin\\assets\\vaults\\packs\\Cymatics-PianoStringLoopsVol1-PianoLoops\\Cymatics - Piano Loop 7 - 140 BPM F#min.wav",
+            "key": "F#min",
+            "original_bpm": 140,
+            "seed": 440221,
+            "chain.bn-mel-src_pre.params.gain_db": -9.0,
+            "chain.bn-mel-src_pre.params.gain": 0.3548
+          },
+          "bn-mel-hi-src": {
+            "library_item_id": 14272,
+            "filepath": "C:\\web-projects\\sin\\assets\\vaults\\packs\\Cymatics-PianoStringLoopsVol1-PianoLoops\\Cymatics - Piano Loop 7 - 140 BPM F#min.wav",
+            "key": "F#min",
+            "original_bpm": 140,
+            "seed": 291351,
+            "chain.bn-mel-hi-src_pre.params.gain_db": -12.0,
+            "chain.bn-mel-hi-src_pre.params.gain": 0.2512
+          },
+          "bn-808-src": {
+            "library_item_id": 2075,
+            "filepath": "C:\\web-projects\\sin\\assets\\vaults\\packs\\artist drumkits\\808-A\\808 (Ambjaay - Uno).wav",
+            "key": "A",
+            "seed": 733957,
+            "field_operators.transpose": "<0 0 0 0 7 0 0 0>"
+          },
+          "bn-kick-src": {
+            "library_item_id": 8729,
+            "filepath": "C:\\web-projects\\sin\\assets\\vaults\\packs\\Glitch With Friends_2\\Glitch With Friends- Samples Vol. 2\\Drums\\Kicks\\PO 32\\oddlogic - PO-32 Kick 1 #10.wav",
+            "seed": 373450,
+            "chain.bn-kick-src_pre.params.gain_db": -5.5,
+            "chain.bn-kick-src_pre.params.gain": 0.5309
+          },
+          "bn-snare-src": {
+            "library_item_id": 13388,
+            "filepath": "C:\\web-projects\\sin\\assets\\vaults\\packs\\Drums That Knock Vol.1 (DECAP)\\Snares + Claps + Rimshots\\Pisht Snare.wav",
+            "seed": 128040
+          },
+          "bn-hat-src": {
+            "library_item_id": 3633,
+            "filepath": "C:\\web-projects\\sin\\assets\\vaults\\packs\\!Mike Zara's Stash\\Open Hats\\MZ Open Hat [1400].wav",
+            "seed": 363862
+          },
+          "bn-hat-roll-src": {
+            "library_item_id": 13373,
+            "filepath": "C:\\web-projects\\sin\\assets\\vaults\\packs\\Drums That Knock Vol.1 (DECAP)\\Hihats\\ND Hihat Roll.wav",
+            "seed": 11621,
+            "chain.bn-hat-roll-src_pre.params.gain_db": -10.5,
+            "chain.bn-hat-roll-src_pre.params.gain": 0.2985
+          },
+          "bn-hat-roll-arr": {
+            "total_bars": 72,
+            "section_points": [
+              16,
+              32,
+              48,
+              64
+            ],
+            "section_probability": [
+              0.75,
+              0,
+              0.75,
+              0,
+              0
+            ],
+            "section_quant": [
+              "auto",
+              "auto",
+              "auto",
+              "auto",
+              "auto"
+            ],
+            "section_quant_anchor": [
+              "start",
+              "start",
+              "start",
+              "start",
+              "start"
+            ]
+          }
+        },
+        "meta": {
+          "playlists": {
+            "bn-mel-pool": {
+              "playlist_id": 8,
+              "playlist_name": "ronald · switch · dark-loop-F#m",
+              "item_ids": [
+                13302,
+                14272,
+                13300,
+                13315,
+                13352,
+                13305,
+                13330,
+                13294,
+                13322,
+                13337,
+                13345,
+                13341,
+                14231,
+                12840,
+                10206,
+                14253,
+                14213,
+                13290,
+                14264,
+                7959,
+                10200,
+                13509
+              ]
+            },
+            "bn-mel-hi-pool": {
+              "playlist_id": 8,
+              "playlist_name": "ronald · switch · dark-loop-F#m",
+              "item_ids": [
+                13302,
+                14272,
+                13300,
+                13315,
+                13352,
+                13305,
+                13330,
+                13294,
+                13322,
+                13337,
+                13345,
+                13341,
+                14231,
+                12840,
+                10206,
+                14253,
+                14213,
+                13290,
+                14264,
+                7959,
+                10200,
+                13509
+              ]
+            },
+            "bn-808-pool": {
+              "playlist_id": 3,
+              "playlist_name": "ronald · switch · 808",
+              "item_ids": [
+                2081,
+                2072,
+                2894,
+                11140,
+                11214,
+                11053,
+                9620,
+                13360,
+                7288,
+                2073,
+                2895,
+                11141,
+                11054,
+                13361,
+                2074,
+                2896,
+                11143,
+                11055,
+                2897,
+                2075,
+                2898,
+                11132
+              ]
+            },
+            "bn-kick-pool": {
+              "playlist_id": 4,
+              "playlist_name": "ronald · switch · kick",
+              "item_ids": [
+                13375,
+                13377,
+                13376,
+                3532,
+                2487,
+                2720,
+                11262,
+                8729,
+                13467,
+                1452,
+                352,
+                10248,
+                10570,
+                10130,
+                10218,
+                3533,
+                13468,
+                1453,
+                353,
+                2488,
+                3534,
+                7557
+              ]
+            },
+            "bn-snare-pool": {
+              "playlist_id": 5,
+              "playlist_name": "ronald · switch · snare-clap",
+              "item_ids": [
+                13388,
+                13391,
+                3096,
+                13389,
+                3218,
+                3097,
+                3927,
+                3851,
+                4003,
+                2718,
+                2632,
+                2403,
+                11528,
+                7623,
+                3098,
+                13390,
+                7624,
+                13396,
+                1312,
+                127,
+                2186,
+                3099
+              ]
+            },
+            "bn-hat-pool": {
+              "playlist_id": 6,
+              "playlist_name": "ronald · switch · hats",
+              "item_ids": [
+                13371,
+                13372,
+                13374,
+                13373,
+                3431,
+                3633,
+                3781,
+                2333,
+                2613,
+                2278,
+                8362,
+                7483,
+                11237,
+                3432,
+                11221,
+                13586,
+                1731,
+                858,
+                2334,
+                3433,
+                11222,
+                13587
+              ]
+            },
+            "bn-hat-roll-pool": {
+              "playlist_id": 6,
+              "playlist_name": "ronald · switch · hats",
+              "item_ids": [
+                13371,
+                13372,
+                13374,
+                13373,
+                3431,
+                3633,
+                3781,
+                2333,
+                2613,
+                2278,
+                8362,
+                7483,
+                11237,
+                3432,
+                11221,
+                13586,
+                1731,
+                858,
+                2334,
+                3433,
+                11222,
+                13587
+              ]
+            }
+          }
+        }
+      }
+    ],
+    "active_snapshot_id": null
   }
 }

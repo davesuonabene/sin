@@ -91,30 +91,98 @@ const SHARED_UI_BASE_KEYS = new Set([
     'visualization_type',
 ]);
 
-const SNAPSHOT_SCALAR_KEYS = new Set([
-    'crop_start',
-    'crop_end',
-    'playback_rate',
-    'volume',
-    'pan',
-    'gain',
-    'pitch',
-    'bpm',
-    'target_bpm',
-    'original_bpm',
-    'total_bars',
-    'repeat',
-    'warp',
-    'stretch_mode',
-    'seed',
-    'sample_slot',
-    'section_slots',
-    'muted',
-    'solo',
-    'fade_in',
-    'fade_out',
-    'reverse',
+const NON_SNAPSHOT_OVERRIDE_KEYS = new Set([
+    ...SHARED_UI_BASE_KEYS,
+    'canonical_id',
+    'node_type',
+    'node_name',
+    'role',
+    'parentId',
+    'asset_modifier_id',
+    'modifier_kind',
+    'output_type',
+    'is_main_preview',
+    'selected_items',
+    'source',
+    'collapsed',
+    'collapsed_step_modifiers',
+    'collapsedDotMode',
+    'pinned',
+    'selected',
+    'pos',
+    'size',
+    'bgcolor',
+    'boxcolor',
+    'waveform_info_open',
+    'waveform_snap_enabled',
+    'export_directory',
+    'export_root',
+    'export_subfolder',
+    'export_pattern',
+    'export_overwrite_mode',
+    'key_proposal',
+    'original_bpm_proposal',
+    'key_is_local_override',
+    'original_bpm_is_local_override',
+    'field_units',
+    'field_static_values',
+    'field_dynamic_expressions',
+    'field_dynamic_enabled',
+    'trigger_count',
+    'seed_salt',
+    'locked_pool_seed',
+    'locked_random_seed',
+    'locked_field_seed',
+    'chain',
+    'field_operators',
 ]);
+
+const NON_CAPTURE_OVERRIDE_KEYS = new Set([
+    ...NON_SNAPSHOT_OVERRIDE_KEYS,
+    'output_value',
+    'output_item_id',
+    'output_bpm',
+    'output_key',
+    'duration_seconds',
+]);
+
+const SAMPLE_FLAG_PAIRS = [
+    ['repeat', 'sample_type', 'loop', 'one_shot'],
+    ['warp', 'stretch_mode', 'time_stretch', 'pitch_shift'],
+] as const;
+
+const nodeDefaultsCache = new WeakMap<Function, Record<string, any>>();
+
+function getNodeDefaultProperties(ln: any): Record<string, any> {
+    const ctor = ln?.constructor;
+    if (typeof ctor !== 'function' || ctor === Object) return {};
+    const cached = nodeDefaultsCache.get(ctor);
+    if (cached) return cached;
+    const defaults: Record<string, any> = {};
+    if (Array.isArray(ctor.fields)) {
+        for (const f of ctor.fields) {
+            if (f && f.key && f.default !== undefined) {
+                defaults[f.key] = deepClone(f.default);
+            }
+        }
+    }
+    try {
+        const inst = new ctor();
+        if (inst?.properties && typeof inst.properties === 'object') {
+            for (const [k, v] of Object.entries(inst.properties)) {
+                if (v !== undefined) defaults[k] = deepClone(v);
+            }
+        }
+    } catch {
+        // Ignore constructors that require browser globals; field defaults still apply.
+    }
+    nodeDefaultsCache.set(ctor, defaults);
+    return defaults;
+}
+
+function isAbsoluteOrPortablePath(raw: string): boolean {
+    return /^([a-zA-Z]:[\\/]|\/|\\\\|volume:\/\/|vault:\/\/)/i.test(raw);
+}
 
 function deepClone<T>(value: T): T {
     return JSON.parse(JSON.stringify(value));
@@ -257,6 +325,7 @@ export class SnapshotController {
         activeSnapshotId: string | null;
     } | null = null;
     private isApplying: boolean = false;
+    private lastProjectedOverrideKeys = new Map<string, Set<string>>();
     private listeners = new Set<(state: SnapshotControllerState) => void>();
     private readonly callbacks: SnapshotControllerCallbacks;
 
@@ -496,6 +565,7 @@ export class SnapshotController {
 
         this.ensureLiteGraphCanonicalIds(liteGraph);
         this.syncLayoutFromLiteGraph(liteGraph, { silent: true, seedMissingOnly: true });
+        this.lastProjectedOverrideKeys.clear();
         this.captureBaseline();
         this.dirty = false;
         this.lastError = null;
@@ -533,9 +603,13 @@ export class SnapshotController {
             this.activeSnapshotId = null;
         }
 
+        this.lastProjectedOverrideKeys.clear();
         this.captureBaseline();
         this.dirty = false;
         this.lastError = null;
+        if (this.activeSnapshotId) {
+            this.applyEffectiveToLiteGraph(liteGraph, { resetTimelineZoom: true, snapshotChanged: true, hydrating: true });
+        }
         this.emit();
     }
 
@@ -633,6 +707,28 @@ export class SnapshotController {
         return true;
     }
 
+    private resolveCanonicalFilepath(rawPath: string, itemIdHint?: unknown): string {
+        if (!rawPath || isAbsoluteOrPortablePath(rawPath)) {
+            return rawPath;
+        }
+        const normStr = rawPath.replace(/\\/g, '/');
+        const cleanedHint = (itemIdHint != null && !String(itemIdHint).startsWith('ext:')) ? String(itemIdHint) : '';
+        const layers: any[] = Array.isArray(this.gaiaSession?.layers) ? this.gaiaSession.layers : [];
+        const matchedLayer = layers.find((layer: any) => {
+            if (!layer || typeof layer !== 'object') return false;
+            if (cleanedHint && layer.item_id != null && String(layer.item_id) === cleanedHint) return true;
+            if (typeof layer.filepath === 'string' && layer.filepath.replace(/\\/g, '/') === normStr) return true;
+            return false;
+        });
+        if (matchedLayer?.absolute_path) {
+            return String(matchedLayer.absolute_path);
+        }
+        if (this.projectRoot) {
+            return `${this.projectRoot.replace(/[\\/]+$/, '')}/${normStr.replace(/^\/+/, '')}`;
+        }
+        return rawPath;
+    }
+
     /**
      * Applies `applySnapshot(baseGraph, activeSnapshot)` in-place onto live LiteGraph nodes,
      * preserving UI-only state (`expanded`, `viewMode`, absolute filepaths, Dockview panels).
@@ -649,7 +745,35 @@ export class SnapshotController {
             if (cn && cn.id) effNodeMap.set(String(cn.id), cn);
         }
 
+        // Collect all top-level keys overridden by any snapshot (or previously projected)
+        // so switching back to Base or another snapshot cleanly restores absent keys.
+        const touchedKeysByNode = new Map<string, Set<string>>();
+        const addTouched = (nodeId: string, key: string) => {
+            if (!key || NON_SNAPSHOT_OVERRIDE_KEYS.has(key) || key.startsWith('chain.') || key.startsWith('field_operators.')) return;
+            let set = touchedKeysByNode.get(nodeId);
+            if (!set) {
+                set = new Set<string>();
+                touchedKeysByNode.set(nodeId, set);
+            }
+            set.add(key);
+        };
+        for (const snap of this.snapshots) {
+            if (!snap?.overrides || typeof snap.overrides !== 'object') continue;
+            for (const [nodeId, nodeOv] of Object.entries(snap.overrides)) {
+                if (!nodeOv || typeof nodeOv !== 'object') continue;
+                for (const rawKey of Object.keys(nodeOv)) {
+                    addTouched(String(nodeId), rawKey);
+                }
+            }
+        }
+        for (const [nodeId, prevKeys] of this.lastProjectedOverrideKeys.entries()) {
+            for (const k of prevKeys) {
+                addTouched(nodeId, k);
+            }
+        }
+
         const liteNodes: any[] = Array.isArray(liteGraph._nodes) ? liteGraph._nodes : [];
+        const nextProjectedKeys = new Map<string, Set<string>>();
         this.isApplying = true;
         try {
             for (const ln of liteNodes) {
@@ -657,6 +781,12 @@ export class SnapshotController {
                 if (!cid) continue;
                 const cn = effNodeMap.get(cid);
                 if (!cn || !cn.properties) continue;
+                if (!ln.properties || typeof ln.properties !== 'object') ln.properties = {};
+
+                const prevFilepath = String(ln.properties.filepath || '');
+                const prevSlotPaths = Array.isArray(ln.properties.slots)
+                    ? ln.properties.slots.map((s: any) => String(s?.filepath || ''))
+                    : [];
 
                 if (opts.restoreLayout) {
                     if (isValidPositionTuple(cn.position) && ln.pos) {
@@ -723,21 +853,76 @@ export class SnapshotController {
                     }
                 }
 
-                // 2. Update scalar overridable properties (crop_start, crop_end, etc.)
-                for (const key of SNAPSHOT_SCALAR_KEYS) {
-                    if (key in cn.properties) {
-                        const val = cn.properties[key];
-                        if (!valuesRoughlyEqual(ln.properties[key], val)) {
-                            ln.properties[key] = deepClone(val);
-                            if (typeof ln.onPropertyChanged === 'function') {
-                                ln.onPropertyChanged(key, ln.properties[key]);
-                            }
-                        }
-                    } else if (key === 'crop_start' && ln.type === 'Audio/Sample' && ln.properties.crop_start !== 0) {
-                        ln.properties.crop_start = 0;
-                    } else if (key === 'crop_end' && ln.type === 'Audio/Sample' && ln.properties.crop_end !== 1) {
-                        ln.properties.crop_end = 1;
+                // 2. Project all canonical overridable properties (excluding UI/topology/special keys)
+                const itemIdHint = cn.properties.asset_ref ?? cn.properties.library_item_id;
+                const isSampleNode = ln.type === 'Audio/Sample' || ln.properties?.node_type === 'sample' || cn.type === 'sample';
+                const isSequenceNode = ln.type === 'Audio/Sequence' || ln.properties?.node_type === 'sequence' || cn.type === 'sequence';
+                const nodeDefaults = getNodeDefaultProperties(ln);
+                const setProp = (key: string, nextVal: any) => {
+                    if (!valuesRoughlyEqual(ln.properties[key], nextVal)) {
+                        ln.properties[key] = nextVal;
+                        ln.onPropertyChanged?.(key, nextVal);
                     }
+                };
+
+                for (const [key, rawVal] of Object.entries(cn.properties)) {
+                    if (NON_SNAPSHOT_OVERRIDE_KEYS.has(key) || rawVal === undefined) continue;
+                    let nextVal: any;
+                    if (key === 'filepath') {
+                        nextVal = this.resolveCanonicalFilepath(String(rawVal ?? ''), itemIdHint);
+                    } else if (key === 'slots' && Array.isArray(rawVal)) {
+                        nextVal = deepClone(rawVal).map((slot: any) => {
+                            if (slot && typeof slot === 'object' && typeof slot.filepath === 'string' && slot.filepath.trim()) {
+                                slot.filepath = this.resolveCanonicalFilepath(slot.filepath, slot.library_item_id ?? itemIdHint);
+                            }
+                            return slot;
+                        });
+                    } else {
+                        nextVal = deepClone(rawVal);
+                    }
+                    setProp(key, nextVal);
+                }
+
+                // Restore/remove any key touched by a snapshot that is absent from the target effective node
+                const touchedKeys = touchedKeysByNode.get(cid);
+                if (touchedKeys) {
+                    for (const key of touchedKeys) {
+                        if (key in cn.properties) continue;
+                        if (key === 'slots') {
+                            ln.properties.active_slot = 0;
+                            if ('activeSlotIndex' in ln) ln.activeSlotIndex = 0;
+                            if ('selectedSlotIndices' in ln) ln.selectedSlotIndices = [0];
+                            delete ln.properties.slots;
+                            ln.onPropertyChanged?.('slots', undefined);
+                        } else if (key in nodeDefaults) {
+                            setProp(key, deepClone(nodeDefaults[key]));
+                        } else if (key in ln.properties) {
+                            delete ln.properties[key];
+                            ln.onPropertyChanged?.(key, undefined);
+                        }
+                    }
+                }
+
+                // Keep paired SampleNode flags coherent (repeat/sample_type, warp/stretch_mode)
+                if (isSampleNode) {
+                    for (const [boolKey, strKey, trueVal, falseVal] of SAMPLE_FLAG_PAIRS) {
+                        const hasBool = boolKey in cn.properties;
+                        const hasStr = strKey in cn.properties;
+                        const touched = Boolean(touchedKeys && (touchedKeys.has(boolKey) || touchedKeys.has(strKey)));
+                        if (hasStr && !hasBool) {
+                            setProp(boolKey, String(cn.properties[strKey]).toLowerCase() === trueVal);
+                        } else if (hasBool && !hasStr) {
+                            setProp(strKey, ln.properties[boolKey] ? trueVal : falseVal);
+                        } else if (!hasBool && !hasStr && touched) {
+                            const defBool = boolKey in nodeDefaults
+                                ? Boolean(nodeDefaults[boolKey])
+                                : String(nodeDefaults[strKey] ?? falseVal).toLowerCase() === trueVal;
+                            setProp(boolKey, defBool);
+                            setProp(strKey, defBool ? trueVal : falseVal);
+                        }
+                    }
+                    if (!('crop_start' in cn.properties) && ln.properties.crop_start !== 0) ln.properties.crop_start = 0;
+                    if (!('crop_end' in cn.properties) && ln.properties.crop_end !== 1) ln.properties.crop_end = 1;
                 }
 
                 // 2b. Hydrate read-only `field_operators` overrides from canonical effective node (snapshot-scoped)
@@ -750,13 +935,129 @@ export class SnapshotController {
                     delete ln.properties.field_operators;
                 }
 
-                // 3. Keep SampleNode active slot crop fields synced with top-level properties
-                if (ln.type === 'Audio/Sample' && Array.isArray(ln.properties?.slots)) {
-                    const activeSlotIdx = Math.max(0, Number(ln.properties.active_slot ?? 0) || 0);
-                    const slot = ln.properties.slots[activeSlotIdx];
-                    if (slot && typeof slot === 'object') {
-                        if (ln.properties.crop_start !== undefined) slot.crop_start = ln.properties.crop_start;
-                        if (ln.properties.crop_end !== undefined) slot.crop_end = ln.properties.crop_end;
+                // Record active snapshot's overridden keys for restoration on subsequent switches
+                const nodeOv = activeSnap?.overrides?.[cid];
+                if (nodeOv && typeof nodeOv === 'object') {
+                    const projKeys = new Set<string>();
+                    for (const rawKey of Object.keys(nodeOv)) {
+                        if (!NON_SNAPSHOT_OVERRIDE_KEYS.has(rawKey) && !rawKey.startsWith('chain.') && !rawKey.startsWith('field_operators.')) {
+                            projKeys.add(rawKey);
+                        }
+                    }
+                    if (projKeys.size > 0) {
+                        nextProjectedKeys.set(cid, projKeys);
+                    }
+                }
+
+                // 3. Keep SampleNode/SequenceNode slots[] & top-level properties synchronized, invalidate stale caches, and pin snapshot assets
+                if (isSampleNode || isSequenceNode) {
+                    const hasSlotsOverride = Boolean(nodeOv && 'slots' in nodeOv);
+                    const slotsArr = Array.isArray(ln.properties.slots) ? ln.properties.slots : null;
+                    const activeIdx = Math.min(
+                        Math.max(0, Number(ln.properties.active_slot ?? 0) || 0),
+                        Math.max(0, (slotsArr?.length || 1) - 1)
+                    );
+                    ln.properties.active_slot = activeIdx;
+                    if ('activeSlotIndex' in ln) ln.activeSlotIndex = activeIdx;
+                    if ('selectedSlotIndices' in ln) ln.selectedSlotIndices = [activeIdx];
+
+                    const activeSlot = slotsArr && slotsArr[activeIdx] && typeof slotsArr[activeIdx] === 'object'
+                        ? slotsArr[activeIdx]
+                        : null;
+                    const declaredSlotKeys = (ln.constructor as any)?.slotPropertyKeys as readonly string[] | undefined;
+                    const slotKeys: string[] = Array.isArray(declaredSlotKeys)
+                        ? declaredSlotKeys.filter(k => !NON_SNAPSHOT_OVERRIDE_KEYS.has(k))
+                        : [...new Set([...(activeSlot ? Object.keys(activeSlot) : []), 'filepath', 'crop_start', 'crop_end'])];
+
+                    if (hasSlotsOverride && activeSlot) {
+                        for (const sKey of slotKeys) {
+                            if (nodeOv && sKey in nodeOv) {
+                                if (ln.properties[sKey] !== undefined) activeSlot[sKey] = deepClone(ln.properties[sKey]);
+                            } else if (activeSlot[sKey] !== undefined) {
+                                ln.properties[sKey] = deepClone(activeSlot[sKey]);
+                            }
+                        }
+                    } else {
+                        if (activeSlot && isSampleNode) {
+                            if (ln.properties.library_item_id == null) delete activeSlot.library_item_id;
+                            if (ln.properties.original_bpm == null) delete activeSlot.original_bpm;
+                            if (ln.properties.duration_seconds == null) delete activeSlot.duration_seconds;
+                        }
+                        if (typeof ln.syncActiveSlotFromProperties === 'function') {
+                            ln.syncActiveSlotFromProperties();
+                        } else if (activeSlot) {
+                            for (const sKey of slotKeys) {
+                                if (sKey in ln.properties && ln.properties[sKey] !== undefined) {
+                                    activeSlot[sKey] = deepClone(ln.properties[sKey]);
+                                } else if (isSampleNode) {
+                                    delete activeSlot[sKey];
+                                }
+                            }
+                        }
+                    }
+
+                    const nextFilepath = String(ln.properties.filepath || '');
+                    if (isSampleNode) {
+                        if (nextFilepath !== prevFilepath && !('duration_seconds' in cn.properties)) {
+                            delete ln.properties.duration_seconds;
+                            if (Array.isArray(ln.properties.slots) && ln.properties.slots[activeIdx]) {
+                                delete ln.properties.slots[activeIdx].duration_seconds;
+                            }
+                        }
+                        const nextSlotPaths = Array.isArray(ln.properties.slots)
+                            ? ln.properties.slots.map((s: any) => String(s?.filepath || ''))
+                            : [];
+                        const slotPathsChanged = nextSlotPaths.length !== prevSlotPaths.length
+                            || nextSlotPaths.some((p: string, i: number) => p !== prevSlotPaths[i]);
+                        if (nextFilepath !== prevFilepath || slotPathsChanged) {
+                            if (typeof ln.invalidateAudioCaches === 'function') {
+                                ln.invalidateAudioCaches();
+                            } else {
+                                if ('audioBuffer' in ln && ln.loadedFilepath !== nextFilepath) ln.audioBuffer = null;
+                                if ('loadedFilepath' in ln && ln.loadedFilepath !== nextFilepath) ln.loadedFilepath = '';
+                                if ('audioPeaks' in ln && ln.loadedPeaksFilepath !== nextFilepath) ln.audioPeaks = null;
+                                if ('loadedPeaksFilepath' in ln && ln.loadedPeaksFilepath !== nextFilepath) ln.loadedPeaksFilepath = '';
+                            }
+                        }
+                    } else if ('_cachedCompositedBuffer' in ln) {
+                        ln._cachedCompositedBuffer = null;
+                    }
+
+                    // Mark snapshot-pinned SampleNode/SequenceNode assets so pool resolution does not overwrite them
+                    const hasSlotAsset = (s: any) => Boolean(s?.filepath)
+                        || (isSequenceNode && Array.isArray(s?.sequence) && s.sequence.length > 0);
+                    const hasSnapshotAssetPin = Boolean(
+                        activeSnap
+                        && nodeOv
+                        && (
+                            ('filepath' in nodeOv && Boolean(nodeOv.filepath))
+                            || (isSequenceNode && 'sequence' in nodeOv && Array.isArray(nodeOv.sequence) && nodeOv.sequence.length > 0)
+                            || ('slots' in nodeOv && Array.isArray(nodeOv.slots) && nodeOv.slots.some(hasSlotAsset))
+                        )
+                    );
+                    ln._snapshotPinnedAsset = hasSnapshotAssetPin;
+
+                    // Keep attached AssetFilterNode output metadata in sync with pin / Base state
+                    const modId = ln.properties.asset_modifier_id;
+                    const modifier = (modId != null && typeof liteGraph.getNodeById === 'function'
+                        ? liteGraph.getNodeById(modId)
+                        : null)
+                        || liteNodes.find((m: any) => m && (m.type === 'Audio/AssetFilter' || m.properties?.node_type === 'asset_filter') && (
+                            (modId != null && String(m.id) === String(modId))
+                            || (ln.id != null && String(m.properties?.parentId) === String(ln.id))
+                        ));
+                    if (modifier?.properties) {
+                        if (hasSnapshotAssetPin && nextFilepath) {
+                            modifier.properties.output_value = nextFilepath;
+                            if (ln.properties.library_item_id != null) modifier.properties.output_item_id = ln.properties.library_item_id;
+                            if (ln.properties.original_bpm != null) modifier.properties.output_bpm = ln.properties.original_bpm;
+                            if (ln.properties.key) modifier.properties.output_key = ln.properties.key;
+                        } else if (!nextFilepath) {
+                            modifier.properties.output_value = '';
+                            delete modifier.properties.output_item_id;
+                            delete modifier.properties.output_bpm;
+                            delete modifier.properties.output_key;
+                        }
                     }
                 }
 
@@ -767,6 +1068,7 @@ export class SnapshotController {
                     }));
                 }
             }
+            this.lastProjectedOverrideKeys = nextProjectedKeys;
         } finally {
             this.isApplying = false;
         }
@@ -824,7 +1126,7 @@ export class SnapshotController {
             return;
         }
 
-        if (!SNAPSHOT_SCALAR_KEYS.has(key)) {
+        if (NON_CAPTURE_OVERRIDE_KEYS.has(key)) {
             return;
         }
 

@@ -410,6 +410,151 @@ console.log(JSON.stringify({{ valid, invalid }}));
             self.assertEqual(first_list[0]["expression"], "0 at(0.2..0.4, -3, 10ms)")
             self.assertGreaterEqual(len(first_list[0]["breakpoints"]), 4)
 
+    @unittest.skipUnless(is_native_engine_available(), "Native libsin_dsp unavailable")
+    def test_region_gain_aligns_to_crop_ratio_when_snapshot_meta_start_sec_differs(self):
+        sr = 10000
+        with tempfile.TemporaryDirectory() as tmp:
+            wav = str(Path(tmp) / "dc.wav")
+            # 4.0 s constant 0.5 stereo
+            sf.write(wav, np.full((sr * 4, 2), 0.5, dtype=np.float32), sr)
+
+            base = _make_bus_graph(wav)
+            # crop_start=0.2505 => exact played origin is 1.0020 s (2 ms after meta.start_sec=1.000)
+            crop_snap = {
+                "format": "sin-snapshot",
+                "version": 1,
+                "id": "long-cut",
+                "meta": {"start_sec": 1.0, "end_sec": 2.0, "crop_start": 0.2505, "crop_end": 0.5005},
+                "overrides": {
+                    "src-1": {"crop_start": 0.2505, "crop_end": 0.5005},
+                    "ch-1": {"field_operators.chain.post_gain_1.gain_db": "0 at(0.2..0.4, -3, 0ms)"},
+                },
+            }
+            monitor_snap = {
+                "format": "sin-snapshot",
+                "version": 1,
+                "id": "long-cut",
+                "meta": {"start_sec": 1.0, "end_sec": 2.0, "crop_start": 0.2505, "crop_end": 0.5005},
+                "overrides": {
+                    "ch-1": {"field_operators.chain.post_gain_1.gain_db": "0 at(0.2..0.4, -3, 0ms)"},
+                },
+            }
+
+            plan_crop = pack_canonical_graph(base, snapshot=crop_snap, sample_rate=sr)
+            auto_crop = plan_crop.serialize_gain_automations()["ch-1"][0]
+            self.assertAlmostEqual(auto_crop["cut_start_sec"], 1.002, places=6)
+            self.assertAlmostEqual(auto_crop["breakpoints"][0]["time_sec"], 0.2, places=6)
+
+            plan_mon = pack_canonical_graph(base, snapshot=monitor_snap, sample_rate=sr)
+            auto_mon = plan_mon.serialize_gain_automations()["ch-1"][0]
+            self.assertAlmostEqual(auto_mon["cut_start_sec"], 1.002, places=6)
+            self.assertAlmostEqual(auto_mon["breakpoints"][0]["source_time_sec"], 1.202, places=6)
+
+            pcm_crop, _ = render_plan_offline(plan_crop, sample_rate=sr)
+            pcm_mon, _ = render_plan_offline(plan_mon, sample_rate=sr)
+            dip_lin = float(10.0 ** (-3.0 / 20.0))
+            # Exact transition at sample 2000 (0.200 s), NOT shifted by 2 ms (20 samples)
+            self.assertAlmostEqual(float(pcm_crop[0, 1995]), 0.5, places=4)
+            self.assertAlmostEqual(float(pcm_crop[0, 2005]), 0.5 * dip_lin, places=4)
+            mon_slice = pcm_mon[:, 10020:20020]
+            # c_float crop_start/crop_end in SinBusDesc ABI can round by <=1 sample at each edge
+            self.assertLessEqual(abs(pcm_crop.shape[1] - mon_slice.shape[1]), 2)
+            cmp_len = min(pcm_crop.shape[1], mon_slice.shape[1])
+            self.assertLess(float(np.max(np.abs(pcm_crop[:, :cmp_len] - mon_slice[:, :cmp_len]))), 1e-5)
+
+    @unittest.skipUnless(is_native_engine_available(), "Native libsin_dsp unavailable")
+    def test_sample_region_gain_respects_start_beat_offset(self):
+        sr = 10000
+        with tempfile.TemporaryDirectory() as tmp:
+            wav = str(Path(tmp) / "dc.wav")
+            # 1.0 s constant 0.5 stereo
+            sf.write(wav, np.full((sr, 2), 0.5, dtype=np.float32), sr)
+
+            g = _make_bus_graph(
+                wav,
+                expr="0 at(0.2..0.4, -3, 0ms)",
+                bpm=120.0,
+                node_scope="sample",
+                field_key_override="chain.post_gain_src_1.gain_db",
+            )
+            src_node = next(n for n in g["nodes"] if n["id"] == "src-1")
+            src_node["properties"]["start_beat"] = 2.0  # 1.0 s offset at 120 BPM
+
+            plan = pack_canonical_graph(g, sample_rate=sr)
+            auto = plan.serialize_gain_automations()["src-1"][0]
+            self.assertAlmostEqual(auto["breakpoints"][0]["time_sec"], 1.2, places=6)
+            self.assertAlmostEqual(auto["breakpoints"][-1]["time_sec"], 1.4, places=6)
+
+            pcm, _ = render_plan_offline(plan, sample_rate=sr)
+            dip_lin = float(10.0 ** (-3.0 / 20.0))
+            # Before dip (1.10 s), inside dip (1.30 s), after dip (1.50 s)
+            self.assertAlmostEqual(float(pcm[0, 11000]), 0.5, places=4)
+            self.assertAlmostEqual(float(pcm[0, 13000]), 0.5 * dip_lin, places=4)
+            self.assertAlmostEqual(float(pcm[0, 15000]), 0.5, places=4)
+
+    def test_numeric_chain_param_validation_rejects_expressions_with_hint(self):
+        from ermes.py.snapshot import validate_snapshot
+
+        with tempfile.TemporaryDirectory() as tmp:
+            wav = str(Path(tmp) / "dc.wav")
+            sf.write(wav, np.full((1000, 2), 0.5, dtype=np.float32), 1000)
+
+            base = _make_bus_graph(wav)
+
+            # 1. Region expression inside chain.post_gain_1.params.gain_db
+            for expr in ("8 at(0.1..0.2, -3)", "0 @(0.1..0.2, -3)"):
+                g_bad = _make_bus_graph(wav)
+                ch = next(n for n in g_bad["nodes"] if n["id"] == "ch-1")
+                ch["properties"]["chain"][-1]["params"]["gain_db"] = expr
+                ok, errs = validate_graph(g_bad)
+                self.assertFalse(ok)
+                self.assertTrue(
+                    any("field_operators.chain.post_gain_1.gain_db" in e for e in errs),
+                    f"Expected hint in {errs}",
+                )
+                with self.assertRaises(ValueError) as ctx:
+                    pack_canonical_graph(g_bad, sample_rate=1000)
+                self.assertIn("field_operators.chain.post_gain_1.gain_db", str(ctx.exception))
+
+                snap_bad = {
+                    "format": "sin-snapshot",
+                    "version": 1,
+                    "id": "bad-expr",
+                    "overrides": {"ch-1": {"chain.post_gain_1.params.gain_db": expr}},
+                }
+                s_ok, s_errs = validate_snapshot(base, snap_bad)
+                self.assertFalse(s_ok)
+                self.assertTrue(
+                    any("field_operators.chain.post_gain_1.gain_db" in e for e in s_errs),
+                    f"Expected hint in {s_errs}",
+                )
+
+            # 2. Expression inside param_eq b2_gain
+            eq_stage = {"id": "eq_1", "type": "param_eq", "enabled": True, "params": {"b2_gain": "<0 3>"}}
+            g_eq = _make_bus_graph(wav, extra_stage=eq_stage)
+            ok_eq, errs_eq = validate_graph(g_eq)
+            self.assertFalse(ok_eq)
+            self.assertTrue(any("field_operators.chain.eq_1.b2_gain" in e for e in errs_eq), f"Got {errs_eq}")
+
+            # 3. Non-expression invalid string fails cleanly
+            g_str = _make_bus_graph(wav)
+            ch_str = next(n for n in g_str["nodes"] if n["id"] == "ch-1")
+            ch_str["properties"]["chain"][-1]["params"]["gain_db"] = "bad"
+            ok_str, errs_str = validate_graph(g_str)
+            self.assertFalse(ok_str)
+            self.assertTrue(any("finite number" in e for e in errs_str), f"Got {errs_str}")
+
+            # 4. Valid numeric params and convolver ir_id/ir_path pass
+            conv_stage = {
+                "id": "conv_1",
+                "type": "convolver",
+                "enabled": True,
+                "params": {"ir_id": "hall_01", "ir_path": "irs/hall.wav", "mix": 25.0, "auto_gain": True},
+            }
+            g_ok = _make_bus_graph(wav, extra_stage=conv_stage)
+            ok_good, errs_good = validate_graph(g_ok)
+            self.assertTrue(ok_good, f"Unexpected errors: {errs_good}")
+
 
 if __name__ == "__main__":
     unittest.main()

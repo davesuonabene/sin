@@ -515,32 +515,39 @@ def resolve_node_cut_window(
 
     cut_start_sec = clip_crop_start_sec
     cut_end_sec = clip_crop_end_sec
+    has_clip_crop = (dur_sec is not None) and (cs > 0.0 or ce < 1.0)
 
-    if isinstance(snapshot_meta, dict):
+    if isinstance(snapshot_meta, dict) and not has_clip_crop:
+        sm_cs = snapshot_meta.get("crop_start")
+        sm_ce = snapshot_meta.get("crop_end")
         sm_start = snapshot_meta.get("start_sec")
         sm_end = snapshot_meta.get("end_sec")
-        if sm_start is not None:
+        used_crop_start = False
+        used_crop_end = False
+        if dur_sec is not None and sm_cs is not None:
+            try:
+                cut_start_sec = max(0.0, min(1.0, float(sm_cs))) * dur_sec
+                used_crop_start = True
+            except (TypeError, ValueError):
+                pass
+        if dur_sec is not None and sm_ce is not None:
+            try:
+                cut_end_sec = max(0.0, min(1.0, float(sm_ce))) * dur_sec
+                used_crop_end = True
+            except (TypeError, ValueError):
+                pass
+        if not used_crop_start and sm_start is not None:
             try:
                 v = float(sm_start)
                 if math.isfinite(v) and v >= 0.0:
                     cut_start_sec = v
             except (TypeError, ValueError):
                 pass
-        if sm_end is not None:
+        if not used_crop_end and sm_end is not None:
             try:
                 v = float(sm_end)
                 if math.isfinite(v) and v >= cut_start_sec:
                     cut_end_sec = v
-            except (TypeError, ValueError):
-                pass
-        if sm_start is None and snapshot_meta.get("crop_start") is not None and dur_sec is not None:
-            try:
-                cut_start_sec = max(0.0, min(1.0, float(snapshot_meta["crop_start"]))) * dur_sec
-            except (TypeError, ValueError):
-                pass
-        if sm_end is None and snapshot_meta.get("crop_end") is not None and dur_sec is not None:
-            try:
-                cut_end_sec = max(0.0, min(1.0, float(snapshot_meta["crop_end"]))) * dur_sec
             except (TypeError, ValueError):
                 pass
 
@@ -597,6 +604,85 @@ def _validate_operator_dict(
     return cleaned or None
 
 
+_STRING_CHAIN_PARAMS = frozenset({"ir_id", "ir_path", "ir_name"})
+
+
+def validate_chain_param_value(
+    mod_type: str,
+    mod_id: str,
+    param_key: str,
+    value: Any,
+    *,
+    node_label: str,
+) -> Optional[str]:
+    """Validate a single `chain.<mod_id>.params.<param_key>` value; return error string or None."""
+    if value is None:
+        return None
+    from core.render_plan import PROCESSOR_MANIFEST
+
+    spec = PROCESSOR_MANIFEST.get(str(mod_type or "").strip().lower())
+    param_def = None
+    if isinstance(spec, dict):
+        for pdef in spec.get("params") or []:
+            if str(pdef.get("key") or "") == param_key:
+                param_def = pdef
+                break
+
+    is_known_numeric = param_def is not None or param_key in ("gain", "gain_db")
+    allow_bool = bool(param_def is not None and str(param_def.get("kind") or "").lower() == "bool")
+
+    if is_known_numeric:
+        if isinstance(value, bool):
+            if allow_bool:
+                return None
+            return (
+                f"Node '{node_label}': chain.{mod_id}.params.{param_key} must be a finite number "
+                f"(got {value!r})."
+            )
+        if isinstance(value, (int, float)):
+            if math.isfinite(float(value)):
+                return None
+            return (
+                f"Node '{node_label}': chain.{mod_id}.params.{param_key} must be a finite number "
+                f"(got {value!r})."
+            )
+        if isinstance(value, str):
+            stripped = value.strip()
+            try:
+                num = float(stripped)
+                if math.isfinite(num):
+                    return None
+            except (TypeError, ValueError):
+                if has_region_selector(stripped) or is_field_operator_expression(stripped):
+                    return (
+                        f"Node '{node_label}': chain.{mod_id}.params.{param_key} does not accept expression "
+                        f"string {value!r}. Hint: keep a numeric fallback in "
+                        f"'chain.{mod_id}.params.{param_key}' and move the expression to "
+                        f"'field_operators.chain.{mod_id}.{param_key}'."
+                    )
+            return (
+                f"Node '{node_label}': chain.{mod_id}.params.{param_key} must be a finite number "
+                f"(got {value!r})."
+            )
+        return (
+            f"Node '{node_label}': chain.{mod_id}.params.{param_key} must be a finite number "
+            f"(got {value!r})."
+        )
+
+    if (
+        param_key not in _STRING_CHAIN_PARAMS
+        and isinstance(value, str)
+        and (has_region_selector(value) or is_field_operator_expression(value))
+    ):
+        return (
+            f"Node '{node_label}': chain.{mod_id}.params.{param_key} does not accept expression "
+            f"string {value!r}. Hint: keep a numeric fallback in "
+            f"'chain.{mod_id}.params.{param_key}' and move the expression to "
+            f"'field_operators.chain.{mod_id}.{param_key}'."
+        )
+    return None
+
+
 def _validate_and_clean_node_props(
     ntype: str,
     props: Dict[str, Any],
@@ -611,8 +697,23 @@ def _validate_and_clean_node_props(
         else:
             raise ValueError(msg)
 
+    raw_chain = props.get("chain") or []
+    for mod in raw_chain:
+        if not isinstance(mod, dict):
+            continue
+        mod_id = str(mod.get("id") or "")
+        mod_type = str(mod.get("type") or "")
+        mod_params = mod.get("params")
+        if isinstance(mod_params, dict):
+            for p_key, p_val in mod_params.items():
+                err = validate_chain_param_value(
+                    mod_type, mod_id, str(p_key), p_val, node_label=node_label
+                )
+                if err:
+                    emit(err)
+
     chain_by_id = {
-        str(m.get("id")): m for m in (props.get("chain") or [])
+        str(m.get("id")): m for m in raw_chain
         if isinstance(m, dict) and m.get("id") is not None
     }
 
@@ -2315,6 +2416,7 @@ def compile_any_to_audio_node_model(
             root_num_id=num_target,
             lead_key_override=key_override,
             _playlists_resolved=True,
+            snapshot_meta=snapshot_meta,
         )
     elif "node_name" in effective_data and ("children" in effective_data or "node_type" in effective_data):
         model = AudioNodeModel(**effective_data)

@@ -58,6 +58,11 @@ export function getNestedProp(properties: Record<string, any> | null | undefined
     }
 
     const parts = path.split('.');
+    if (parts[0] === 'field_operators' && parts.length >= 2) {
+        const ops = properties.field_operators;
+        if (!ops || typeof ops !== 'object') return undefined;
+        return ops[parts.slice(1).join('.')];
+    }
     if (parts[0] === 'chain' && parts.length >= 3) {
         const moduleId = parts[1];
         const chain = Array.isArray(properties.chain) ? properties.chain : [];
@@ -90,6 +95,20 @@ export function setNestedProp(properties: Record<string, any>, path: string, val
     }
 
     const parts = path.split('.');
+    if (parts[0] === 'field_operators' && parts.length >= 2) {
+        const opKey = parts.slice(1).join('.');
+        if (value == null || (typeof value === 'string' && !value.trim())) {
+            if (properties.field_operators && typeof properties.field_operators === 'object') {
+                delete properties.field_operators[opKey];
+            }
+            return;
+        }
+        if (!properties.field_operators || typeof properties.field_operators !== 'object') {
+            properties.field_operators = {};
+        }
+        properties.field_operators[opKey] = value;
+        return;
+    }
     if (parts[0] === 'chain' && parts.length >= 3) {
         const moduleId = parts[1];
         if (!Array.isArray(properties.chain)) {

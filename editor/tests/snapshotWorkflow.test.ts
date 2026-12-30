@@ -3,9 +3,14 @@ import test from 'node:test';
 import {
     SNAPSHOT_FORMAT,
     applySnapshot,
+    getNestedProp,
+    setNestedProp,
     type SinSnapshot,
 } from '../../ermes/ts/snapshot.ts';
 import { SnapshotController } from '../src/state/SnapshotController.ts';
+import { SampleNode } from '../src/nodes/SampleNode.ts';
+import { SequenceNode } from '../src/nodes/SequenceNode.ts';
+import { ArrangementNode } from '../src/nodes/ArrangementNode.ts';
 
 function makeLiveFixture() {
     const baseGraph = {
@@ -431,4 +436,481 @@ test('Float32Array positions, dimensions, hide/show, and topology changes in Sna
     } finally {
         globalThis.fetch = origFetch;
     }
+});
+
+test('Base -> Snap A -> Snap B -> Base projects all sample/sequence/arrangement props, dotted field_operators, syncs slots, and invalidates caches only when filepaths change', () => {
+    const sample = new SampleNode();
+    sample.id = 1;
+    sample.properties = {
+        ...sample.properties,
+        canonical_id: 'sw-mel-a-src',
+        node_type: 'sample',
+        node_name: 'Melody A',
+        filepath: '/base/mel_base.wav',
+        library_item_id: 100,
+        pool_query: '',
+        key: 'Cm',
+        original_bpm: 120,
+        transpose: 0,
+        cents: 0,
+        sample_type: 'one_shot',
+        repeat: false,
+        warp: false,
+        stretch_mode: 'pitch_shift',
+        stretch_factor: 1.0,
+        stretch_algorithm: 'rubberband',
+        crop_start: 0,
+        crop_end: 0.5,
+        active_slot: 0,
+        slots: [{ slot: 0, index: 0, filepath: '/base/mel_base.wav', library_item_id: 100, key: 'Cm', crop_start: 0, crop_end: 0.5 }],
+        field_operators: { crop_start: '<0.0 0.25>' },
+        chain: [
+            { id: 'pre_1', type: 'gain', name: 'Pre Gain', enabled: true, fixed: true, params: { gain_db: 0, gain: 1 } },
+            { id: 'post_1', type: 'gain', name: 'Post Gain', enabled: true, fixed: true, params: { gain_db: 0, gain: 1 } },
+        ],
+    };
+
+    const seq = new SequenceNode();
+    seq.id = 2;
+    seq.properties = {
+        ...seq.properties,
+        canonical_id: 'sw-mel-a-seq',
+        node_type: 'sequence',
+        node_name: 'Seq A',
+        sequence: [1, 0, 0, 0],
+        step_length: 0.25,
+        step_parameters: [{ velocity: 1, offset: 0, probability: 100 }],
+        active_slot: 0,
+        slots: [{ slot: 0, index: 0, sequence: [1, 0, 0, 0], step_length: 0.25, step_parameters: [{ velocity: 1, offset: 0, probability: 100 }] }],
+    };
+
+    const arr: any = {
+        id: 3,
+        type: 'Audio/Arrangement',
+        title: 'Arr A',
+        pos: [400, 100],
+        properties: {
+            canonical_id: 'sw-mel-a-arr',
+            node_type: 'arrangement',
+            node_name: 'Arr A',
+            total_bars: 4,
+            section_points: [2],
+            section_probability: [1, 1],
+            section_quant: ['auto', 'auto'],
+            section_quant_anchor: ['start', 'start'],
+        },
+    };
+
+    const pool: any = {
+        id: 4,
+        type: 'Audio/AssetFilter',
+        title: 'Pool A',
+        pos: [0, 100],
+        properties: {
+            canonical_id: 'sw-mel-a-pool',
+            node_type: 'asset_filter',
+            parentId: 1,
+            output_type: 'asset_path',
+            output_value: '',
+            selected_items: [
+                { id: 100, name: 'mel_base.wav', filepath: '/base/mel_base.wav' },
+                { id: 201, name: 'mel_snap_a.wav', filepath: '/snap/mel_snap_a.wav' },
+            ],
+            seed: 1,
+            refresh_mode: 'global',
+        },
+    };
+    sample.properties.asset_modifier_id = 4;
+
+    const liteGraph: any = {
+        _nodes: [sample, seq, arr, pool],
+        links: { 1: { origin_id: 1, target_id: 2 }, 2: { origin_id: 2, target_id: 3 } },
+        getNodeById: (id: number) => liteGraph._nodes.find((n: any) => n.id === id) || null,
+        extra: { global_parameters: { bpm: 120, total_bars: 4, key: 'C' }, main_preview: { node_id: 3 } },
+    };
+
+    const baseGraph = {
+        format: 'sin-graph',
+        version: 1,
+        settings: { bpm: 120, total_bars: 4, key: 'C' },
+        output: 'sw-mel-a-arr',
+        nodes: [
+            {
+                id: 'sw-mel-a-src',
+                type: 'sample',
+                name: 'Melody A',
+                properties: {
+                    node_name: 'Melody A',
+                    filepath: '/base/mel_base.wav',
+                    library_item_id: 100,
+                    pool_query: '',
+                    key: 'Cm',
+                    original_bpm: 120,
+                    transpose: 0,
+                    cents: 0,
+                    sample_type: 'one_shot',
+                    stretch_mode: 'pitch_shift',
+                    stretch_factor: 1.0,
+                    stretch_algorithm: 'rubberband',
+                    crop_start: 0,
+                    crop_end: 0.5,
+                    field_operators: { crop_start: '<0.0 0.25>' },
+                    chain: JSON.parse(JSON.stringify(sample.properties.chain)),
+                },
+            },
+            {
+                id: 'sw-mel-a-seq',
+                type: 'sequence',
+                name: 'Seq A',
+                properties: {
+                    node_name: 'Seq A',
+                    sequence: [1, 0, 0, 0],
+                    step_length: 0.25,
+                    step_parameters: [{ velocity: 1, offset: 0, probability: 100 }],
+                },
+            },
+            {
+                id: 'sw-mel-a-arr',
+                type: 'arrangement',
+                name: 'Arr A',
+                properties: {
+                    node_name: 'Arr A',
+                    total_bars: 4,
+                    section_points: [2],
+                    section_probability: [1, 1],
+                    section_quant: ['auto', 'auto'],
+                    section_quant_anchor: ['start', 'start'],
+                },
+            },
+            {
+                id: 'sw-mel-a-pool',
+                type: 'asset_filter',
+                name: 'Pool A',
+                properties: {
+                    node_name: 'Pool A',
+                    output_type: 'asset_path',
+                    selected_items: JSON.parse(JSON.stringify(pool.properties.selected_items)),
+                    seed: 1,
+                    refresh_mode: 'global',
+                },
+            },
+        ],
+        connections: [
+            { from: 'sw-mel-a-src', to: 'sw-mel-a-seq', type: 'audio' },
+            { from: 'sw-mel-a-seq', to: 'sw-mel-a-arr', type: 'audio' },
+        ],
+    };
+
+    const snapA: SinSnapshot = {
+        format: SNAPSHOT_FORMAT,
+        version: 1,
+        id: 'snap-a',
+        label: 'SNAP A',
+        overrides: {
+            'sw-mel-a-src': {
+                filepath: '/snap/mel_snap_a.wav',
+                library_item_id: 201,
+                pool_query: 'mel_snap_a.wav',
+                key: 'F#min',
+                original_bpm: 140,
+                transpose: -3,
+                cents: 12,
+                sample_type: 'loop',
+                stretch_mode: 'time_stretch',
+                stretch_factor: 1.25,
+                stretch_algorithm: 'signalsmith',
+                slots: [
+                    { slot: 0, filepath: '/snap/mel_snap_a.wav', library_item_id: 201, key: 'F#min' },
+                    { slot: 1, filepath: '/snap/mel_snap_a_alt.wav', library_item_id: 202, key: 'Am' },
+                ],
+                'field_operators.cents': '<-25..25>',
+                'field_operators.chain.post_1.gain_db': '0 at(0.1..0.2, -3)',
+            },
+            'sw-mel-a-seq': {
+                sequence: [1, 1, 0, 1],
+                step_length: 0.5,
+                step_parameters: [{ velocity: 0.7, offset: 0.05, probability: 80 }],
+            },
+            'sw-mel-a-arr': {
+                total_bars: 8,
+                section_points: [2, 6],
+                section_probability: [1, 0.5, 1],
+                section_quant: ['bar', 'beat', 'auto'],
+                section_quant_anchor: ['end', 'start', 'start'],
+            },
+        },
+    };
+
+    const snapB: SinSnapshot = {
+        format: SNAPSHOT_FORMAT,
+        version: 1,
+        id: 'snap-b',
+        label: 'SNAP B',
+        overrides: {
+            'sw-mel-a-src': {
+                crop_start: 0.1,
+                crop_end: 0.4,
+            },
+        },
+    };
+
+    // Seed caches on SampleNode for base filepath
+    const fakeBuf: any = { length: 100, duration: 1 };
+    const fakePeaks = new Float32Array([0, 0.5, 0, 0.5]);
+    const seedCaches = (fp: string) => {
+        sample.audioBuffer = fakeBuf;
+        sample.audioPeaks = fakePeaks;
+        sample.loadedFilepath = fp;
+        sample.loadedPeaksFilepath = fp;
+        sample.slotBuffers.set(0, fakeBuf);
+        (sample as any).slotLoadedPaths.set(0, fp);
+        sample.slotPeaks.set(0, fakePeaks);
+        (sample as any).slotPeakPaths.set(0, fp);
+    };
+    seedCaches('/base/mel_base.wav');
+
+    const ctrl = new SnapshotController({ getGraph: () => liteGraph });
+    ctrl.loadStandaloneStage(liteGraph, 'Test', {
+        base_graph: baseGraph,
+        snapshots: [snapA, snapB],
+        active_snapshot_id: null,
+    });
+
+    // Base -> Snap A
+    assert.equal(ctrl.selectSnapshot('snap-a'), true);
+    assert.equal(sample.properties.filepath, '/snap/mel_snap_a.wav');
+    assert.equal(sample.properties.library_item_id, 201);
+    assert.equal(sample.properties.pool_query, 'mel_snap_a.wav');
+    assert.equal(sample.properties.key, 'F#min');
+    assert.equal(sample.properties.original_bpm, 140);
+    assert.equal(sample.properties.transpose, -3);
+    assert.equal(sample.properties.cents, 12);
+    assert.equal(sample.properties.sample_type, 'loop');
+    assert.equal(sample.properties.repeat, true);
+    assert.equal(sample.properties.warp, true);
+    assert.equal(sample.properties.stretch_mode, 'time_stretch');
+    assert.equal(sample.properties.stretch_factor, 1.25);
+    assert.equal(sample.properties.stretch_algorithm, 'signalsmith');
+    assert.equal(sample.properties.slots.length, 2);
+    assert.equal(sample.properties.slots[0].filepath, '/snap/mel_snap_a.wav');
+    assert.equal(sample.properties.slots[1].filepath, '/snap/mel_snap_a_alt.wav');
+    assert.equal(sample.properties.field_operators['cents'], '<-25..25>');
+    assert.equal(sample.properties.field_operators['chain.post_1.gain_db'], '0 at(0.1..0.2, -3)');
+    assert.equal(sample.properties.field_operators['chain'], undefined);
+    assert.equal((sample as any)._snapshotPinnedAsset, true);
+    assert.equal(pool.properties.output_value, '/snap/mel_snap_a.wav');
+    // Filepath changed -> caches invalidated
+    assert.equal(sample.audioBuffer, null);
+    assert.equal(sample.audioPeaks, null);
+    assert.equal(sample.loadedFilepath, '');
+    assert.equal(sample.loadedPeaksFilepath, '');
+    assert.equal(sample.slotBuffers.size, 0);
+    assert.equal(sample.slotPeaks.size, 0);
+    // Sequence & Arrangement props projected
+    assert.deepEqual(seq.properties.sequence, [1, 1, 0, 1]);
+    assert.equal(seq.properties.step_length, 0.5);
+    assert.deepEqual(seq.properties.step_parameters, [{ velocity: 0.7, offset: 0.05, probability: 80 }]);
+    assert.equal(arr.properties.total_bars, 8);
+    assert.deepEqual(arr.properties.section_points, [2, 6]);
+    assert.deepEqual(arr.properties.section_probability, [1, 0.5, 1]);
+    assert.deepEqual(arr.properties.section_quant, ['bar', 'beat', 'auto']);
+    assert.deepEqual(arr.properties.section_quant_anchor, ['end', 'start', 'start']);
+
+    // Snap A -> Snap B (back to base filepath + crop-only override)
+    assert.equal(ctrl.selectSnapshot('snap-b'), true);
+    assert.equal(sample.properties.filepath, '/base/mel_base.wav');
+    assert.equal(sample.properties.library_item_id, 100);
+    assert.equal(sample.properties.key, 'Cm');
+    assert.equal(sample.properties.transpose, 0);
+    assert.equal(sample.properties.cents, 0);
+    assert.equal(sample.properties.sample_type, 'one_shot');
+    assert.equal(sample.properties.repeat, false);
+    assert.equal(sample.properties.warp, false);
+    assert.equal(sample.properties.stretch_factor, 1.0);
+    assert.equal(sample.properties.stretch_algorithm, 'rubberband');
+    assert.equal(sample.properties.crop_start, 0.1);
+    assert.equal(sample.properties.crop_end, 0.4);
+    assert.equal(sample.properties.slots.length, 1);
+    assert.equal(sample.properties.slots[0].filepath, '/base/mel_base.wav');
+    assert.equal(sample.properties.field_operators['chain.post_1.gain_db'], undefined);
+    assert.equal((sample as any)._snapshotPinnedAsset, false);
+    assert.deepEqual(seq.properties.sequence, [1, 0, 0, 0]);
+    assert.equal(arr.properties.total_bars, 4);
+
+    // Seed caches for base filepath and switch crop-only Snap B -> Base (same filepath -> caches preserved!)
+    seedCaches('/base/mel_base.wav');
+    assert.equal(ctrl.selectSnapshot(null), true);
+    assert.equal(sample.properties.filepath, '/base/mel_base.wav');
+    assert.equal(sample.properties.crop_start, 0);
+    assert.equal(sample.properties.crop_end, 0.5);
+    assert.equal(sample.audioBuffer, fakeBuf);
+    assert.equal(sample.audioPeaks, fakePeaks);
+    assert.equal(sample.loadedFilepath, '/base/mel_base.wav');
+    assert.equal(sample.loadedPeaksFilepath, '/base/mel_base.wav');
+});
+
+test('loadStandaloneStage applies embedded active_snapshot_id immediately and pins snapshot sample', () => {
+    const sample = new SampleNode();
+    sample.id = 1;
+    sample.properties = {
+        ...sample.properties,
+        canonical_id: 's1',
+        node_type: 'sample',
+        filepath: '/base/a.wav',
+        crop_start: 0,
+        crop_end: 1,
+        slots: [{ slot: 0, index: 0, filepath: '/base/a.wav' }],
+    };
+    const liteGraph: any = {
+        _nodes: [sample],
+        links: {},
+        getNodeById: (id: number) => liteGraph._nodes.find((n: any) => n.id === id) || null,
+        extra: { global_parameters: { bpm: 120, total_bars: 4, key: 'C' } },
+    };
+    const baseGraph = {
+        format: 'sin-graph',
+        version: 1,
+        settings: { bpm: 120, total_bars: 4, key: 'C' },
+        output: 's1',
+        nodes: [{ id: 's1', type: 'sample', properties: { filepath: '/base/a.wav', crop_start: 0, crop_end: 1 } }],
+        connections: [],
+    };
+    const snap: SinSnapshot = {
+        format: SNAPSHOT_FORMAT,
+        version: 1,
+        id: 'vertigo',
+        label: 'VERTIGO',
+        overrides: {
+            s1: {
+                filepath: '/snap/vertigo.wav',
+                key: 'Dm',
+                'field_operators.chain.post_1.gain_db': '0 @(0.1..0.2, -3)',
+            },
+        },
+    };
+
+    const ctrl = new SnapshotController({ getGraph: () => liteGraph });
+    ctrl.loadStandaloneStage(liteGraph, 'Workspace', {
+        base_graph: baseGraph,
+        snapshots: [snap],
+        active_snapshot_id: 'vertigo',
+    });
+
+    assert.equal(ctrl.getActiveSnapshotId(), 'vertigo');
+    assert.equal(sample.properties.filepath, '/snap/vertigo.wav');
+    assert.equal(sample.properties.key, 'Dm');
+    assert.equal(sample.properties.field_operators['chain.post_1.gain_db'], '0 @(0.1..0.2, -3)');
+    assert.equal((sample as any)._snapshotPinnedAsset, true);
+
+    // Verify getNestedProp/setNestedProp treat dotted field_operators keys flatly
+    const props: Record<string, any> = {};
+    setNestedProp(props, 'field_operators.chain.post_1.gain_db', '0 at(0.1..0.2, -6)');
+    assert.equal(getNestedProp(props, 'field_operators.chain.post_1.gain_db'), '0 at(0.1..0.2, -6)');
+    assert.equal(props.field_operators['chain.post_1.gain_db'], '0 at(0.1..0.2, -6)');
+    setNestedProp(props, 'field_operators.chain.post_1.gain_db', '');
+    assert.equal(getNestedProp(props, 'field_operators.chain.post_1.gain_db'), undefined);
+});
+
+test('Returning to Base restores node class defaults for snapshot-only keys absent from base_graph', () => {
+    const sample = new SampleNode();
+    sample.id = 1;
+    sample.properties.canonical_id = 's1';
+
+    const seq = new SequenceNode();
+    seq.id = 2;
+    seq.properties.canonical_id = 'q1';
+
+    const arr = new ArrangementNode();
+    arr.id = 3;
+    arr.properties.canonical_id = 'a1';
+
+    const liteGraph: any = {
+        _nodes: [sample, seq, arr],
+        links: {},
+        getNodeById: (id: number) => liteGraph._nodes.find((n: any) => n.id === id) || null,
+        extra: { global_parameters: { bpm: 120, total_bars: 4, key: 'C' } },
+    };
+
+    const baseGraph = {
+        format: 'sin-graph',
+        version: 1,
+        settings: { bpm: 120, total_bars: 4, key: 'C' },
+        output: 'a1',
+        nodes: [
+            { id: 's1', type: 'sample', properties: { node_name: 'Sample' } },
+            { id: 'q1', type: 'sequence', properties: { node_name: 'Seq' } },
+            { id: 'a1', type: 'arrangement', properties: { node_name: 'Arr' } },
+        ],
+        connections: [],
+    };
+    const snap: SinSnapshot = {
+        format: SNAPSHOT_FORMAT,
+        version: 1,
+        id: 'override-all',
+        label: 'Override All',
+        overrides: {
+            s1: {
+                stretch_algorithm: 'signalsmith',
+                key_match_mode: 'follow',
+                sample_type: 'loop',
+                stretch_mode: 'time_stretch',
+            },
+            q1: {
+                step_length: 0.5,
+                play_mode: 'trigger',
+                release: 0.4,
+                fade_ms: 3.5,
+                seed: 999,
+            },
+            a1: {
+                section_points: [1, 3],
+                section_probability: [0.5, 0.75, 1.0],
+                section_quant: ['bar', 'beat', 'auto'],
+                section_quant_anchor: ['end', 'start', 'end'],
+                seed: 777,
+            },
+        },
+    };
+
+    const ctrl = new SnapshotController({ getGraph: () => liteGraph });
+    ctrl.loadStandaloneStage(liteGraph, 'Defaults', {
+        base_graph: baseGraph,
+        snapshots: [snap],
+        active_snapshot_id: null,
+    });
+
+    ctrl.selectSnapshot('override-all');
+    assert.equal(sample.properties.stretch_algorithm, 'signalsmith');
+    assert.equal(sample.properties.key_match_mode, 'follow');
+    assert.equal(sample.properties.repeat, true);
+    assert.equal(sample.properties.warp, true);
+    assert.equal(seq.properties.step_length, 0.5);
+    assert.equal(seq.properties.play_mode, 'trigger');
+    assert.equal(seq.properties.release, 0.4);
+    assert.equal(seq.properties.fade_ms, 3.5);
+    assert.equal(seq.properties.seed, 999);
+    assert.deepEqual(arr.properties.section_points, [1, 3]);
+    assert.deepEqual(arr.properties.section_probability, [0.5, 0.75, 1.0]);
+    assert.deepEqual(arr.properties.section_quant, ['bar', 'beat', 'auto']);
+    assert.deepEqual(arr.properties.section_quant_anchor, ['end', 'start', 'end']);
+    assert.equal(arr.properties.seed, 777);
+
+    // Return to Base -> node class defaults restored (never deleted to undefined)
+    ctrl.selectSnapshot(null);
+    assert.equal(sample.properties.stretch_algorithm, 'rubberband');
+    assert.equal(sample.properties.key_match_mode, 'off');
+    assert.equal(sample.properties.repeat, false);
+    assert.equal(sample.properties.sample_type, 'one_shot');
+    assert.equal(sample.properties.warp, false);
+    assert.equal(sample.properties.stretch_mode, 'pitch_shift');
+    assert.equal(seq.properties.step_length, 0.25);
+    assert.equal(seq.properties.play_mode, 'gate');
+    assert.equal(seq.properties.release, 0);
+    assert.equal(seq.properties.fade_ms, 0);
+    assert.equal(seq.properties.seed, 42);
+    assert.deepEqual(arr.properties.section_points, []);
+    assert.deepEqual(arr.properties.section_probability, [1.0]);
+    assert.deepEqual(arr.properties.section_quant, ['auto']);
+    assert.deepEqual(arr.properties.section_quant_anchor, ['start']);
+    assert.equal(arr.properties.seed, 42);
 });

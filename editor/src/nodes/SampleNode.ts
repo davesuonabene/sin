@@ -562,13 +562,15 @@ export class SampleNode extends BaseNode {
         const savedActive = this.activeSlotIndex;
         const savedSelected = [...this.getSelectedSlotIndices()];
         let anyPoolResolved = false;
-        for (let idx = 0; idx < slots.length; idx++) {
-            const slotQuery = String(slots[idx]?.pool_query ?? (idx === savedActive ? this.properties?.pool_query : '') ?? '').trim();
-            if (isCalculatedPoolQuery(slotQuery, poolItems)) {
-                this.activeSlotIndex = idx;
-                this.selectedSlotIndices = [idx];
-                if (this.applyPoolQuery(slotQuery, false)) {
-                    anyPoolResolved = true;
+        if (!(this as any)._snapshotPinnedAsset) {
+            for (let idx = 0; idx < slots.length; idx++) {
+                const slotQuery = String(slots[idx]?.pool_query ?? (idx === savedActive ? this.properties?.pool_query : '') ?? '').trim();
+                if (isCalculatedPoolQuery(slotQuery, poolItems)) {
+                    this.activeSlotIndex = idx;
+                    this.selectedSlotIndices = [idx];
+                    if (this.applyPoolQuery(slotQuery, false)) {
+                        anyPoolResolved = true;
+                    }
                 }
             }
         }
@@ -1127,6 +1129,48 @@ export class SampleNode extends BaseNode {
             }));
         }
         void this.preloadAllSlotBuffers();
+    }
+
+    public invalidateAudioCaches(): void {
+        const slots = this.getSlots();
+        const filepath = String(this.properties?.filepath || '');
+        for (const [idx, cachedPath] of Array.from(this.slotLoadedPaths.entries())) {
+            if (idx >= slots.length || String(slots[idx]?.filepath || '') !== cachedPath) {
+                this.slotBuffers.delete(idx);
+                this.slotLoadedPaths.delete(idx);
+            }
+        }
+        for (const [idx, cachedPath] of Array.from(this.slotPeakPaths.entries())) {
+            if (idx >= slots.length || String(slots[idx]?.filepath || '') !== cachedPath) {
+                this.slotPeaks.delete(idx);
+                this.slotPeakPaths.delete(idx);
+                this.slotPeakDurations.delete(idx);
+            }
+        }
+        if (this.loadedFilepath !== filepath) {
+            this.audioBuffer = null;
+            this.loadedFilepath = '';
+            this.failedAudioFilepath = null;
+            this.isLoadingAudio = false;
+            this.loadingAudioPromise = null;
+            this._cachedGainedBuffer = null;
+            this._lastRawBufferRef = null;
+            this._cachedSlotBuffersMap = null;
+            this.sharedWaveformRenderer?.setSignal?.(null);
+        }
+        if (this.loadedPeaksFilepath !== filepath) {
+            this.audioPeaks = null;
+            this.loadedPeaksFilepath = '';
+            this.failedPeaksFilepath = null;
+            this.isLoadingPeaks = false;
+            this.loadingPeaksPromise = null;
+            this._cachedScaledPeaks = null;
+            this._lastRawPeaksRef = null;
+        }
+        delete (this as any).manifestStemBuffer;
+        (this as any)._lastRenderedBuffer = null;
+        this.invalidateDownstreamVisualCaches();
+        this.setDirtyCanvas(true, true);
     }
 
     public async ensurePeaksLoaded(filepathOverride?: string, slotIdx?: number): Promise<Float32Array | null> {
@@ -2175,7 +2219,7 @@ export class SampleNode extends BaseNode {
 
     private static coordinatingGraphs = new WeakSet<object>();
 
-    private static propagateKeyMatch(graph: any, preferredLead?: SampleNode, globalKeyOverride?: string): void {
+    public static propagateKeyMatch(graph: any, preferredLead?: SampleNode, globalKeyOverride?: string): void {
         if (!graph) return;
         if (this.coordinatingGraphs.has(graph)) return;
         this.coordinatingGraphs.add(graph);

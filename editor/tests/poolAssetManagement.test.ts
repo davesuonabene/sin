@@ -16,8 +16,10 @@ import {
     setGlobalSeed,
     setGlobalSeedLocked,
 } from '../../ermes/ts/randomResolver.ts';
-import { permutePoolItems, populateOwnerSlotsFromPool, resolveAssetFilterNode } from '../../ermes/ts/assetResolver.ts';
+import { permutePoolItems, populateOwnerSlotsFromPool, resolveAssetFilterNode, resolveAssignedAssetFilters } from '../../ermes/ts/assetResolver.ts';
 import { serializeNodeSubtree } from '../../ermes/ts/serializer.ts';
+import { SNAPSHOT_FORMAT } from '../../ermes/ts/snapshot.ts';
+import { SnapshotController } from '../src/state/SnapshotController.ts';
 
 test('SampleNode and SequenceNode expose dedicated POOL tab in panel schema and tabs list', () => {
     const sample = new SampleNode();
@@ -394,4 +396,334 @@ test('Unqueried pool-fed SampleNode re-picks across Refresh after onConfigure wh
     populateOwnerSlotsFromPool(pinnedPool, pinned, items);
     assert.equal(pinned.properties.filepath, '/custom/user_pinned.wav');
     assert.equal(pinned.getSlots()[0].filepath, '/custom/user_pinned.wav');
+});
+
+test('Snapshot-pinned pool sample stays pinned while unpinned Base pool sample keeps re-picking', async () => {
+    const items = [0, 1, 2, 3, 4].map(i => ({
+        id: i + 1,
+        name: 'mel_' + i + '.wav',
+        filepath: '/pool/mel_' + i + '.wav',
+    }));
+    const pinnedPath = items[2].filepath;
+
+    const sample = new SampleNode();
+    sample.id = 2;
+    sample.properties = {
+        ...sample.properties,
+        canonical_id: 'mel-src',
+        node_type: 'sample',
+        node_name: 'Melody',
+        filepath: '',
+        pool_query: '',
+        asset_modifier_id: 1,
+        slots: [{ slot: 0, index: 0, filepath: '', pool_query: '' }],
+    };
+
+    const pool = new AssetFilterNode();
+    pool.id = 1;
+    pool.properties = {
+        ...pool.properties,
+        canonical_id: 'mel-pool',
+        node_type: 'asset_filter',
+        parentId: 2,
+        refresh_mode: 'global',
+        selected_items: [...items],
+    };
+
+    const graph: any = {
+        extra: { global_seed: 0, global_seed_locked: false },
+        _nodes: [sample, pool],
+        links: {},
+        getNodeById: (id: number) => [sample, pool].find(n => n.id === id) || null,
+        sendActionToCanvas: () => {},
+    };
+    sample.graph = graph;
+    pool.graph = graph;
+
+    const baseGraph = {
+        format: 'sin-graph',
+        version: 1,
+        settings: { bpm: 120, total_bars: 4, key: 'C' },
+        output: 'mel-src',
+        nodes: [
+            { id: 'mel-src', type: 'sample', properties: { node_name: 'Melody', pool_query: '' } },
+            { id: 'mel-pool', type: 'asset_filter', properties: { node_name: 'Pool', output_type: 'asset_path', selected_items: [...items], refresh_mode: 'global' } },
+        ],
+        connections: [],
+    };
+    const snap = {
+        format: SNAPSHOT_FORMAT,
+        version: 1,
+        id: 'vertigo',
+        label: 'VERTIGO',
+        overrides: {
+            'mel-src': { filepath: pinnedPath, library_item_id: items[2].id },
+        },
+    };
+
+    const ctrl = new SnapshotController({ getGraph: () => graph });
+    ctrl.loadStandaloneStage(graph, 'Workspace', {
+        base_graph: baseGraph,
+        snapshots: [snap],
+        active_snapshot_id: 'vertigo',
+    });
+
+    assert.equal(sample.properties.filepath, pinnedPath);
+    assert.equal((sample as any)._snapshotPinnedAsset, true);
+
+    // Even when pinned sample IS inside pool.selected_items and pool_query is empty or dynamic, it stays pinned
+    populateOwnerSlotsFromPool(pool, sample, items);
+    assert.equal(sample.properties.filepath, pinnedPath);
+    assert.equal(sample.getSlots()[0].filepath, pinnedPath);
+
+    sample.properties.pool_query = 'random';
+    sample.getSlots()[0].pool_query = 'random';
+    populateOwnerSlotsFromPool(pool, sample, items);
+    assert.equal(sample.properties.filepath, pinnedPath);
+
+    const origFetch = globalThis.fetch;
+    let poolResolveCalls = 0;
+    globalThis.fetch = (async () => {
+        poolResolveCalls++;
+        return { ok: true, status: 200, json: async () => ({ sample: items[0].filepath }) } as any;
+    }) as typeof fetch;
+    try {
+        await resolveAssignedAssetFilters(graph, 2, { kind: 'preview', globalPreview: true, globalFreeze: false });
+        assert.equal(poolResolveCalls, 0, 'resolveAssignedAssetFilters must not re-pick over snapshot-pinned sample');
+        assert.equal(sample.properties.filepath, pinnedPath);
+
+        for (let step = 0; step < 4; step++) {
+            refreshArmedSeeds(graph, false);
+            assert.equal(sample.properties.filepath, pinnedPath);
+        }
+    } finally {
+        globalThis.fetch = origFetch;
+    }
+
+    // Switching back to Base clears the pin so unpinned pool-fed sample re-picks on Refresh (3e889c3 preserved)
+    ctrl.selectSnapshot(null);
+    assert.equal((sample as any)._snapshotPinnedAsset, false);
+    populateOwnerSlotsFromPool(pool, sample, items);
+    const seen = new Set<string>([sample.properties.filepath]);
+    for (let step = 0; step < 5; step++) {
+        refreshArmedSeeds(graph, false);
+        const expected = permutePoolItems(items, graph.extra.global_seed, pool.id)[0].filepath;
+        assert.equal(sample.properties.filepath, expected);
+        seen.add(sample.properties.filepath);
+    }
+    assert.ok(seen.size > 1, 'Expected unpinned Base pool-fed SampleNode to keep re-picking on Refresh');
+});
+
+test('Base -> snapshot -> Base preserves hydrated playlist pool and re-picks on seed change', async () => {
+    const items = [0, 1, 2, 3, 4].map(i => ({
+        id: 100 + i,
+        name: 'pl_' + i + '.wav',
+        filepath: '/playlist/pl_' + i + '.wav',
+    }));
+    const pinnedPath = items[2].filepath;
+
+    const sample = new SampleNode();
+    sample.id = 2;
+    sample.properties = {
+        ...sample.properties,
+        canonical_id: 'pl-src',
+        node_type: 'sample',
+        node_name: 'Playlist Sample',
+        filepath: '',
+        pool_query: '',
+        asset_modifier_id: 1,
+        slots: [{ slot: 0, index: 0, filepath: '', pool_query: '' }],
+    };
+
+    const pool = new AssetFilterNode();
+    pool.id = 1;
+    pool.properties = {
+        ...pool.properties,
+        canonical_id: 'pl-pool',
+        node_type: 'asset_filter',
+        parentId: 2,
+        refresh_mode: 'global',
+        source: { type: 'playlist', id: 42, name: 'Live Playlist' },
+        selected_items: [...items], // Live hydrated items
+    };
+
+    const graph: any = {
+        extra: { global_seed: 0, global_seed_locked: false },
+        _nodes: [sample, pool],
+        links: {},
+        getNodeById: (id: number) => [sample, pool].find(n => n.id === id) || null,
+        sendActionToCanvas: () => {},
+    };
+    sample.graph = graph;
+    pool.graph = graph;
+
+    // base_graph stores empty selected_items: [] (as saved for playlist pools)
+    const baseGraph = {
+        format: 'sin-graph',
+        version: 1,
+        settings: { bpm: 120, total_bars: 4, key: 'C' },
+        output: 'pl-src',
+        nodes: [
+            { id: 'pl-src', type: 'sample', properties: { node_name: 'Playlist Sample', pool_query: '' } },
+            {
+                id: 'pl-pool',
+                type: 'asset_filter',
+                properties: {
+                    node_name: 'Pool',
+                    output_type: 'asset_path',
+                    source: { type: 'playlist', id: 42, name: 'Live Playlist' },
+                    selected_items: [],
+                    refresh_mode: 'global',
+                },
+            },
+        ],
+        connections: [],
+    };
+    const snap = {
+        format: SNAPSHOT_FORMAT,
+        version: 1,
+        id: 'snap-pl',
+        label: 'SNAP PL',
+        overrides: {
+            'pl-src': { filepath: pinnedPath, library_item_id: items[2].id },
+        },
+    };
+
+    const ctrl = new SnapshotController({ getGraph: () => graph });
+    ctrl.loadStandaloneStage(graph, 'Workspace', {
+        base_graph: baseGraph,
+        snapshots: [snap],
+        active_snapshot_id: null,
+    });
+
+    // Base -> Snapshot: hydrated playlist items preserved, sample pinned
+    assert.equal(ctrl.selectSnapshot('snap-pl'), true);
+    assert.equal(pool.properties.selected_items.length, 5);
+    assert.deepEqual(pool.properties.source, { type: 'playlist', id: 42, name: 'Live Playlist' });
+    assert.equal(sample.properties.filepath, pinnedPath);
+    assert.equal((sample as any)._snapshotPinnedAsset, true);
+
+    // Snapshot -> Base: hydrated playlist items MUST NOT be wiped by base_graph's []
+    assert.equal(ctrl.selectSnapshot(null), true);
+    assert.equal(pool.properties.selected_items.length, 5);
+    assert.equal((sample as any)._snapshotPinnedAsset, false);
+
+    // Seed change in Base re-picks from preserved hydrated pool
+    populateOwnerSlotsFromPool(pool, sample);
+    const seen = new Set<string>([sample.properties.filepath]);
+    for (let step = 0; step < 5; step++) {
+        refreshArmedSeeds(graph, false);
+        const expected = permutePoolItems(items, graph.extra.global_seed, pool.id)[0].filepath;
+        assert.equal(sample.properties.filepath, expected);
+        seen.add(sample.properties.filepath);
+    }
+    assert.ok(seen.size > 1, 'Expected Base playlist pool to survive snapshot round-trip and re-pick on seed change');
+});
+
+test('SequenceNode snapshot-pinned asset stays pinned across pool resolution & refresh, then resumes re-picking in Base', async () => {
+    const seqItems = [
+        { id: 'inline:a', name: 'Seq A', is_inline: true, source: 'inline', sequence: [1, 0, 0, 0, 1, 0, 0, 0] },
+        { id: 'inline:b', name: 'Seq B', is_inline: true, source: 'inline', sequence: [0, 1, 0, 1, 0, 1, 0, 1] },
+        { id: 'inline:c', name: 'Seq C', is_inline: true, source: 'inline', sequence: [1, 1, 0, 0, 1, 1, 0, 0] },
+        { id: 'inline:d', name: 'Seq D', is_inline: true, source: 'inline', sequence: [0, 0, 1, 1, 0, 0, 1, 1] },
+    ];
+    const pinnedSeq = [1, 0, 1, 0, 1, 1, 0, 1];
+
+    const seq = new SequenceNode();
+    seq.id = 2;
+    seq.properties = {
+        ...seq.properties,
+        canonical_id: 'seq-src',
+        node_type: 'sequence',
+        node_name: 'Seq',
+        pool_query: '',
+        asset_modifier_id: 1,
+        sequence: [...seqItems[0].sequence],
+        slots: [{ slot: 0, index: 0, pool_query: '', sequence: [...seqItems[0].sequence] }],
+    };
+
+    const pool = new AssetFilterNode();
+    pool.id = 1;
+    pool.properties = {
+        ...pool.properties,
+        canonical_id: 'seq-pool',
+        node_type: 'asset_filter',
+        parentId: 2,
+        accepted_asset_type: 'sequence_source',
+        refresh_mode: 'global',
+        selected_items: seqItems.map(it => ({ ...it, sequence: [...it.sequence] })),
+    };
+
+    const graph: any = {
+        extra: { global_seed: 0, global_seed_locked: false },
+        _nodes: [seq, pool],
+        links: {},
+        getNodeById: (id: number) => [seq, pool].find(n => n.id === id) || null,
+        sendActionToCanvas: () => {},
+    };
+    seq.graph = graph;
+    pool.graph = graph;
+
+    const baseGraph = {
+        format: 'sin-graph',
+        version: 1,
+        settings: { bpm: 120, total_bars: 4, key: 'C' },
+        output: 'seq-src',
+        nodes: [
+            { id: 'seq-src', type: 'sequence', properties: { node_name: 'Seq', pool_query: '' } },
+            { id: 'seq-pool', type: 'asset_filter', properties: { node_name: 'Seq Pool', output_type: 'asset_path', selected_items: [], refresh_mode: 'global' } },
+        ],
+        connections: [],
+    };
+    const snap = {
+        format: SNAPSHOT_FORMAT,
+        version: 1,
+        id: 'snap-seq',
+        label: 'SNAP SEQ',
+        overrides: {
+            'seq-src': { sequence: [...pinnedSeq] },
+        },
+    };
+
+    const ctrl = new SnapshotController({ getGraph: () => graph });
+    ctrl.loadStandaloneStage(graph, 'Workspace', {
+        base_graph: baseGraph,
+        snapshots: [snap],
+        active_snapshot_id: 'snap-seq',
+    });
+
+    assert.equal((seq as any)._snapshotPinnedAsset, true);
+    assert.deepEqual(seq.properties.sequence, pinnedSeq);
+    assert.equal(pool.properties.selected_items.length, 4);
+
+    // Pool population, resolveAssignedAssetFilters, and refreshArmedSeeds (even with dynamic pool_query) respect the pin
+    populateOwnerSlotsFromPool(pool, seq, pool.properties.selected_items);
+    assert.deepEqual(seq.properties.sequence, pinnedSeq);
+
+    seq.properties.pool_query = 'random';
+    seq.getSlots()[0].pool_query = 'random';
+    populateOwnerSlotsFromPool(pool, seq, pool.properties.selected_items);
+    assert.deepEqual(seq.properties.sequence, pinnedSeq);
+
+    await resolveAssignedAssetFilters(graph, 2, { kind: 'preview', globalPreview: true, globalFreeze: false });
+    assert.deepEqual(seq.properties.sequence, pinnedSeq);
+
+    for (let step = 0; step < 4; step++) {
+        refreshArmedSeeds(graph, false);
+        assert.deepEqual(seq.properties.sequence, pinnedSeq);
+    }
+
+    // Back to Base -> pin cleared, pool preserved, re-picks across Refresh
+    ctrl.selectSnapshot(null);
+    assert.equal((seq as any)._snapshotPinnedAsset, false);
+    assert.equal(pool.properties.selected_items.length, 4);
+    seq.properties.pool_query = '';
+    seq.getSlots()[0].pool_query = '';
+    populateOwnerSlotsFromPool(pool, seq, pool.properties.selected_items);
+    const seenSeqs = new Set<string>([JSON.stringify(seq.properties.sequence)]);
+    for (let step = 0; step < 5; step++) {
+        refreshArmedSeeds(graph, false);
+        seenSeqs.add(JSON.stringify(seq.properties.sequence));
+    }
+    assert.ok(seenSeqs.size > 1, 'Expected unpinned Base SequenceNode to re-pick across seed changes');
 });

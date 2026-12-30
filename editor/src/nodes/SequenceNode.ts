@@ -503,13 +503,15 @@ export class SequenceNode extends BaseNode {
         const savedActive = this.activeSlotIndex;
         const savedSelected = [...this.getSelectedSlotIndices()];
         let anyPoolResolved = false;
-        for (let idx = 0; idx < slots.length; idx++) {
-            const slotQuery = String(slots[idx]?.pool_query ?? (idx === savedActive ? this.properties?.pool_query : '') ?? '').trim();
-            if (isCalculatedPoolQuery(slotQuery, poolItems)) {
-                this.activeSlotIndex = idx;
-                this.selectedSlotIndices = [idx];
-                anyPoolResolved = true;
-                void this.applyPoolQuery(slotQuery, false);
+        if (!(this as any)._snapshotPinnedAsset) {
+            for (let idx = 0; idx < slots.length; idx++) {
+                const slotQuery = String(slots[idx]?.pool_query ?? (idx === savedActive ? this.properties?.pool_query : '') ?? '').trim();
+                if (isCalculatedPoolQuery(slotQuery, poolItems)) {
+                    this.activeSlotIndex = idx;
+                    this.selectedSlotIndices = [idx];
+                    anyPoolResolved = true;
+                    void this.applyPoolQuery(slotQuery, false);
+                }
             }
         }
         this.activeSlotIndex = savedActive;

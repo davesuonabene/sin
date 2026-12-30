@@ -324,12 +324,14 @@ export function populateOwnerSlotsFromPool(
     );
 
     for (let s = 0; s < slots.length; s++) {
+        const isSnapshotPinned = Boolean((ownerNode as any)._snapshotPinnedAsset);
         const slotQuery = slots[s]?.pool_query ?? (s === activeIdx ? ownerNode.properties?.pool_query : undefined);
         const existingFp = String(slots[s]?.filepath || '').trim();
         const existingKey = existingFp ? getPoolItemIdentityKey({ filepath: existingFp }) : '';
-        const hasExistingFixedAsset = Boolean(existingFp)
-            && slotQuery === ''
-            && !(existingKey && poolIdentityKeys.has(existingKey));
+        const seqArr = slots[s]?.sequence;
+        const hasExistingSeq = isSeq && Array.isArray(seqArr) && seqArr.length > 0;
+        const hasExistingFixedAsset = (isSnapshotPinned && (Boolean(existingFp) || hasExistingSeq))
+            || (Boolean(existingFp) && slotQuery === '' && !(existingKey && poolIdentityKeys.has(existingKey)));
         if (hasExistingFixedAsset) {
             continue;
         }
@@ -962,8 +964,10 @@ export async function resolveAssignedAssetFilters(
                     ? node.properties.freeze_refresh !== false
                     : modifier?.properties?.freeze_refresh !== false
             );
+            const isSnapshotPinned = Boolean((node as any)?._snapshotPinnedAsset);
             const shouldRefresh = !isFrozen
                 && !isSeedLocked
+                && !isSnapshotPinned
                 && (modifier.properties?.seed_refresh !== false)
                 && shouldRefreshAssetPool(
                     refreshMode,
@@ -973,7 +977,7 @@ export async function resolveAssignedAssetFilters(
                     request
                 );
             if (shouldRefresh) advanceAssetPoolSeed(modifier, trackNodes);
-            if (shouldRefresh || !hasResolvedAsset) {
+            if (!isSnapshotPinned && (shouldRefresh || !hasResolvedAsset)) {
                 await resolveAssetFilterNode(
                     modifier,
                     node,

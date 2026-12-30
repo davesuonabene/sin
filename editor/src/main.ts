@@ -1812,9 +1812,13 @@ async function preloadSubtreeAssets(graph: LGraph, rootNodeId?: number): Promise
 
         const nodeKind = (typeof (node as any).getNodeType === 'function' ? (node as any).getNodeType() : null) || node.properties?.node_type;
 
-        // 1. SampleNode: preload audio buffer into memory
+        // 1. SampleNode: preload audio buffer(s) into memory
         if (nodeKind === 'sample' || typeof (node as any).ensureAudioLoaded === 'function') {
             const filepath = String(node.properties?.filepath || '');
+            const hasMultiSlots = Array.isArray(node.properties?.slots) && node.properties.slots.length > 1;
+            if (hasMultiSlots && typeof (node as any).preloadAllSlotBuffers === 'function') {
+                loadPromises.push((node as any).preloadAllSlotBuffers());
+            }
             if (filepath) {
                 const knownDur = Number(node.properties?.duration_seconds ?? 0);
                 if (typeof (node as any).ensureAudioLoaded === 'function') {
@@ -2099,11 +2103,21 @@ async function loadWorkspacePreset(name: string) {
         snapshotController.loadStandaloneStage(graph, name, preset.snapshots_state ?? null);
         resetEditorHistoryBaseline(graph, preset.history ?? null, `Loaded "${name}"`);
 
+        const hasActiveSnapshot = Boolean(snapshotController.getActiveSnapshotId());
         await withGraphEvaluationWindow(async () => {
             if (isFrozen) {
                 // When frozen, resolved assets are already in the JSON!
                 // Sync metadata without rolling new samples from pools
                 await syncGraphSampleMetadataFromLibrary(graph, true);
+            } else if (hasActiveSnapshot) {
+                // Keep snapshot-pinned assets intact and avoid advancing seeds on load
+                const libraryFiles = await syncGraphSampleMetadataFromLibrary(graph, true);
+                await resolveAssignedAssetFilters(graph, undefined as any, {
+                    kind: 'preview',
+                    globalPreview: false,
+                    globalFreeze: true,
+                    libraryFiles
+                });
             } else {
                 // When not frozen, resolve dynamic pools and random modifiers
                 const libraryFiles = await syncGraphSampleMetadataFromLibrary(graph, true);
@@ -6277,6 +6291,9 @@ const snapshotController = new SnapshotController({
         const graph = (window as any).editorGraph as LGraph | undefined;
         const canvas = (window as any).editorCanvas as LGraphCanvas | undefined;
         if (hydrating || stageHydrating) {
+            if (graph && snapshotChanged) {
+                rebuildTrackNodesFromGraph(graph);
+            }
             renderGlobalPathBar?.();
             canvas?.setDirty(true, true);
             return;
@@ -6295,6 +6312,9 @@ const snapshotController = new SnapshotController({
         renderGlobalPathBar?.();
         canvas?.setDirty(true, true);
         if (graph) {
+            rebuildTrackNodesFromGraph(graph);
+            SampleNode.propagateKeyMatch(graph);
+            void preloadSubtreeAssets(graph);
             // Re-sync settled realtime audio plan so playback & master waveform immediately reflect the active snapshot
             pendingGlobalParamInvalidation = true;
             scheduleSettledParameterUpdate(80);

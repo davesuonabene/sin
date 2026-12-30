@@ -197,6 +197,191 @@ class TestErmesSnapshot(unittest.TestCase):
         warnings = collect_graph_warnings(doc)
         self.assertEqual(warnings, [])
 
+    def test_apply_snapshot_on_workspace_dict_keys_by_canonical_id_and_syncs_slot(self):
+        ws = {
+            "version": 1,
+            "graph": {
+                "nodes": [
+                    {
+                        "id": 1,
+                        "type": "Audio/Sample",
+                        "properties": {
+                            "canonical_id": "src-1",
+                            "filepath": "files/kick_base.wav",
+                            "crop_start": 0.0,
+                            "crop_end": 1.0,
+                            "active_slot": 0,
+                            "slots": [{"slot": 0, "filepath": "files/kick_base.wav", "crop_start": 0.0}],
+                        },
+                    },
+                    {
+                        "id": 2,
+                        "type": "Audio/Track",
+                        "properties": {
+                            "canonical_id": "ch-1",
+                            "node_name": "Kick Bus",
+                            "chain": [
+                                {"id": "post_1", "type": "gain", "enabled": True, "fixed": True, "params": {"gain_db": 0.0, "gain": 1.0}},
+                            ],
+                        },
+                    },
+                ],
+                "links": [[1, 1, 0, 2, 0, "audio"]],
+                "extra": {"global_parameters": {"bpm": 120.0, "total_bars": 4.0, "key": "C"}, "main_preview": {"node_id": 2}},
+            },
+        }
+        snap = {
+            "format": SNAPSHOT_FORMAT,
+            "version": 1,
+            "id": "ws-cut",
+            "overrides": {
+                "src-1": {"filepath": "files/kick_alt.wav", "crop_start": 0.25},
+                "ch-1": {"chain.post_1.params.gain_db": -6.0},
+            },
+        }
+
+        resolved = apply_snapshot(ws, snap)
+        src_props = resolved["graph"]["nodes"][0]["properties"]
+        self.assertEqual(src_props["filepath"], "files/kick_alt.wav")
+        self.assertEqual(src_props["crop_start"], 0.25)
+        self.assertEqual(src_props["slots"][0]["filepath"], "files/kick_alt.wav")
+        self.assertEqual(src_props["slots"][0]["crop_start"], 0.25)
+        post = resolved["graph"]["nodes"][1]["properties"]["chain"][0]
+        self.assertEqual(post["params"]["gain_db"], -6.0)
+        # Original workspace dict is not mutated
+        self.assertEqual(ws["graph"]["nodes"][0]["properties"]["filepath"], "files/kick_base.wav")
+
+    def test_cli_render_workspace_with_snapshot_file_id_and_label(self):
+        import json
+        import os
+        from pathlib import Path
+        import subprocess
+        import sys
+        import tempfile
+        import numpy as np
+        import soundfile as sf
+
+        repo_root = Path(__file__).resolve().parent.parent
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            wav_a = str(tmp_dir / "a.wav")
+            wav_b = str(tmp_dir / "b.wav")
+            sf.write(wav_a, np.full((8000, 2), 0.25, dtype=np.float32), 8000)
+            sf.write(wav_b, np.full((8000, 2), 0.5, dtype=np.float32), 8000)
+
+            base_graph = {
+                "format": "sin-graph",
+                "version": 1,
+                "settings": {"bpm": 120.0, "total_bars": "auto", "key": "C"},
+                "output": "master",
+                "nodes": [
+                    {
+                        "id": "src-1",
+                        "type": "sample",
+                        "properties": {
+                            "node_name": "Kick",
+                            "filepath": wav_a,
+                            "crop_start": 0.0,
+                            "crop_end": 1.0,
+                            "chain": [
+                                {"id": "post_1", "type": "gain", "enabled": True, "fixed": True, "params": {"gain_db": 0.0, "gain": 1.0}},
+                            ],
+                        },
+                    },
+                    {
+                        "id": "master",
+                        "type": "track",
+                        "role": "master",
+                        "properties": {
+                            "node_name": "Master",
+                            "chain": [
+                                {"id": "m_post", "type": "gain", "enabled": True, "fixed": True, "params": {"gain_db": 0.0, "gain": 1.0}},
+                            ],
+                        },
+                    },
+                ],
+                "connections": [{"from": "src-1", "to": "master", "type": "audio"}],
+            }
+            snap = {
+                "format": SNAPSHOT_FORMAT,
+                "version": 1,
+                "id": "snap-vertigo",
+                "label": "VERTIGO CUT",
+                "overrides": {
+                    "src-1": {
+                        "filepath": wav_b,
+                        "field_operators.chain.post_1.gain_db": "0 at(0.2..0.4, -3, 10ms)",
+                    },
+                },
+            }
+            ws_with_state = {
+                "version": 1,
+                "graph": {
+                    "nodes": [
+                        {
+                            "id": 1,
+                            "type": "Audio/Sample",
+                            "properties": {
+                                "canonical_id": "src-1",
+                                "filepath": wav_a,
+                                "chain": [
+                                    {"id": "post_1", "type": "gain", "enabled": True, "fixed": True, "params": {"gain_db": 0.0, "gain": 1.0}},
+                                ],
+                            },
+                        },
+                        {
+                            "id": 2,
+                            "type": "Audio/Track",
+                            "properties": {
+                                "canonical_id": "master",
+                                "role": "master",
+                                "is_main_preview": True,
+                                "chain": [
+                                    {"id": "m_post", "type": "gain", "enabled": True, "fixed": True, "params": {"gain_db": 0.0, "gain": 1.0}},
+                                ],
+                            },
+                        },
+                    ],
+                    "links": [[1, 1, 0, 2, 0, "audio"]],
+                    "extra": {"global_parameters": {"bpm": 120.0, "total_bars": -1, "key": "C"}, "main_preview": {"node_id": 2}},
+                },
+                "snapshots_state": {
+                    "base_graph": base_graph,
+                    "snapshots": [snap],
+                    "active_snapshot_id": None,
+                },
+            }
+            ws_no_state = {
+                "version": 1,
+                "graph": ws_with_state["graph"],
+            }
+
+            ws_state_path = tmp_dir / "ws_state.json"
+            ws_fallback_path = tmp_dir / "ws_fallback.json"
+            snap_path = tmp_dir / "snap.json"
+            ws_state_path.write_text(json.dumps(ws_with_state), encoding="utf-8")
+            ws_fallback_path.write_text(json.dumps(ws_no_state), encoding="utf-8")
+            snap_path.write_text(json.dumps(snap), encoding="utf-8")
+
+            env = {**os.environ, "GAIA_TESTING": "1"}
+            for ws_file, snap_arg in (
+                (ws_state_path, str(snap_path)),
+                (ws_state_path, "snap-vertigo"),
+                (ws_state_path, "VERTIGO CUT"),
+                (ws_fallback_path, str(snap_path)),
+            ):
+                proc = subprocess.run(
+                    [sys.executable, "-B", str(repo_root / "cli.py"), "render", str(ws_file), "--snapshot", snap_arg, "--dry-run", "--json"],
+                    capture_output=True,
+                    text=True,
+                    env=env,
+                )
+                self.assertEqual(proc.returncode, 0, f"{ws_file.name} {snap_arg}: {proc.stderr}")
+                payload = json.loads(proc.stdout)
+                self.assertTrue(payload.get("gain_automations"), f"{ws_file.name} {snap_arg}: missing gain_automations")
+                first = next(iter(payload["gain_automations"].values()))[0]
+                self.assertEqual(first["expression"], "0 at(0.2..0.4, -3, 10ms)")
+
 
 if __name__ == "__main__":
     unittest.main()
