@@ -16,7 +16,7 @@ import {
     setGlobalSeed,
     setGlobalSeedLocked,
 } from '../../ermes/ts/randomResolver.ts';
-import { resolveAssetFilterNode } from '../../ermes/ts/assetResolver.ts';
+import { permutePoolItems, populateOwnerSlotsFromPool, resolveAssetFilterNode } from '../../ermes/ts/assetResolver.ts';
 import { serializeNodeSubtree } from '../../ermes/ts/serializer.ts';
 
 test('SampleNode and SequenceNode expose dedicated POOL tab in panel schema and tabs list', () => {
@@ -289,4 +289,109 @@ test('SequenceNode written from scratch creates inline pool item, updates in pla
     assert.equal(seq.properties.pool_query, '0');
     assert.equal(isCalculatedPoolQuery('0', seq.getPoolItems()), true);
     assert.deepEqual(seq.properties.sequence.slice(0, 4), [1, 1, 0, 0]);
+});
+
+test('Unqueried pool-fed SampleNode re-picks across Refresh after onConfigure while user-pinned assets stay fixed', () => {
+    const items = [0, 1, 2, 3, 4].map(i => ({
+        id: i + 1,
+        name: 'kick_' + i + '.wav',
+        filepath: '/pool/kick_' + i + '.wav',
+    }));
+
+    const makeGraph = (sample: SampleNode, pool: AssetFilterNode) => {
+        const graph: any = {
+            extra: { global_seed: 0, global_seed_locked: false },
+            _nodes: [sample, pool],
+            links: {},
+            getNodeById: (id: number) => [sample, pool].find(n => n.id === id) || null,
+            sendActionToCanvas: () => {},
+        };
+        sample.graph = graph;
+        pool.graph = graph;
+        return graph;
+    };
+
+    const configureSample = (sample: SampleNode, props: Record<string, any>) => {
+        Object.assign(sample.properties, props);
+        sample.onConfigure({ id: sample.id, type: 'Audio/Sample', properties: props });
+    };
+
+    // 1. Saved graph with no pool_query (normalized to "" by onConfigure -> applySlotToProperties)
+    const sample = new SampleNode();
+    sample.id = 2;
+    const pool = new AssetFilterNode();
+    pool.id = 1;
+    pool.properties.parentId = 2;
+    pool.properties.refresh_mode = 'global';
+    pool.properties.selected_items = [...items];
+    const graph = makeGraph(sample, pool);
+
+    configureSample(sample, { node_name: 'Sample', sample_type: 'one_shot' });
+    assert.equal(sample.properties.pool_query, '');
+    populateOwnerSlotsFromPool(pool, sample);
+    assert.equal(sample.properties.filepath, permutePoolItems(items, 0, pool.id)[0].filepath);
+
+    const seen = new Set<string>([sample.properties.filepath]);
+    for (let step = 1; step <= 5; step++) {
+        refreshArmedSeeds(graph, false);
+        const expected = permutePoolItems(items, graph.extra.global_seed, pool.id)[0].filepath;
+        assert.equal(sample.properties.filepath, expected);
+        assert.equal(sample.getSlots()[0].filepath, expected);
+        seen.add(sample.properties.filepath);
+    }
+    assert.ok(seen.size > 1, 'Expected unqueried pool-fed SampleNode to vary across seeds');
+
+    // 2. Already-saved graph with a pool filepath baked in and empty pool_query still re-picks
+    const baked = new SampleNode();
+    baked.id = 12;
+    const bakedPool = new AssetFilterNode();
+    bakedPool.id = 11;
+    bakedPool.properties.parentId = 12;
+    bakedPool.properties.refresh_mode = 'global';
+    bakedPool.properties.selected_items = [...items];
+    const bakedGraph = makeGraph(baked, bakedPool);
+
+    configureSample(baked, {
+        node_name: 'Sample',
+        filepath: '/pool/kick_0.wav',
+        pool_query: '',
+        slots: [{ slot: 0, index: 0, filepath: '/pool/kick_0.wav', pool_query: '' }],
+    });
+    const bakedSeen = new Set<string>();
+    for (let step = 1; step <= 5; step++) {
+        refreshArmedSeeds(bakedGraph, false);
+        const expected = permutePoolItems(items, bakedGraph.extra.global_seed, bakedPool.id)[0].filepath;
+        assert.equal(baked.properties.filepath, expected);
+        bakedSeen.add(baked.properties.filepath);
+    }
+    assert.ok(bakedSeen.size > 1, 'Expected baked pool filepath with empty pool_query to re-pick');
+
+    // 3. User-pinned asset (direct name query OR filepath outside the pool) stays fixed across Refresh
+    const pinned = new SampleNode();
+    pinned.id = 22;
+    const pinnedPool = new AssetFilterNode();
+    pinnedPool.id = 21;
+    pinnedPool.properties.parentId = 22;
+    pinnedPool.properties.refresh_mode = 'global';
+    pinnedPool.properties.selected_items = [...items];
+    const pinnedGraph = makeGraph(pinned, pinnedPool);
+
+    configureSample(pinned, {
+        node_name: 'Sample',
+        filepath: '/custom/user_pinned.wav',
+        pool_query: 'user_pinned.wav',
+        slots: [{ slot: 0, index: 0, filepath: '/custom/user_pinned.wav', pool_query: 'user_pinned.wav' }],
+    });
+    for (let step = 1; step <= 3; step++) {
+        refreshArmedSeeds(pinnedGraph, false);
+        assert.equal(pinned.properties.filepath, '/custom/user_pinned.wav');
+    }
+
+    // Also: an unqueried slot whose filepath is NOT in the resolved pool items stays fixed
+    pinned.properties.pool_query = '';
+    pinned.getSlots()[0].pool_query = '';
+    pinnedPool.properties.selected_items = [...items];
+    populateOwnerSlotsFromPool(pinnedPool, pinned, items);
+    assert.equal(pinned.properties.filepath, '/custom/user_pinned.wav');
+    assert.equal(pinned.getSlots()[0].filepath, '/custom/user_pinned.wav');
 });

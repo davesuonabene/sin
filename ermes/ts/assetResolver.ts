@@ -317,10 +317,19 @@ export function populateOwnerSlotsFromPool(
     );
     const isSequential = modifierNode.properties.playbackMode === 'Sequential';
     const triggerCount = Math.max(0, Math.floor(Number(ownerNode.properties.trigger_count) || 0));
+    const poolIdentityKeys = new Set(
+        baseItems
+            .map((it: any) => getPoolItemIdentityKey(it))
+            .filter(Boolean)
+    );
 
     for (let s = 0; s < slots.length; s++) {
         const slotQuery = slots[s]?.pool_query ?? (s === activeIdx ? ownerNode.properties?.pool_query : undefined);
-        const hasExistingFixedAsset = Boolean(slots[s]?.filepath) && slotQuery === '';
+        const existingFp = String(slots[s]?.filepath || '').trim();
+        const existingKey = existingFp ? getPoolItemIdentityKey({ filepath: existingFp }) : '';
+        const hasExistingFixedAsset = Boolean(existingFp)
+            && slotQuery === ''
+            && !(existingKey && poolIdentityKeys.has(existingKey));
         if (hasExistingFixedAsset) {
             continue;
         }
