@@ -7,3 +7,6 @@ pyrubberband==0.4.0
 mutagen~=1.47.0
 typer
 sqlalchemy
+pydantic
+numpy
+scipy

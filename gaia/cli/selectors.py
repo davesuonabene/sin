@@ -5,9 +5,70 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import sys
-from typing import Any
+from typing import Any, Literal, Mapping, Sequence
 
 from .client import EXIT_NOT_FOUND, EXIT_VALIDATION, GaiaCliError, GaiaClient
+
+DEFAULT_VAULT_HINT = (
+    "Run 'gaia vault list --json' or 'sin status --json' to see valid vault IDs, storage keys, and names."
+)
+
+
+class VaultMatchError(ValueError):
+    """Structured vault selector resolution failure shared by `gaia` and `sin` CLIs."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        kind: Literal["not_found", "validation_error"] = "not_found",
+        hint: str = DEFAULT_VAULT_HINT,
+    ) -> None:
+        super().__init__(message)
+        self.message = message
+        self.kind = kind
+        self.hint = hint
+
+
+def match_vault(vault_rows: Sequence[Mapping[str, Any]], vault_ref: str | int) -> dict[str, Any]:
+    """Match a vault by ASCII integer ID, case-insensitive storage_key, or unambiguous name."""
+    ref_str = str(vault_ref if vault_ref is not None else "").strip()
+    if not ref_str:
+        raise VaultMatchError("Empty vault selector.", kind="validation_error", hint=DEFAULT_VAULT_HINT)
+
+    if ref_str.isascii() and ref_str.isdigit():
+        vid = int(ref_str)
+        for v in vault_rows:
+            try:
+                if int(v["id"]) == vid:
+                    return dict(v)
+            except (KeyError, TypeError, ValueError):
+                continue
+        raise VaultMatchError(f"Vault ID {vid} not found.", kind="not_found", hint=DEFAULT_VAULT_HINT)
+
+    low = ref_str.casefold()
+    for v in vault_rows:
+        if str(v.get("storage_key") or "").casefold() == low:
+            return dict(v)
+
+    matches = [dict(v) for v in vault_rows if str(v.get("name") or "").casefold() == low]
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        choices = ", ".join(
+            f"{m.get('id')}:{m.get('storage_key')}" for m in matches if m.get("id") is not None
+        )
+        hint = (
+            f"Matching vaults: {choices}. Pass the numeric vault ID or storage_key (or run 'gaia vault list --json')."
+            if choices
+            else DEFAULT_VAULT_HINT
+        )
+        raise VaultMatchError(
+            f"Ambiguous vault name '{ref_str}'; use vault ID or storage_key.",
+            kind="validation_error",
+            hint=hint,
+        )
+    raise VaultMatchError(f"Vault '{ref_str}' not found.", kind="not_found", hint=DEFAULT_VAULT_HINT)
 
 
 def read_stdin_tokens() -> list[str]:
@@ -28,28 +89,11 @@ def expand_ref_args(raw_refs: list[str]) -> list[str]:
 
 
 def resolve_vault(client: GaiaClient, vault_ref: str | int) -> dict[str, Any]:
-    vaults = client.vaults()
-    ref_str = str(vault_ref).strip()
-    if not ref_str:
-        raise GaiaCliError("Empty vault selector", EXIT_VALIDATION)
-
-    if ref_str.isdigit():
-        vid = int(ref_str)
-        for v in vaults:
-            if int(v["id"]) == vid:
-                return v
-        raise GaiaCliError(f"Vault ID {vid} not found", EXIT_NOT_FOUND)
-
-    low = ref_str.casefold()
-    for v in vaults:
-        if str(v.get("storage_key", "")).casefold() == low:
-            return v
-    matches = [v for v in vaults if str(v.get("name", "")).casefold() == low]
-    if len(matches) == 1:
-        return matches[0]
-    if len(matches) > 1:
-        raise GaiaCliError(f"Ambiguous vault name '{ref_str}'; use vault ID or storage_key", EXIT_VALIDATION)
-    raise GaiaCliError(f"Vault '{ref_str}' not found", EXIT_NOT_FOUND)
+    try:
+        return match_vault(client.vaults(), vault_ref)
+    except VaultMatchError as exc:
+        exit_code = EXIT_NOT_FOUND if exc.kind == "not_found" else EXIT_VALIDATION
+        raise GaiaCliError(exc.message, exit_code, error_code=exc.kind, hint=exc.hint) from exc
 
 
 def split_vault_prefix(ref: str) -> tuple[str | None, str]:

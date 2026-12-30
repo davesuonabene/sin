@@ -9,11 +9,12 @@ from sqlalchemy.orm import sessionmaker, declarative_base
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_DATABASE_URL = "sqlite:///./gaia.db"
 # Set to "1" by tests/gaia_test_isolation.py; also inferred from the test runner.
 TESTING_ENV_FLAG = "GAIA_TESTING"
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEVELOPER_DATABASE_PATH = PROJECT_ROOT / "gaia.db"
+DEFAULT_DATABASE_PATH = DEVELOPER_DATABASE_PATH.resolve()
+DEFAULT_DATABASE_URL = "sqlite:///" + DEFAULT_DATABASE_PATH.as_posix()
 
 
 class UnsafeTestDatabaseError(RuntimeError):
@@ -76,7 +77,7 @@ def assert_safe_database_url(url: str | None, *, under_tests: bool | None = None
 
 
 assert_safe_database_url(os.environ.get("GAIA_DATABASE_URL"))
-SQLALCHEMY_DATABASE_URL = os.environ.get("GAIA_DATABASE_URL", DEFAULT_DATABASE_URL)
+SQLALCHEMY_DATABASE_URL = (os.environ.get("GAIA_DATABASE_URL") or "").strip() or DEFAULT_DATABASE_URL
 
 _engine_kwargs = {"connect_args": {"check_same_thread": False}}
 if ":memory:" not in SQLALCHEMY_DATABASE_URL:

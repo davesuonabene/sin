@@ -27,6 +27,7 @@ selector. All changes are validated before the transaction is committed.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import json
 import os
@@ -170,10 +171,16 @@ def _record_sqlite_history_patch(
     return int(cursor.lastrowid) if cursor.lastrowid is not None else None
 
 
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_DATABASE_PATH = (_PROJECT_ROOT / "gaia.db").resolve()
+
+
 def database_path(value: str | None = None) -> Path:
-    configured = value or os.environ.get("GAIA_DATABASE_URL") or "gaia.db"
+    configured = (value or os.environ.get("GAIA_DATABASE_URL") or "").strip()
+    if not configured:
+        return DEFAULT_DATABASE_PATH
     if configured.startswith("sqlite:///"):
-        configured = configured.removeprefix("sqlite:///")
+        configured = configured.removeprefix("sqlite:///").split("?", 1)[0]
     elif "://" in configured:
         raise MetadataEditError("The metadata CLI currently supports GAIA's SQLite database only")
     return Path(configured).expanduser().resolve()
@@ -641,7 +648,7 @@ def main(argv: list[str] | None = None) -> int:
                     raise MetadataEditError(f"GAIA server unreachable at {base_url}")
 
         committed = False
-        with connect(args.database) as connection:
+        with contextlib.closing(connect(args.database)) as connection:
             if args.command == "list":
                 result: Any = list_tracks(connection, args.query, args.limit)
             elif args.command == "show":

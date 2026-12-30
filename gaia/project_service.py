@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import mimetypes
 import os
 from pathlib import Path
 import re
@@ -19,6 +18,7 @@ from . import (
     integrity,
     link_kinds,
     midi_parser,
+    mime_types,
     models,
     reference_service,
     schemas,
@@ -160,7 +160,7 @@ def _count_folder_contents(db: Session, folder_id: int, context_project_id: int 
 def file_schema_for_path(path: Path, vault_id: int, parent_id: int | None = None):
     """Register files as generic media until a user classifies them otherwise."""
     extension = path.suffix.lower()
-    mime_type = mimetypes.guess_type(str(path))[0]
+    mime_type = mime_types.guess_mime_type(path)
     size_bytes = path.stat().st_size
     file_hash = integrity.calculate_file_hash(str(path))
     duration = None

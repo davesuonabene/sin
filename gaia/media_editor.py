@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections import OrderedDict
 import math
-import mimetypes
 import os
 from pathlib import Path
 import re
@@ -28,6 +27,7 @@ from . import (
     disk_guard,
     integrity,
     link_kinds,
+    mime_types,
     models,
     project_manifest,
     project_service,
@@ -1240,7 +1240,7 @@ def _render_override(db: Session, request: schemas.MediaEditRequest, validated: 
         new_size = temporary.stat().st_size
         new_hash = integrity.calculate_file_hash(str(temporary))
         new_duration = float(sf.info(str(temporary)).duration)
-        new_mime_type = mimetypes.guess_type(str(temporary))[0] or target.mime_type
+        new_mime_type = mime_types.guess_mime_type(temporary) or mime_types.normalize_mime_type(target.mime_type)
         try:
             os.link(target_path, backup)
         except OSError:

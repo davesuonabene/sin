@@ -21,7 +21,7 @@ from api import (
     LibraryBpmUpdateRequest,
     update_library_bpm,
 )
-from gaia import collection_importer, crud, deletion_service, import_jobs as import_jobs_module, midi_parser, models, profiles, project_service, reference_service, schemas, text_analyzer, vaults
+from gaia import collection_importer, crud, deletion_service, import_jobs as import_jobs_module, midi_parser, mime_types, models, profiles, project_service, reference_service, schemas, text_analyzer, vaults
 from gaia.import_jobs import ImportPreviewError, import_job_manager
 from gaia.routers import items as items_router, sin_proposals as sin_proposals_router
 from tests.support import GaiaTestCase, slow
@@ -482,6 +482,29 @@ class TestGaiaLibrary(GaiaTestCase):
         self.assertFalse(snapshot_path.exists())
         self.assertTrue(source.exists())
         self.assertTrue((source / "readme.txt").exists())
+
+    def test_wav_mime_type_aliases_normalize_to_audio_wav(self):
+        source = self.temp_path / "macos_mime_pack"
+        self.write_audio(source / "Loops", "Groove 120 BPM.wav", seconds=0.2)
+        with patch("gaia.mime_types.mimetypes.guess_type", return_value=("audio/x-wav", None)):
+            self.assertEqual(mime_types.guess_mime_type("loop.wav"), "audio/wav")
+            self.assertEqual(mime_types.normalize_mime_type("AUDIO/VND.WAVE"), "audio/wav")
+            self.assertEqual(mime_types.normalize_mime_type("audio/wave"), "audio/wav")
+            preview = self.preview_import(source)
+            job = self.start_import(preview, folder_assignments={".": "profile:sample_pack"})
+            self.assertEqual(job["status"], "completed")
+            collection = crud.get_item(self.db, job["result_items"][0]["id"])
+            content = next(entry for entry in collection.contents if entry["streamable"])
+            self.assertEqual(content["mime_type"], "audio/wav")
+            self.assertEqual(
+                items_router.stream_collection_content(collection.id, content["index"], self.db).media_type,
+                "audio/wav",
+            )
+        # Also verify legacy DB rows stored with audio/x-wav stream as audio/wav
+        child = crud.get_item(self.db, content["child_id"])
+        child.mime_type = "audio/x-wav"
+        self.db.commit()
+        self.assertEqual(items_router.stream_item(child.id, self.db).media_type, "audio/wav")
 
     def test_import_preserves_original_sources(self):
         source = self.temp_path / "nested-source-pack"

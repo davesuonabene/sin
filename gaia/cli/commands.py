@@ -65,7 +65,7 @@ def _make_common_parser() -> argparse.ArgumentParser:
 
 
 def _vault_id_opt(client: GaiaClient, vault_ref: str | None) -> int | None:
-    if not vault_ref:
+    if vault_ref is None:
         return None
     return int(resolve_vault(client, vault_ref)["id"])
 

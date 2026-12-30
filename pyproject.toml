@@ -11,6 +11,7 @@ requires-python = ">=3.9"
 dependencies = [
     "fastapi",
     "uvicorn",
+    "websockets",
     "librosa~=0.11.0",
     "soundfile",
     "pyrubberband==0.4.0",
@@ -19,8 +20,23 @@ dependencies = [
     "sqlalchemy",
     "pydantic",
     "numpy",
+    "scipy",
+]
+
+[project.optional-dependencies]
+dev = [
+    "httpx",
+]
+test = [
+    "httpx",
 ]
 
 [project.scripts]
 sin = "cli:app"
 gaia = "gaia.cli:main"
+
+[tool.setuptools]
+py-modules = ["api", "cli", "run"]
+
+[tool.setuptools.packages.find]
+include = ["core*", "ermes*", "gaia*"]

@@ -23,6 +23,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import sys
 import tempfile
@@ -708,6 +709,300 @@ class TestSingleBackendAndCliContract(GaiaTestCase):
             self.assertIn("services", st)
             self.assertIn("saves", st)
             self.assertEqual(st["discovery"]["sin_schema"], "sin schema --json")
+
+
+_KNOWN_SIN_DOCS_FLAG_DRIFT = frozenset({
+    ("calibrate-preamp", "--id"),       # docs/cli.md lists --profile-id
+    ("calibrate-preamp", "--family"),   # docs/cli.md lists --device-family
+    ("library.search", "--type"),       # docs/cli.md lists --item-type
+})
+
+_KNOWN_GAIA_GLOBAL_FLAG_DRIFT = frozenset({
+    "--url",
+    "--quiet",
+})
+
+
+class TestCliSchemaDocsDrift(unittest.TestCase):
+    """Cheap, deterministic drift checks between live CLI schemas and docs/cli.md."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        from gaia.cli.commands import build_parser
+        from gaia.cli.schema import introspect_argparse
+
+        cls.docs_text = (PROJECT_ROOT / "docs" / "cli.md").read_text(encoding="utf-8")
+        res = CliRunner().invoke(sin_cli.app, ["schema", "--json"])
+        if res.exit_code != 0:
+            raise AssertionError(f"sin schema --json failed: {res.stderr}")
+        cls.sin_schema = json.loads(res.stdout)
+        cls.gaia_schema = introspect_argparse(build_parser())
+
+    def test_docs_cli_mentions_every_sin_and_gaia_command(self) -> None:
+        missing_sin: list[str] = []
+        for cmd_key, _spec in _walk_leaf_commands(self.sin_schema.get("commands") or {}):
+            cmd_text = cmd_key.replace(".", " ")
+            if cmd_text not in self.docs_text:
+                missing_sin.append(f"sin {cmd_text}")
+
+        missing_gaia: list[str] = []
+        for cmd_key, _spec in _walk_leaf_commands(self.gaia_schema.get("commands") or {}):
+            parts = cmd_key.split(".")
+            if len(parts) == 1:
+                ok = bool(re.search(rf"`[^`]*\b{re.escape(parts[0])}\b[^`]*`", self.docs_text))
+            else:
+                ok = bool(
+                    re.search(
+                        rf"`[^`]*\b{re.escape(parts[0])}\b[^`]*\b{re.escape(parts[1])}\b[^`]*`",
+                        self.docs_text,
+                    )
+                )
+            if not ok:
+                missing_gaia.append(f"gaia {' '.join(parts)}")
+
+        self.assertEqual(
+            missing_sin + missing_gaia,
+            [],
+            f"Commands present in live CLI schema but missing from docs/cli.md: {missing_sin + missing_gaia}",
+        )
+
+    def test_docs_cli_sin_flags_and_gaia_documented_flags_drift(self) -> None:
+        missing_sin_flags: set[tuple[str, str]] = set()
+        for cmd_key, spec in _walk_leaf_commands(self.sin_schema.get("commands") or {}):
+            for opt in spec.get("options") or []:
+                longs = [f for f in (opt.get("flags") or []) if f.startswith("--")]
+                if longs and not any(
+                    re.search(rf"(?<![A-Za-z0-9_-]){re.escape(f)}(?![A-Za-z0-9_-])", self.docs_text)
+                    for f in longs
+                ):
+                    missing_sin_flags.add((cmd_key, longs[0]))
+
+        unexpected_sin = sorted(missing_sin_flags - _KNOWN_SIN_DOCS_FLAG_DRIFT)
+        self.assertEqual(
+            unexpected_sin,
+            [],
+            f"New undocumented SIN CLI flag(s) missing from docs/cli.md: {unexpected_sin}",
+        )
+
+        # GAIA global options
+        missing_gaia_globals: set[str] = set()
+        for opt in self.gaia_schema.get("global_options") or []:
+            longs = [f for f in (opt.get("flags") or []) if f.startswith("--")]
+            if longs and not any(
+                re.search(rf"(?<![A-Za-z0-9_-]){re.escape(f)}(?![A-Za-z0-9_-])", self.docs_text)
+                for f in longs
+            ):
+                missing_gaia_globals.add(longs[0])
+
+        unexpected_globals = sorted(missing_gaia_globals - _KNOWN_GAIA_GLOBAL_FLAG_DRIFT)
+        self.assertEqual(
+            unexpected_globals,
+            [],
+            f"New undocumented GAIA global flag(s) missing from docs/cli.md: {unexpected_globals}",
+        )
+
+        # Core contract flags must be documented
+        all_gaia_flags: set[str] = set()
+        for opt in self.gaia_schema.get("global_options") or []:
+            all_gaia_flags.update(opt.get("flags") or [])
+        for _cmd, spec in _walk_leaf_commands(self.gaia_schema.get("commands") or {}):
+            for opt in spec.get("options") or []:
+                all_gaia_flags.update(opt.get("flags") or [])
+
+        for core_flag in (
+            "--json",
+            "--actor",
+            "--dry-run",
+            "--fields",
+            "--ids",
+            "--ids-only",
+            "--if-not-exists",
+            "--include-openapi",
+        ):
+            self.assertIn(core_flag, all_gaia_flags, f"Live gaia CLI missing core flag {core_flag}")
+            self.assertRegex(
+                self.docs_text,
+                rf"(?<![A-Za-z0-9_-]){re.escape(core_flag)}(?![A-Za-z0-9_-])",
+                f"docs/cli.md missing core flag {core_flag}",
+            )
+
+        # Reverse drift: every --flag mentioned inside the `gaia` section of docs/cli.md must exist in live schema
+        gaia_start = self.docs_text.index("## 3. `gaia` CLI")
+        gaia_end = self.docs_text.index("## 4. ", gaia_start)
+        gaia_section = self.docs_text[gaia_start:gaia_end]
+        doc_gaia_flags = set(re.findall(r"(?<![A-Za-z0-9_-])(--[a-z][a-z0-9-]*)", gaia_section))
+        stale_gaia_flags = sorted(doc_gaia_flags - all_gaia_flags)
+        self.assertEqual(
+            stale_gaia_flags,
+            [],
+            f"Flag(s) documented in docs/cli.md GAIA section do not exist in live gaia schema: {stale_gaia_flags}",
+        )
+
+
+class TestVaultSelectorParity(GaiaTestCase):
+    """Verify identical --vault matching and error semantics across `gaia` and `sin` CLIs."""
+
+    def setUp(self):
+        super().setUp()
+        catalog.catalog_runtime.ensure_schema(catalog.unwrap_raw_connection(self.db))
+
+        def _override_get_db():
+            db = self.session_factory()
+            try:
+                yield db
+            finally:
+                db.close()
+
+        gaia_main.app.dependency_overrides[database.get_db] = _override_get_db
+        self.addCleanup(gaia_main.app.dependency_overrides.clear)
+        self.gaia_http = AsgiClient(gaia_main.app)
+
+        # Add a second vault and two vaults sharing the same display name for ambiguity testing
+        self.vault_other = vaults.create_vault(self.db, "Synths Vault", None, None, "quick")
+        self.vault_dup_a = vaults.create_vault(self.db, "Shared Name", None, None, "quick")
+        self.vault_dup_b = vaults.create_vault(self.db, "Shared Name Temp", None, None, "quick")
+        self.vault_dup_b.name = "shared name"  # Case-insensitive ambiguity (SQLite UNIQUE is case-sensitive)
+        w_default = self.write_audio(vaults.vault_store(self.vault), "Kick_Default.wav")
+        w_other = self.write_audio(vaults.vault_store(self.vault_other), "Lead_Synth.wav")
+        crud.create_item(
+            self.db,
+            schemas.SampleItemCreate(
+                absolute_path=str(w_default.resolve()),
+                vault_id=self.vault.id,
+                type="sample",
+                bpm=128,
+            ),
+        )
+        crud.create_item(
+            self.db,
+            schemas.SampleItemCreate(
+                absolute_path=str(w_other.resolve()),
+                vault_id=self.vault_other.id,
+                type="sample",
+                bpm=140,
+            ),
+        )
+        self.db.commit()
+
+        patcher = patch.object(GaiaClient, "request", _make_asgi_request_shim(self.gaia_http))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.sin_runner = CliRunner()
+
+    def _run_gaia(self, argv: list[str]) -> tuple[int, str, str]:
+        out = io.StringIO()
+        err = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = gaia_cli_main(argv)
+        return code, out.getvalue(), err.getvalue()
+
+    def _make_parity_db(self, root: Path) -> tuple[str, list[dict]]:
+        db_path = root / "parity.db"
+        wav_a = root / "a.wav"
+        wav_b = root / "b.wav"
+        sf.write(str(wav_a), np.full((800, 1), 0.2, dtype=np.float32), 8000, subtype="PCM_16")
+        sf.write(str(wav_b), np.full((800, 1), 0.2, dtype=np.float32), 8000, subtype="PCM_16")
+        vault_rows = [
+            {"id": self.vault.id, "storage_key": self.vault.storage_key, "name": self.vault.name},
+            {"id": self.vault_other.id, "storage_key": self.vault_other.storage_key, "name": self.vault_other.name},
+            {"id": self.vault_dup_a.id, "storage_key": self.vault_dup_a.storage_key, "name": "Shared Name"},
+            {"id": self.vault_dup_b.id, "storage_key": self.vault_dup_b.storage_key, "name": "Shared Name"},
+        ]
+        conn = sqlite3.connect(str(db_path))
+        try:
+            conn.execute("CREATE TABLE vaults (id INTEGER PRIMARY KEY, storage_key TEXT, name TEXT)")
+            conn.execute(
+                "CREATE TABLE items (id INTEGER PRIMARY KEY, vault_id INTEGER, absolute_path TEXT, type TEXT, storage_mode TEXT, availability TEXT)"
+            )
+            conn.execute("CREATE TABLE sample_items (id INTEGER PRIMARY KEY, bpm REAL, key TEXT)")
+            conn.execute("CREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT)")
+            conn.execute("CREATE TABLE item_tags (item_id INTEGER, tag_id INTEGER)")
+            conn.executemany(
+                "INSERT INTO vaults (id, storage_key, name) VALUES (?, ?, ?)",
+                [(v["id"], v["storage_key"], v["name"]) for v in vault_rows],
+            )
+            conn.executemany(
+                "INSERT INTO items (id, vault_id, absolute_path, type, storage_mode, availability) VALUES (?, ?, ?, 'sample', 'managed', 'ready')",
+                [(100, self.vault.id, str(wav_a)), (200, self.vault_other.id, str(wav_b))],
+            )
+            conn.executemany("INSERT INTO sample_items (id, bpm, key) VALUES (?, ?, ?)", [(100, 128.0, "C"), (200, 140.0, "Am")])
+            conn.commit()
+        finally:
+            conn.close()
+        return f"sqlite:///{db_path.as_posix()}", vault_rows
+
+    def test_vault_selector_parity_valid_and_invalid_across_gaia_and_sin(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            db_url, vault_rows = self._make_parity_db(Path(td))
+
+            valid_selectors = (
+                str(self.vault.id),
+                self.vault.storage_key.upper(),
+                self.vault.name.lower(),
+            )
+            for selector in valid_selectors:
+                with self.subTest(valid_selector=selector):
+                    # gaia search
+                    c_g, o_g, e_g = self._run_gaia(["search", "--vault", selector, "--json"])
+                    self.assertEqual(c_g, 0, e_g)
+                    g_items = json.loads(o_g)["data"]
+                    self.assertTrue(g_items)
+                    self.assertTrue(all(it["vault_id"] == self.vault.id for it in g_items))
+
+                    # sin library search (SQLite offline)
+                    with patch.dict(os.environ, {"GAIA_DATABASE_URL": db_url}, clear=False):
+                        os.environ.pop("GAIA_URL", None)
+                        r_s = self.sin_runner.invoke(sin_cli.app, ["library", "search", "--vault", selector, "--json"])
+                    self.assertEqual(r_s.exit_code, 0, r_s.stderr)
+                    s_items = json.loads(r_s.stdout)
+                    self.assertTrue(s_items)
+                    self.assertTrue(all(it["vault"] == self.vault.storage_key for it in s_items))
+
+            invalid_cases = (
+                ("unknown-name", "not_found"),
+                ("999999", "not_found"),
+                ("Shared Name", "validation_error"),
+                ("", "validation_error"),
+                ("   ", "validation_error"),
+                ("\u00b2", "not_found"),  # unicode digit '²' must not crash int()
+            )
+            for selector, expected_error in invalid_cases:
+                with self.subTest(invalid_selector=selector):
+                    # gaia search & gaia ls
+                    for g_cmd in ("search", "ls"):
+                        c_g, o_g, e_g = self._run_gaia([g_cmd, "--vault", selector, "--json"])
+                        self.assertNotEqual(c_g, 0, f"gaia {g_cmd} --vault {selector!r} should fail")
+                        self.assertEqual(o_g.strip(), "", f"Expected empty stdout: {o_g!r}")
+                        self.assertNotIn("Traceback", e_g)
+                        err_g = json.loads(e_g)
+                        self.assertEqual(err_g["error"], expected_error, err_g)
+                        self.assertTrue(err_g.get("hint"), err_g)
+
+                    # sin library search (SQLite offline)
+                    with patch.dict(os.environ, {"GAIA_DATABASE_URL": db_url}, clear=False):
+                        os.environ.pop("GAIA_URL", None)
+                        r_s = self.sin_runner.invoke(sin_cli.app, ["library", "search", "--vault", selector, "--json"])
+                    self.assertNotEqual(r_s.exit_code, 0, f"sin --vault {selector!r} should fail")
+                    self.assertEqual(r_s.stdout.strip(), "", f"Expected empty stdout: {r_s.stdout!r}")
+                    self.assertNotIn("Traceback", r_s.stderr)
+                    err_s = json.loads(r_s.stderr)
+                    self.assertEqual(err_s["error"], expected_error, err_s)
+                    self.assertTrue(err_s.get("hint"), err_s)
+
+                    # sin library search (HTTP path must never fall back to SQLite or return other vaults)
+                    def _fake_http(url, *, timeout=2.0, actor=None):
+                        if url.endswith("/vaults/"):
+                            return vault_rows
+                        raise AssertionError(f"Must not query catalog when --vault {selector!r} is invalid: {url}")
+
+                    with patch.dict(os.environ, {"GAIA_URL": "http://127.0.0.1:19999", "GAIA_DATABASE_URL": db_url}, clear=False):
+                        with patch.object(sin_cli, "_http_get_json", side_effect=_fake_http):
+                            r_sh = self.sin_runner.invoke(sin_cli.app, ["library", "search", "--vault", selector, "--json"])
+                    self.assertNotEqual(r_sh.exit_code, 0, f"sin HTTP --vault {selector!r} should fail")
+                    self.assertEqual(r_sh.stdout.strip(), "")
+                    err_sh = json.loads(r_sh.stderr)
+                    self.assertEqual(err_sh["error"], expected_error, err_sh)
+                    self.assertTrue(err_sh.get("hint"), err_sh)
 
 
 if __name__ == "__main__":

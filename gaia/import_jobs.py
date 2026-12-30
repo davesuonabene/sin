@@ -5,7 +5,6 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
-import mimetypes
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -28,6 +27,7 @@ except ImportError:
 from . import (
     collection_importer,
     crud,
+    mime_types,
     database,
     integrity,
     models,
@@ -171,7 +171,7 @@ def _file_entry(relative_path: str, size: int, modified_ns: int, index: int, sig
         "family": family,
         "type": item_type,
         "allowed_types": list(FILE_FAMILY_TYPES[family]),
-        "mime_type": mimetypes.guess_type(relative)[0],
+        "mime_type": mime_types.guess_mime_type(relative),
         "size_bytes": int(size),
         "modified_ns": int(modified_ns),
         "signature": signature,

@@ -4,14 +4,13 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 import json
-import mimetypes
 import os
 from pathlib import Path
 from typing import Any
 
 from sqlalchemy.orm import Session
 
-from . import collection_importer, crud, link_kinds, models, project_service, reference_service, schemas, vaults
+from . import collection_importer, crud, link_kinds, mime_types, models, project_service, reference_service, schemas, vaults
 
 
 IGNORE_EXTENSIONS = {
@@ -802,7 +801,7 @@ def reconcile_vault(
 
         item_type = infer_file_type(file_path.name)
         file_size = file_path.stat().st_size
-        mime_type = mimetypes.guess_type(str(file_path))[0]
+        mime_type = mime_types.guess_mime_type(file_path)
 
         schema = schemas.ItemCreate(
             absolute_path=str(file_path),

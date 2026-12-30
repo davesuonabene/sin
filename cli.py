@@ -48,6 +48,7 @@ from core.api_errors import (
 from core.env_config import load_sin_env
 from core.engines import get_renderer_for_node
 from core.runtime_trace import collect_runtime_trace
+from gaia.cli.selectors import VaultMatchError, match_vault
 
 load_sin_env()
 from core.system import System
@@ -353,10 +354,12 @@ def _get_gaia_db() -> Optional[Path]:
     if configured is not None:
         return configured
 
+    if os.environ.get("GAIA_TESTING") == "1" and os.environ.get("SIN_TEST_INTEGRATION") != "1":
+        return None
+
     candidates = [
         PROJECT_ROOT / "gaia.db",
         PROJECT_ROOT / "gaia" / "gaia.db",
-        Path.cwd() / "gaia.db",
     ]
     for c in candidates:
         if c.is_file():
@@ -365,33 +368,8 @@ def _get_gaia_db() -> Optional[Path]:
 
 
 def _resolve_vault_match(vault_rows: List[Dict[str, Any]], vault_ref: str) -> Dict[str, Any]:
-    """Match a vault by integer ID, case-insensitive storage_key, or unambiguous name."""
-    ref = str(vault_ref or "").strip()
-    if not ref:
-        raise ValueError("Empty vault selector.")
-
-    if ref.isdigit():
-        vid = int(ref)
-        for row in vault_rows:
-            try:
-                if int(row.get("id")) == vid:
-                    return row
-            except (TypeError, ValueError):
-                continue
-        raise ValueError(f"Vault ID {vid} not found.")
-
-    low = ref.casefold()
-    for row in vault_rows:
-        if str(row.get("storage_key") or "").casefold() == low:
-            return row
-
-    name_matches = [row for row in vault_rows if str(row.get("name") or "").casefold() == low]
-    if len(name_matches) == 1:
-        return name_matches[0]
-    if len(name_matches) > 1:
-        raise ValueError(f"Ambiguous vault name '{ref}'; use vault ID or storage_key.")
-
-    raise ValueError(f"Vault '{ref}' not found.")
+    """Match a vault using the shared `gaia.cli.selectors.match_vault` contract."""
+    return match_vault(vault_rows, vault_ref)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1232,9 +1210,10 @@ def library_search(
     results: List[Dict[str, Any]] | None = None
     explicit_gaia_url = os.environ.get("GAIA_URL")
     gaia_url = (explicit_gaia_url or "http://127.0.0.1:8001").rstrip("/")
+    in_testing = os.environ.get("GAIA_TESTING") == "1" and os.environ.get("SIN_TEST_INTEGRATION") != "1"
     # When a caller explicitly points GAIA_DATABASE_URL at an existing SQLite DB
-    # without setting GAIA_URL, query that DB directly instead of a live :8001 server.
-    skip_default_http = (_configured_gaia_db() is not None) and not explicit_gaia_url
+    # (or inside isolated tests) without setting GAIA_URL, avoid hitting a live :8001 server.
+    skip_default_http = (in_testing or _configured_gaia_db() is not None) and not explicit_gaia_url
 
     if not skip_default_http:
         try:
@@ -1242,14 +1221,14 @@ def library_search(
             if vault is not None:
                 vault_rows = _http_get_json(f"{gaia_url}/vaults/", timeout=1.0, actor=actor)
                 try:
-                    match = _resolve_vault_match(vault_rows, vault)
-                except ValueError as exc:
+                    match = match_vault(vault_rows, vault)
+                except VaultMatchError as exc:
                     _emit_cli_error(
-                        "not_found" if "not found" in str(exc).lower() else "validation_error",
+                        exc.kind,
                         str(exc),
-                        hint="Run 'gaia vault list --json' or 'sin status --json' to see valid vault IDs and names.",
+                        hint=exc.hint,
                         json_output=json_output,
-                        exit_code=1,
+                        exit_code=1 if exc.kind == "not_found" else 2,
                     )
                 vault_id = int(match["id"])
 
@@ -1305,14 +1284,14 @@ def library_search(
                     select_v.append("name")
                 vault_rows = [dict(r) for r in conn.execute(f"SELECT {', '.join(select_v)} FROM vaults").fetchall()]
                 try:
-                    match = _resolve_vault_match(vault_rows, vault)
-                except ValueError as exc:
+                    match = match_vault(vault_rows, vault)
+                except VaultMatchError as exc:
                     _emit_cli_error(
-                        "not_found" if "not found" in str(exc).lower() else "validation_error",
+                        exc.kind,
                         str(exc),
-                        hint="Run 'gaia vault list --json' or 'sin status --json' to see valid vault IDs and names.",
+                        hint=exc.hint,
                         json_output=json_output,
-                        exit_code=1,
+                        exit_code=1 if exc.kind == "not_found" else 2,
                     )
                 resolved_vault_id = int(match["id"])
 
@@ -1445,7 +1424,8 @@ def library_verify(
     lookup_source = "none"
     explicit_gaia_url = os.environ.get("GAIA_URL")
     gaia_url = (explicit_gaia_url or "http://127.0.0.1:8001").rstrip("/")
-    skip_default_http = (_configured_gaia_db() is not None) and not explicit_gaia_url
+    in_testing = os.environ.get("GAIA_TESTING") == "1" and os.environ.get("SIN_TEST_INTEGRATION") != "1"
+    skip_default_http = (in_testing or _configured_gaia_db() is not None) and not explicit_gaia_url
 
     if referenced_ids and not skip_default_http:
         try:

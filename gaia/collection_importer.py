@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import mimetypes
 import os
 from pathlib import Path, PurePosixPath
 import json
@@ -17,7 +16,7 @@ from typing import Any
 import soundfile as sf
 from mutagen import File as MutagenFile
 
-from . import midi_parser, text_analyzer
+from . import midi_parser, mime_types, text_analyzer
 
 
 AUDIO_EXTENSIONS = {
@@ -559,7 +558,7 @@ def build_manifest(root: Path) -> list[dict[str, Any]]:
                     if extension in AUDIO_EXTENSIONS
                     else "file"
                 ),
-                "mime_type": mimetypes.guess_type(str(file_path))[0],
+                "mime_type": mime_types.guess_mime_type(file_path),
                 "size_bytes": file_path.stat().st_size,
                 "duration_seconds": None,
                 "bpm": None,

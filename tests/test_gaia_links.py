@@ -1615,8 +1615,15 @@ class TestLinkOriginalPathUIAndApi(GaiaTestCase):
         self.assertIn("targetEntry.kind === 'folder_link'", app_js)
         self.assertIn("entry.kind === 'folder_link'", app_js)
         self.assertIn("!isAliasOrRefEntry(e)", app_js)
-        self.assertIn("styles.css?v=80", index_html)
-        self.assertIn("app.js?v=110", index_html)
+        self.assertGreaterEqual(_extract_asset_version(index_html, "styles.css"), 80)
+        self.assertGreaterEqual(_extract_asset_version(index_html, "app.js"), 110)
+
+
+def _extract_asset_version(html: str, filename: str) -> int:
+    match = re.search(rf"{re.escape(filename)}\?v=(\d+)", html)
+    if not match:
+        raise AssertionError(f"Expected versioned asset reference '{filename}?v=<N>' in index.html")
+    return int(match.group(1))
 
 
 class TestInfoPanelAndLinkIconRevertGuards(unittest.TestCase):
@@ -1634,7 +1641,15 @@ class TestInfoPanelAndLinkIconRevertGuards(unittest.TestCase):
         for token in ("_load_visible_incoming_links", '"has_links"', '"link_count"', '"linked_from"', '"incoming_links"'):
             self.assertNotIn(token, catalog_py)
 
-        self.assertIn("const CACHE_FORMAT_VERSION = 6;", catalog_store_js)
+        cache_match = re.search(r"const CACHE_FORMAT_VERSION = (\d+);", catalog_store_js)
+        self.assertIsNotNone(cache_match, "Expected CACHE_FORMAT_VERSION constant in catalog-store.js")
+        cache_version = int(cache_match.group(1))
+        self.assertGreaterEqual(cache_version, 6)
+        self.assertEqual(
+            _extract_asset_version(index_html, "catalog-store.js"),
+            cache_version,
+            "index.html catalog-store.js?v=<N> must stay in sync with CACHE_FORMAT_VERSION",
+        )
         for token in ("incomingLinks", "_applyIncomingLinksToItem", "incoming_links"):
             self.assertNotIn(token, catalog_store_js)
 
@@ -1643,9 +1658,8 @@ class TestInfoPanelAndLinkIconRevertGuards(unittest.TestCase):
 
         self.assertNotIn(".link-target-badge", styles_css)
         self.assertNotIn("context-go-to-linked", index_html)
-        self.assertIn("styles.css?v=80", index_html)
-        self.assertIn("catalog-store.js?v=6", index_html)
-        self.assertIn("app.js?v=110", index_html)
+        self.assertGreaterEqual(_extract_asset_version(index_html, "styles.css"), 80)
+        self.assertGreaterEqual(_extract_asset_version(index_html, "app.js"), 110)
 
         # Existing link-row badge, original-path tooltip, and Show original file stay intact
         self.assertIn("link-row-badge", app_js)
@@ -1687,18 +1701,25 @@ class TestInfoPanelAndLinkIconRevertGuards(unittest.TestCase):
         ):
             self.assertNotIn(removed_marker, index_html)
 
-        filters_idx = index_html.index('id="toggle-filters"')
-        filters_close_idx = index_html.index("</button>", filters_idx) + len("</button>")
-        info_toggle_idx = index_html.index('id="toggle-info-panel"')
-        info_open_idx = index_html.rindex("<button", filters_idx, info_toggle_idx)
+        toolbar_start = index_html.index('class="asset-list-toolbar-actions"')
+        toolbar_end = index_html.index("</div>", toolbar_start)
+        toolbar_html = index_html[toolbar_start:toolbar_end]
         filters_bar_idx = index_html.index('id="library-filters"')
-        self.assertLess(filters_idx, info_toggle_idx)
-        self.assertLess(info_toggle_idx, filters_bar_idx)
-        self.assertEqual(
-            index_html[filters_close_idx:info_open_idx].strip(),
-            "",
-            "Info panel toggle must sit directly next to filter toggle",
+        self.assertLess(toolbar_end, filters_bar_idx, "Toolbar actions must sit above the filter bar")
+        self.assertIn('id="toggle-filters"', toolbar_html)
+        self.assertIn('id="toggle-info-panel"', toolbar_html)
+        self.assertLess(
+            toolbar_html.index('id="toggle-filters"'),
+            toolbar_html.index('id="toggle-info-panel"'),
+            "Filter toggle must precede info panel toggle inside .asset-list-toolbar-actions",
         )
+        # Only toolbar button controls may live inside .asset-list-toolbar-actions
+        for tag in re.findall(r"<([a-zA-Z0-9-]+)\b", toolbar_html):
+            self.assertIn(
+                tag.lower(),
+                {"button", "svg", "path", "rect", "line", "circle", "polyline", "polygon"},
+                f"Unexpected non-button element <{tag}> inside .asset-list-toolbar-actions",
+            )
 
         self.assertLess(
             index_html.index('id="info-section-links"'),

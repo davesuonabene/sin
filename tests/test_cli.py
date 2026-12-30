@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import tests.gaia_test_isolation  # noqa: F401  (must stay the first import)
 import io
 import json
 import os
@@ -144,32 +145,98 @@ class TestSinCli(unittest.TestCase):
             self.assertIsInstance(node["pos"][0], (int, float))
             self.assertIsInstance(node["pos"][1], (int, float))
 
+    def _seed_preset_gaia_db(self, root: Path, presets: list[Path]) -> Path:
+        """Create a self-contained SQLite DB containing every GAIA item ID referenced by presets."""
+        item_ids: set[int] = set()
+        for preset_path in presets:
+            doc = json.loads(preset_path.read_text(encoding="utf-8"))
+            for node in doc.get("nodes", []):
+                for item in (node.get("properties") or {}).get("selected_items", []):
+                    raw_id = item.get("id") if isinstance(item, dict) else item
+                    if isinstance(raw_id, int) and not isinstance(raw_id, bool):
+                        item_ids.add(raw_id)
+
+        sr = 44100
+        t = np.arange(int(sr * 0.08), dtype=np.float32) / float(sr)
+        wav = (0.12 * np.sin(2.0 * np.pi * 160.0 * t) * np.exp(-30.0 * t)).astype(np.float32)
+        wav_path = root / "preset_hit.wav"
+        sf.write(str(wav_path), wav.reshape(-1, 1), sr, subtype="PCM_16")
+
+        db_path = root / "preset_gaia.db"
+        conn = sqlite3.connect(str(db_path))
+        try:
+            conn.execute("CREATE TABLE vaults (id INTEGER PRIMARY KEY, storage_key TEXT, name TEXT)")
+            conn.execute(
+                "CREATE TABLE items ("
+                "id INTEGER PRIMARY KEY, vault_id INTEGER, absolute_path TEXT, "
+                "type TEXT, storage_mode TEXT, availability TEXT, metadata_json TEXT"
+                ")"
+            )
+            conn.execute("CREATE TABLE sample_items (id INTEGER PRIMARY KEY, bpm REAL, key TEXT)")
+            conn.execute("CREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT)")
+            conn.execute("CREATE TABLE item_tags (item_id INTEGER, tag_id INTEGER)")
+            conn.execute("INSERT INTO vaults (id, storage_key, name) VALUES (1, 'drums-vault', 'Drums Vault')")
+            conn.executemany(
+                "INSERT INTO items (id, vault_id, absolute_path, type, storage_mode, availability, metadata_json) "
+                "VALUES (?, 1, ?, 'sample', 'managed', 'ready', '{}')",
+                [(iid, str(wav_path)) for iid in sorted(item_ids)],
+            )
+            conn.executemany(
+                "INSERT INTO sample_items (id, bpm, key) VALUES (?, 120.0, 'C')",
+                [(iid,) for iid in sorted(item_ids)],
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        return db_path
+
     def test_library_search_json(self):
-        result = self.runner.invoke(app, ["library", "search", "--tag", "Kick", "--limit", "3", "--json"])
-        self.assertEqual(result.exit_code, 0)
-        items = json.loads(result.stdout)
-        self.assertIsInstance(items, list)
-        self.assertLessEqual(len(items), 3)
+        with tempfile.TemporaryDirectory() as td:
+            db_path, _ = self._make_isolated_gaia_db(Path(td))
+            db_url = f"sqlite:///{db_path.as_posix()}"
+            env_patch = {"GAIA_DATABASE_URL": db_url}
+            with mock.patch.dict(os.environ, env_patch, clear=False):
+                os.environ.pop("GAIA_URL", None)
+                result = self.runner.invoke(app, ["library", "search", "--tag", "Kick", "--limit", "3", "--json"])
+            self.assertEqual(result.exit_code, 0, result.output)
+            items = json.loads(result.stdout)
+            self.assertIsInstance(items, list)
+            self.assertEqual(len(items), 1)
+            self.assertEqual(items[0]["id"], 10)
+            self.assertEqual(items[0]["vault"], "drums-vault")
 
     def test_library_verify_presets(self):
-        for preset in (ALL_PRESETS[0], ALL_PRESETS[3], ALL_PRESETS[4]):
-            result = self.runner.invoke(app, ["library", "verify", str(preset), "--json"])
-            self.assertEqual(result.exit_code, 0)
-            report = json.loads(result.stdout)
-            self.assertTrue(report["verified"])
-            self.assertEqual(len(report["missing_references"]), 0)
+        presets = [ALL_PRESETS[0], ALL_PRESETS[3], ALL_PRESETS[4]]
+        with tempfile.TemporaryDirectory() as td:
+            db_path = self._seed_preset_gaia_db(Path(td), presets)
+            db_url = f"sqlite:///{db_path.as_posix()}"
+            with mock.patch.dict(os.environ, {"GAIA_DATABASE_URL": db_url}, clear=False):
+                os.environ.pop("GAIA_URL", None)
+                for preset in presets:
+                    with self.subTest(preset=preset.name):
+                        result = self.runner.invoke(app, ["library", "verify", str(preset), "--json"])
+                        self.assertEqual(result.exit_code, 0, result.output)
+                        report = json.loads(result.stdout)
+                        self.assertTrue(report["verified"])
+                        self.assertGreater(report["verified_count"], 0)
+                        self.assertEqual(len(report["missing_references"]), 0)
 
     def test_render_canonical_preset_qa(self):
         """Render preset with automated QA metrics, verifying no clipping and proper duration."""
         with tempfile.TemporaryDirectory() as td:
-            out_wav = Path(td) / "rendered_qa.wav"
-            result = self.runner.invoke(app, [
-                "render",
-                str(ALL_PRESETS[3]),
-                "-o", str(out_wav),
-                "--qa",
-                "--json",
-            ])
+            root = Path(td)
+            db_path = self._seed_preset_gaia_db(root, [ALL_PRESETS[3]])
+            db_url = f"sqlite:///{db_path.as_posix()}"
+            out_wav = root / "rendered_qa.wav"
+            with mock.patch.dict(os.environ, {"GAIA_DATABASE_URL": db_url}, clear=False):
+                os.environ.pop("GAIA_URL", None)
+                result = self.runner.invoke(app, [
+                    "render",
+                    str(ALL_PRESETS[3]),
+                    "-o", str(out_wav),
+                    "--qa",
+                    "--json",
+                ])
             self.assertEqual(result.exit_code, 0, f"Render failed: {result.stdout}")
             payload = json.loads(result.stdout)
             self.assertEqual(payload["status"], "success")

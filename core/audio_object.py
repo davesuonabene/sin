@@ -1,4 +1,5 @@
 from __future__ import annotations
+import contextlib
 import hashlib
 import os
 import random
@@ -549,17 +550,34 @@ def _enrich_selected_items(selected_items: Optional[List[Dict[str, Any]]]) -> Li
             import sqlite3
             import json
             proj_root = Path(__file__).resolve().parents[1]
-            db_candidates = [
-                Path.cwd() / "gaia.db",
-                proj_root / "gaia.db",
-                proj_root / "gaia" / "gaia.db",
-            ]
-            db_path = next((p for p in db_candidates if p.is_file()), None)
+            db_path: Optional[Path] = None
+            env_url = (os.environ.get("GAIA_DATABASE_URL") or "").strip()
+            if env_url:
+                if env_url.startswith("sqlite:///"):
+                    raw_db = env_url[len("sqlite:///"):].split("?", 1)[0]
+                    if raw_db and raw_db != ":memory:":
+                        cand_db = Path(raw_db).expanduser()
+                        if cand_db.is_file():
+                            db_path = cand_db.resolve()
+                elif "://" not in env_url:
+                    cand_db = Path(env_url).expanduser()
+                    if cand_db.is_file():
+                        db_path = cand_db.resolve()
+            in_testing = (
+                os.environ.get("GAIA_TESTING") == "1"
+                and os.environ.get("SIN_TEST_INTEGRATION") != "1"
+            )
+            if db_path is None and not in_testing:
+                db_candidates = [
+                    proj_root / "gaia.db",
+                    proj_root / "gaia" / "gaia.db",
+                ]
+                db_path = next((p for p in db_candidates if p.is_file()), None)
             if db_path:
                 unique_ids = sorted(set(unresolved_ids))
                 placeholders = ",".join("?" for _ in unique_ids)
                 resolved_by_id: Dict[int, Tuple[str, Optional[float]]] = {}
-                with sqlite3.connect(str(db_path)) as conn:
+                with contextlib.closing(sqlite3.connect(str(db_path))) as conn:
                     rows = conn.execute(
                         f"SELECT id, absolute_path, metadata_json FROM items WHERE id IN ({placeholders})",
                         unique_ids,

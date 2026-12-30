@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import tests.gaia_test_isolation  # noqa: F401  (must stay the first import)
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -30,8 +31,16 @@ class TestGaiaProfiles(unittest.TestCase):
         self.asset_store = Path(self._temporary_directory.name) / "assets"
 
     def test_profiles_directory_uses_current_collection_importer_asset_store(self) -> None:
-        with patch.object(collection_importer, "ASSET_STORE", self.asset_store):
+        with patch.object(collection_importer, "ASSET_STORE", self.asset_store), patch.dict(
+            os.environ, {}, clear=False
+        ):
+            os.environ.pop("GAIA_HOME", None)
             self.assertEqual(profiles.profiles_directory(), self.asset_store.parent / ".gaia" / "profiles")
+
+    def test_profiles_directory_honors_explicit_gaia_home_override(self) -> None:
+        custom_home = Path(self._temporary_directory.name) / "custom_home"
+        with patch.dict(os.environ, {"GAIA_HOME": str(custom_home)}, clear=False):
+            self.assertEqual(profiles.profiles_directory(), (custom_home / "profiles").resolve())
 
     def test_discovers_multiple_profiles_from_one_bundle(self) -> None:
         profile_dir = self.asset_store.parent / ".gaia" / "profiles"

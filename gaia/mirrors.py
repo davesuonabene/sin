@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import datetime
 import json
-import mimetypes
 import os
 from pathlib import Path
 import re
@@ -19,6 +18,7 @@ from . import (
     integrity,
     link_kinds,
     midi_parser,
+    mime_types,
     models,
     reconciler,
     reference_service,
@@ -291,7 +291,7 @@ def _build_leaf_item(
     extra_import_attrs: dict[str, Any] | None = None,
 ) -> models.Item:
     ext = file_path.suffix.lower()
-    mime_type = mimetypes.guess_type(str(file_path))[0]
+    mime_type = mime_types.guess_mime_type(file_path)
     analysis = text_analyzer.analyze_path(str(file_path), duration_seconds=None)
 
     import_meta: dict[str, Any] = {

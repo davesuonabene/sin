@@ -12,7 +12,7 @@ from fastapi import FastAPI, APIRouter, HTTPException, Request, Response, WebSoc
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from pydantic import BaseModel
 from typing import List, Optional, Literal, Dict, Any, Union
 import soundfile as sf
@@ -192,7 +192,7 @@ def _gaia_registered_roots_and_match(candidate: Optional[Path] = None) -> tuple[
 
     try:
         import sqlite3
-        with sqlite3.connect(str(db_path)) as conn:
+        with closing(sqlite3.connect(str(db_path))) as conn:
             conn.row_factory = sqlite3.Row
             tables = {
                 r[0]
@@ -397,18 +397,23 @@ def workspace_save_path(name: str) -> Path:
 
 def _gaia_db_path() -> Optional[Path]:
     """Resolve the authoritative SQLite database path for GAIA."""
+    env_url = (os.environ.get("GAIA_DATABASE_URL") or "").strip()
+    if env_url:
+        if env_url.startswith("sqlite:///"):
+            raw = env_url[len("sqlite:///"):].split("?", 1)[0]
+            if raw and raw != ":memory:":
+                isolated = Path(raw).expanduser()
+                return isolated.resolve() if isolated.is_file() else None
+        elif "://" not in env_url:
+            isolated = Path(env_url).expanduser()
+            return isolated.resolve() if isolated.is_file() else None
+        return None
     if os.environ.get("GAIA_TESTING") == "1" and os.environ.get("SIN_TEST_INTEGRATION") != "1":
         # Test processes only ever see their isolated database (tests/gaia_test_isolation.py).
-        url = os.environ.get("GAIA_DATABASE_URL", "")
-        if url.startswith("sqlite:///"):
-            isolated = Path(url[len("sqlite:///"):].split("?", 1)[0])
-            return isolated.resolve() if isolated.is_file() else None
         return None
     for candidate in (
         PROJECT_ROOT / "gaia.db",
         PROJECT_ROOT / "gaia" / "gaia.db",
-        Path("gaia.db"),
-        Path("gaia") / "gaia.db",
     ):
         if candidate.is_file():
             return candidate.resolve()
@@ -1416,7 +1421,7 @@ def _get_gaia_metadata_batch(filepaths: List[str]) -> Dict[str, Dict[str, Any]]:
             query_paths.extend([fp, abs_fp])
         unique_paths = list(dict.fromkeys(query_paths))
         placeholders = ",".join("?" for _ in unique_paths)
-        with sqlite3.connect(str(db_path)) as conn:
+        with closing(sqlite3.connect(str(db_path))) as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(f"""
                 SELECT i.absolute_path, s.bpm, s.key

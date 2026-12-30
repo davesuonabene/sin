@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import datetime
 import json
-import mimetypes
 import os
 from pathlib import Path
 import threading
@@ -15,7 +14,7 @@ from sqlalchemy.orm import Session, selectin_polymorphic, selectinload
 import soundfile as sf
 
 from core import portable_paths
-from . import collection_importer, crud, link_kinds, models, paths, project_manifest, project_service, reconciler, reference_service, schemas
+from . import collection_importer, crud, link_kinds, mime_types, models, paths, project_manifest, project_service, reconciler, reference_service, schemas
 
 VAULT_MANIFEST_REL = Path(".gaia") / "vault.json"
 VAULT_MANIFEST_FORMAT = "gaia-portable-vault"
@@ -978,7 +977,7 @@ def bootstrap_vault_from_disk(db: Session, vault: models.Vault) -> dict[str, Any
             except OSError:
                 size_bytes = None
         if mime_type is None:
-            mime_type = mimetypes.guess_type(str(file_path))[0] or (
+            mime_type = mime_types.guess_mime_type(file_path) or (
                 "audio/wav" if resolved_type in _SYNCABLE_AUDIO_TYPES else None
             )
         attrs = dict(extra_attrs or {})

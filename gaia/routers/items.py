@@ -3,7 +3,6 @@ from fastapi.responses import FileResponse
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from typing import List
-import mimetypes
 import os
 import re
 import sys
@@ -23,6 +22,7 @@ from .. import (
     history_service,
     link_kinds,
     link_service,
+    mime_types,
     schemas,
     models,
     database,
@@ -2028,7 +2028,7 @@ def stream_collection_content(item_id: int, content_index: int, db: Session = De
     if target.get("availability", "ready") != "ready":
         raise HTTPException(status_code=409, detail="Asset transfer is not ready")
     content_path = target["path"]
-    mime = target.get("mime_type") or mimetypes.guess_type(content_path)[0] or "application/octet-stream"
+    mime = mime_types.normalize_mime_type(target.get("mime_type")) or mime_types.guess_mime_type(content_path) or "application/octet-stream"
     return FileResponse(
         path=content_path,
         media_type=mime,
@@ -2107,8 +2107,8 @@ def stream_item(item_id: int, db: Session = Depends(database.get_db)):
 
     item_type = target["type"]
     mime = (
-        target["mime_type"]
-        or mimetypes.guess_type(target_path)[0]
+        mime_types.normalize_mime_type(target["mime_type"])
+        or mime_types.guess_mime_type(target_path)
         or (
             "audio/midi"
             if item_type == "midi"

@@ -117,6 +117,86 @@ class TestDatabaseIsolationGuard(unittest.TestCase):
         if resolved is not None:
             self.assertNotEqual(os.path.normcase(str(resolved)), _developer_db())
 
+    def test_default_database_url_is_anchored_and_independent_of_cwd(self):
+        with tempfile.TemporaryDirectory(prefix="gaia-cwd-anchor-") as td:
+            cwd_path = Path(td).resolve()
+            env = {
+                k: v
+                for k, v in os.environ.items()
+                if k not in ("GAIA_DATABASE_URL", database.TESTING_ENV_FLAG, "SIN_TEST_INTEGRATION")
+            }
+            existing_pypath = env.get("PYTHONPATH", "")
+            env["PYTHONPATH"] = os.pathsep.join(
+                [str(PROJECT_ROOT), *([existing_pypath] if existing_pypath else [])]
+            )
+            script = (
+                "import json\n"
+                "from gaia import database\n"
+                "print(json.dumps({\n"
+                "    'default_url': database.DEFAULT_DATABASE_URL,\n"
+                "    'active_url': database.SQLALCHEMY_DATABASE_URL,\n"
+                "    'resolved': str(database.sqlite_database_path(database.SQLALCHEMY_DATABASE_URL)),\n"
+                "}))\n"
+            )
+            proc = subprocess.run(
+                [sys.executable, "-c", script],
+                cwd=str(cwd_path),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            payload = json.loads(proc.stdout.strip().splitlines()[-1])
+            expected = str(database.DEVELOPER_DATABASE_PATH.resolve())
+            self.assertEqual(os.path.normcase(payload["resolved"]), os.path.normcase(expected))
+            self.assertEqual(payload["default_url"], "sqlite:///" + database.DEVELOPER_DATABASE_PATH.resolve().as_posix())
+            self.assertEqual(payload["active_url"], payload["default_url"])
+            self.assertFalse((cwd_path / "gaia.db").exists(), "Importing gaia.database must not create a CWD gaia.db")
+
+    def test_metadata_cli_and_sin_resolvers_ignore_cwd_decoy_database(self):
+        import api
+        import cli as sin_cli
+        from gaia import metadata_cli
+        from tests.support import working_directory
+
+        with tempfile.TemporaryDirectory(prefix="gaia-decoy-cwd-") as td:
+            decoy_dir = Path(td).resolve()
+            decoy_db = decoy_dir / "gaia.db"
+            decoy_db.write_bytes(b"")
+            expected = str(database.DEVELOPER_DATABASE_PATH.resolve())
+
+            with working_directory(decoy_dir):
+                # Without GAIA_DATABASE_URL, metadata_cli anchors to repo gaia.db (not decoy)
+                with mock.patch.dict(os.environ, {}, clear=False):
+                    os.environ.pop("GAIA_DATABASE_URL", None)
+                    self.assertEqual(
+                        os.path.normcase(str(metadata_cli.database_path())),
+                        os.path.normcase(expected),
+                    )
+                # Explicit override still wins
+                self.assertEqual(
+                    os.path.normcase(str(metadata_cli.database_path(str(decoy_db)))),
+                    os.path.normcase(str(decoy_db)),
+                )
+                with mock.patch.dict(os.environ, {"GAIA_DATABASE_URL": f"sqlite:///{decoy_db.as_posix()}"}, clear=False):
+                    self.assertEqual(
+                        os.path.normcase(str(metadata_cli.database_path())),
+                        os.path.normcase(str(decoy_db)),
+                    )
+
+                # Production-mode api._gaia_db_path() and cli._get_gaia_db() ignore CWD decoy
+                with mock.patch.dict(os.environ, {}, clear=False):
+                    os.environ.pop("GAIA_DATABASE_URL", None)
+                    os.environ.pop(database.TESTING_ENV_FLAG, None)
+                    os.environ.pop("SIN_TEST_INTEGRATION", None)
+                    api_resolved = api._gaia_db_path()
+                    cli_resolved = sin_cli._get_gaia_db()
+                    if api_resolved is not None:
+                        self.assertNotEqual(os.path.normcase(str(api_resolved)), os.path.normcase(str(decoy_db)))
+                    if cli_resolved is not None:
+                        self.assertNotEqual(os.path.normcase(str(cli_resolved)), os.path.normcase(str(decoy_db)))
+
 
 class TestCleanupItemDependentsContract(GaiaTestCase):
     def test_rejects_rows_queries_orm_objects_and_strings(self):
