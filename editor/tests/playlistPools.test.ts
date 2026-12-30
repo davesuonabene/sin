@@ -98,7 +98,7 @@ test('hydratePlaylistPoolSource preserves server order and fails fast on 404 or 
     assert.equal(node._playlistError, null);
     assert.equal(node._playlistUpdatedAt, '2026-12-30T10:00:00');
 
-    // 404 throws and sets _playlistError without mutating selected_items
+    // 404 throws, sets _playlistError, and clears stale selected_items
     await assert.rejects(
         () => hydratePlaylistPoolSource(node, async () => {
             const err: any = new Error('Not found');
@@ -108,13 +108,16 @@ test('hydratePlaylistPoolSource preserves server order and fails fast on 404 or 
         /deleted or not found/i
     );
     assert.match(String(node._playlistError), /deleted or not found/i);
+    assert.deepEqual(node.properties.selected_items, []);
 
-    // Empty playlist throws
+    // Empty playlist throws and clears stale selected_items
+    node.properties.selected_items = [{ id: 888, filepath: '/stale2.wav', name: 'stale2.wav' }];
     await assert.rejects(
         () => hydratePlaylistPoolSource(node, async () => ({ id: 7, name: 'empty', items: [] })),
         /empty/i
     );
     assert.match(String(node._playlistError), /empty/i);
+    assert.deepEqual(node.properties.selected_items, []);
 });
 
 test('serializer and snapshot round-trip source and record playlist meta', () => {

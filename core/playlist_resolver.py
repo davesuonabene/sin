@@ -20,7 +20,14 @@ from typing import Any, Dict, List, Optional, Tuple
 import urllib.error
 import urllib.request
 
+from core.gaia_connection import (
+    get_gaia_connection_config,
+    resolve_gaia_db_path,
+    resolve_sqlite_fallback_path,
+)
+
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+_POOL_NODE_TYPES = frozenset({"asset_filter", "asset_pool", "item_pool", "audio/assetfilter"})
 
 
 class PlaylistResolutionError(RuntimeError):
@@ -39,40 +46,6 @@ class PlaylistResolutionError(RuntimeError):
         self.message = message
         self.hint = hint
         self.playlist_id = playlist_id
-
-
-def _configured_gaia_db_path() -> Optional[Path]:
-    env_url = (os.environ.get("GAIA_DATABASE_URL") or "").strip()
-    if not env_url:
-        return None
-    raw_db = env_url
-    if env_url.startswith("sqlite:///"):
-        raw_db = env_url[len("sqlite:///") :].split("?", 1)[0]
-    elif "://" in env_url:
-        return None
-    if not raw_db or raw_db == ":memory:":
-        return None
-    cand = Path(raw_db).expanduser()
-    return cand.resolve() if cand.is_file() else None
-
-
-def _resolve_gaia_db_path() -> Optional[Path]:
-    configured = _configured_gaia_db_path()
-    if configured is not None:
-        return configured
-    env_url = (os.environ.get("GAIA_DATABASE_URL") or "").strip()
-    if env_url:
-        return None
-    in_testing = (
-        os.environ.get("GAIA_TESTING") == "1"
-        and os.environ.get("SIN_TEST_INTEGRATION") != "1"
-    )
-    if in_testing:
-        return None
-    for cand in (PROJECT_ROOT / "gaia.db", PROJECT_ROOT / "gaia" / "gaia.db"):
-        if cand.is_file():
-            return cand.resolve()
-    return None
 
 
 def validate_playlist_source_errors(source: Any, node_label: str = "pool") -> List[str]:
@@ -116,19 +89,29 @@ def validate_playlist_source(source: Any, node_label: str = "pool") -> Optional[
 
 
 def extract_pool_source(node: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """Extract an optional pool `source` object from a canonical, workspace, or model node dict."""
+    """Extract an optional pool `source` object from a pool node dict."""
     if not isinstance(node, dict):
         return None
     props = node.get("properties")
     if isinstance(props, dict):
-        if props.get("source") is not None:
-            return props["source"]
         nested = props.get("asset_pool")
         if isinstance(nested, dict) and nested.get("source") is not None:
             return nested["source"]
     asset_pool = node.get("assetPool")
     if isinstance(asset_pool, dict) and asset_pool.get("source") is not None:
         return asset_pool["source"]
+
+    raw_type = str(node.get("type") or "").strip().lower()
+    raw_node_type = str(
+        node.get("node_type")
+        or (props.get("node_type") if isinstance(props, dict) else "")
+        or ""
+    ).strip().lower()
+    if raw_type not in _POOL_NODE_TYPES and raw_node_type not in _POOL_NODE_TYPES:
+        return None
+
+    if isinstance(props, dict) and props.get("source") is not None:
+        return props["source"]
     if node.get("source") is not None:
         return node["source"]
     return None
@@ -299,41 +282,60 @@ def resolve_playlist_source(
         raise PlaylistResolutionError("invalid_playlist_source", "Missing playlist source.")
     pl_id = int(validated["id"])
 
-    explicit_gaia_url = os.environ.get("GAIA_URL")
-    gaia_url = (explicit_gaia_url or "http://127.0.0.1:8001").rstrip("/")
-    configured_db = _configured_gaia_db_path()
-    in_testing = (
-        os.environ.get("GAIA_TESTING") == "1"
-        and os.environ.get("SIN_TEST_INTEGRATION") != "1"
-    )
-    skip_default_http = (in_testing or configured_db is not None) and not explicit_gaia_url
+    cfg = get_gaia_connection_config()
     eff_actor = (actor or os.environ.get("GAIA_ACTOR") or "sin").strip() or "sin"
 
     detail: Optional[Dict[str, Any]] = None
     backend = "none"
+    http_status: Optional[int] = None
+    transport_error = False
+    last_error_msg = ""
 
-    if not skip_default_http:
+    if not cfg.skip_default_http:
         try:
-            detail = _fetch_playlist_http(gaia_url, pl_id, actor=eff_actor, timeout=timeout)
+            detail = _fetch_playlist_http(cfg.gaia_url, pl_id, actor=eff_actor, timeout=timeout)
             backend = "http"
         except urllib.error.HTTPError as exc:
             if exc.code == 404:
                 raise PlaylistResolutionError(
                     "playlist_not_found",
-                    f"Playlist #{pl_id} not found in GAIA ({gaia_url}).",
+                    f"Playlist #{pl_id} not found in GAIA ({cfg.gaia_url}).",
                     hint="Run 'gaia playlist list --json' to list available playlists.",
                     playlist_id=pl_id,
                 ) from exc
+            http_status = exc.code
+            last_error_msg = f"HTTP {exc.code}"
             detail = None
-        except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError):
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            transport_error = True
+            last_error_msg = str(exc)
+            detail = None
+        except (json.JSONDecodeError, ValueError) as exc:
+            last_error_msg = str(exc)
             detail = None
 
     if detail is None:
-        db_path = _resolve_gaia_db_path()
+        db_path = (
+            resolve_gaia_db_path()
+            if cfg.skip_default_http
+            else resolve_sqlite_fallback_path(
+                cfg,
+                http_status=http_status,
+                transport_error=transport_error,
+            )
+        )
         if db_path is None:
+            if http_status is not None:
+                raise PlaylistResolutionError(
+                    "gaia_http_error",
+                    f"Cannot resolve playlist #{pl_id}: GAIA API ({cfg.gaia_url}) returned {last_error_msg}.",
+                    hint="Check GAIA server logs or fix GAIA_URL / set GAIA_DATABASE_URL explicitly if offline fallback is intended.",
+                    playlist_id=pl_id,
+                )
+            reason = f" ({last_error_msg})" if last_error_msg else ""
             raise PlaylistResolutionError(
                 "gaia_unreachable",
-                f"Cannot resolve playlist #{pl_id}: GAIA API is unreachable and no readable gaia.db was found.",
+                f"Cannot resolve playlist #{pl_id}: GAIA API ({cfg.gaia_url}) is unreachable{reason} and no allowed SQLite fallback was found.",
                 hint="Start GAIA (:8001) or set GAIA_URL / GAIA_DATABASE_URL, or run 'gaia status --json'.",
                 playlist_id=pl_id,
             )

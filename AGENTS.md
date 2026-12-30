@@ -2,20 +2,20 @@
 
 ## One-Call Bootstrap
 Orient before reading source files:
-- `python -m gaia.cli status --json` / `python -B cli.py status --json` — live `:8001`/`:8000` health, vaults, projects, discovery pointers.
-- `python -m gaia.cli schema --json` / `python -B cli.py schema --json` — live command/flag tree (`--include-openapi` for API routes).
+- `.venv\Scripts\python.exe -m gaia.cli status --json` / `npm run sin -- status --json` (or `.venv/bin/python` on macOS/Linux) — live `:8001`/`:8000` health, Python & stretch backend, vaults, projects, discovery pointers.
+- `.venv\Scripts\python.exe -m gaia.cli schema --json` / `npm run sin -- schema --json` — live command/flag tree (`--include-openapi` for API routes).
 
 ## Hard Invariants
 1. **Single Backend, Three Thin Views:** All mutations, validation, `VaultHistory`, undo, catalog `rev` bumps, and `GAIA_ACTOR` attribution live behind **SIN (`:8000`)** and **GAIA (`:8001`)**. Classical web UI (`editor/`, `gaia/static/`), HTTP API, and CLIs (`sin`, `gaia`) are thin views over that one contract—never duplicate business logic in CLIs, never bypass `:8001` with direct SQLite writes, and never degrade the web UI.
 2. **Safe CLI Autonomy:** Pass `--json`, `GAIA_ACTOR` (or `--actor`), and `--dry-run` before mutating vaults; use `--fields`, `--ids-only`, and `--limit` to control output size. Follow `hint` fields on structured stderr errors.
-3. **Strict Test Isolation:** Always run tests with `GAIA_TESTING=1` + a temporary `GAIA_DATABASE_URL` (never touch real `gaia.db` or physical vaults). Run `npm test` (`python -B tests/run.py && npm --prefix editor test`), plus `npm run build:editor` when changing `editor/`.
+3. **Strict Test Isolation:** Always run tests with `GAIA_TESTING=1` + a temporary `GAIA_DATABASE_URL` (never touch real `gaia.db` or physical vaults). Run `npm test` (auto-selects `.venv` via `tools/run-python.mjs` and runs `tests/run.py && npm --prefix editor test`), plus `npm run build:editor` when changing `editor/`.
 
 ## Task → Route
 
 | Goal | Route |
 | :--- | :--- |
-| Inspect, search, tag, link, organize, or export vault assets | `python -m gaia.cli <cmd> --json` · [`.agents/skills/gaia-manager/SKILL.md`](./.agents/skills/gaia-manager/SKILL.md) |
-| Build, validate, convert, or render SIN audio graphs | `python -B cli.py <cmd> --json` · [`.agents/skills/sin-editor/SKILL.md`](./.agents/skills/sin-editor/SKILL.md) |
+| Inspect, search, tag, link, organize, or export vault assets | `.venv\Scripts\python.exe -m gaia.cli <cmd> --json` (or `.venv/bin/python`) · [`.agents/skills/gaia-manager/SKILL.md`](./.agents/skills/gaia-manager/SKILL.md) |
+| Build, validate, convert, or render SIN audio graphs | `npm run sin -- <cmd> --json` (or `.venv\Scripts\python.exe -B cli.py`) · [`.agents/skills/sin-editor/SKILL.md`](./.agents/skills/sin-editor/SKILL.md) |
 | Full CLI flags, exit codes, error envelopes, and env vars | [`docs/cli.md`](./docs/cli.md) or `gaia/sin schema --json` |
 | System architecture, ports, ERMES, DSP/ML, and links model | [`docs/architecture/ARCHITECTURE.md`](./docs/architecture/ARCHITECTURE.md) |
 | Crop live multitrack sessions / calibrate live premixes | [`.agents/skills/live-session-cropper/SKILL.md`](./.agents/skills/live-session-cropper/SKILL.md) · [`.agents/skills/live-premix/SKILL.md`](./.agents/skills/live-premix/SKILL.md) |

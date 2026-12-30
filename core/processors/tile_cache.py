@@ -546,9 +546,16 @@ class PeakPyramidCache:
         out[1::2] = np.round(np.maximum.reduceat(maxs, starts), 4)
         return out.tolist()
 
-    def _store_quick_ram(self, qkey: Tuple[str, float, float], peaks: List[float], dur: float) -> None:
+    def _store_quick_ram(
+        self,
+        qkey: Tuple[str, float, float],
+        peaks: List[float],
+        dur: float,
+        requested_cols: Optional[int] = None,
+    ) -> None:
+        req_cols = int(requested_cols) if requested_cols is not None else (len(peaks) // 2)
         with self._lock:
-            self._quick_ram[qkey] = (list(peaks), float(dur))
+            self._quick_ram[qkey] = (list(peaks), float(dur), req_cols)
             self._quick_ram.move_to_end(qkey)
             while len(self._quick_ram) > 128:
                 self._quick_ram.popitem(last=False)
@@ -592,10 +599,15 @@ class PeakPyramidCache:
             with self._lock:
                 qhit = self._quick_ram.get(qkey)
                 if qhit is not None:
-                    q_peaks, q_dur = qhit
-                    if (len(q_peaks) // 2) >= cols:
+                    if len(qhit) == 3:
+                        q_peaks, q_dur, q_req_cols = qhit
+                    else:
+                        q_peaks, q_dur = qhit
+                        q_req_cols = len(q_peaks) // 2
+                    q_pairs = len(q_peaks) // 2
+                    if q_pairs >= cols or q_req_cols >= cols:
                         self._quick_ram.move_to_end(qkey)
-                        return self._resample_interleaved_peaks(q_peaks, cols), q_dur
+                        return self._resample_interleaved_peaks(q_peaks, min(cols, q_pairs)), q_dur
             return None
 
         hit = _check_caches()
@@ -655,7 +667,7 @@ class PeakPyramidCache:
                             out[0::2] = np.round(mins, 4)
                             out[1::2] = np.round(maxs, 4)
                             res_list = out.tolist()
-                            self._store_quick_ram(qkey, res_list, file_dur)
+                            self._store_quick_ram(qkey, res_list, file_dur, requested_cols=cols)
                             return res_list, file_dur
 
                         # Long span (>95s): capped <= 512 short probes (~300ms even on 1h MP3!)
@@ -675,7 +687,7 @@ class PeakPyramidCache:
                             out[i * 2] = round(float(mono.min()), 4)
                             out[i * 2 + 1] = round(float(mono.max()), 4)
                         res_list = out.tolist()
-                        self._store_quick_ram(qkey, res_list, file_dur)
+                        self._store_quick_ram(qkey, res_list, file_dur, requested_cols=cols)
                         return res_list, file_dur
                 except Exception as exc:
                     logger.debug("Quick overview peak scan failed for %s: %s", filepath, exc)

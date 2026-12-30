@@ -1,4 +1,5 @@
 from __future__ import annotations
+import threading
 from typing import Optional, TYPE_CHECKING
 import numpy as np
 
@@ -35,6 +36,7 @@ class System:
         self.pending_tiled_cooks: list = []
         self.processor_statuses: dict[str, dict] = {}
         self.manifest: dict = {"nodes": {}}
+        self._manifest_lock = threading.RLock()
 
     def record_processor_status(self, node_id: str, status: dict) -> None:
         nid = str(node_id)
@@ -57,30 +59,32 @@ class System:
     ) -> None:
         if node_id is None or self.render_mode != "preview":
             return
-        node_entry = self.manifest["nodes"].setdefault(str(node_id), {
-            "node_id": node_id,
-            "node_type": node_type,
-            "node_name": node_name,
-            "duration_seconds": float(duration_seconds),
-            "events": []
-        })
-        node_entry["duration_seconds"] = float(duration_seconds)
-        if extra:
-            node_entry.update(extra)
-        # Store numpy buffer for composite, sequence, and cooked processor nodes that require intermediate stem encoding.
-        if node_type in ("track", "master", "bus", "arrangement", "sequence", "preamp_denoise", "voice_isolator"):
-            if not hasattr(self, "_node_stems"):
-                self._node_stems = {}
-            self._node_stems[str(node_id)] = audio_array
+        with self._manifest_lock:
+            node_entry = self.manifest["nodes"].setdefault(str(node_id), {
+                "node_id": node_id,
+                "node_type": node_type,
+                "node_name": node_name,
+                "duration_seconds": float(duration_seconds),
+                "events": []
+            })
+            node_entry["duration_seconds"] = float(duration_seconds)
+            if extra:
+                node_entry.update(extra)
+            # Store numpy buffer for composite, sequence, and cooked processor nodes that require intermediate stem encoding.
+            if node_type in ("track", "master", "bus", "arrangement", "sequence", "preamp_denoise", "voice_isolator"):
+                if not hasattr(self, "_node_stems"):
+                    self._node_stems = {}
+                self._node_stems[str(node_id)] = audio_array
 
     def record_node_event(self, node_id: int, event: dict) -> None:
         if node_id is None or self.render_mode != "preview":
             return
-        node_entry = self.manifest["nodes"].setdefault(str(node_id), {
-            "node_id": node_id,
-            "events": []
-        })
-        node_entry.setdefault("events", []).append(event)
+        with self._manifest_lock:
+            node_entry = self.manifest["nodes"].setdefault(str(node_id), {
+                "node_id": node_id,
+                "events": []
+            })
+            node_entry.setdefault("events", []).append(event)
 
     def capture_manifest_state(
         self,

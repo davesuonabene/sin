@@ -40,11 +40,11 @@
 
 ## 2. `sin` CLI (`cli.py`)
 
-Typer CLI for SIN health/schema discovery, server startup, graph composition, GAIA asset lookup, headless rendering, preamp calibration, and ML models. Run via `python -B cli.py <command>` or `npm run sin -- <command>`.
+Typer CLI for SIN health/schema discovery, server startup, graph composition, GAIA asset lookup, headless rendering, preamp calibration, and ML models. Run via `npm run sin -- <command>` (auto-selects project `.venv`) or `.venv\Scripts\python.exe -B cli.py <command>` (`.venv/bin/python` on macOS/Linux).
 
 | Command | Purpose | Key Options |
 | :--- | :--- | :--- |
-| `status` | One-call read-only bootstrap: SIN/GAIA health, vaults/projects summary, recent saves, discovery pointers. | `--sin-url`, `--gaia-url`, `--fields`, `--json` |
+| `status` | One-call read-only bootstrap: SIN/GAIA health, active `runtime` (`python`, `in_venv`, `stretch_backend`), vaults/projects summary, recent saves, discovery pointers. | `--sin-url`, `--gaia-url`, `--fields`, `--json` |
 | `schema [COMMAND]` | Dynamically introspect live Click/Typer command/flag tree (+ optional compact `/openapi.json`). | `--include-openapi`, `--sin-url`, `--json` |
 | `serve` | Start SIN FastAPI server (`:8000`). | `--host`, `--port`, `--reload`, `--debug`, `--dry-run`, `--json` |
 | `render [source]` | Headless render of a save or `sin-graph` JSON. | `--out`, `--mode`, `--seed`, `--reroll`, `--bpm`, `--key`, `--bars`, `--isolate`, `--stems`, `--qa`, `--dry-run`, `--snapshot`, `--allow-bypass-missing`, `--json` |
@@ -61,7 +61,7 @@ Typer CLI for SIN health/schema discovery, server startup, graph composition, GA
 
 ## 3. `gaia` CLI (`gaia/cli/`)
 
-Pure-stdlib HTTP client targeting a running GAIA server (`GAIA_URL`, default `http://127.0.0.1:8001`). Run via `python -m gaia.cli <command>` (or `gaia <command>` when installed).
+Pure-stdlib HTTP client targeting a running GAIA server (`GAIA_URL`, default `http://127.0.0.1:8001`). Run via `.venv\Scripts\python.exe -m gaia.cli <command>` (`.venv/bin/python` on macOS/Linux, or `gaia <command>` when installed).
 
 ### Global Controls & Safe Autonomy
 - **Output & context budget:** `--json`, `--ids` / `--ids-only` (JSON list of IDs in `--json` mode), `--fields <f1,f2,...|compact|full>` on `status`, `ls`, `search`, `inspect`, `trash list`, `history`, `tag list`, `vault list/info`, `playlist list/show`, `proposals list`, and `links`.
@@ -131,6 +131,8 @@ OS environment variables always override `.env` (see `.env.example` for defaults
 | `GAIA_ACTOR` | local user | Actor sent as `X-Gaia-Actor` across `gaia`, `gaia.metadata_cli`, and `sin library` HTTP calls. |
 | `GAIA_DATABASE_URL` | `sqlite:///gaia.db` | SQLAlchemy DB URL; tests require `GAIA_TESTING=1` + temp DB URL. |
 | `SIN_RUBBERBAND_EXECUTABLE` | auto-detected | Full path to a system-managed Rubber Band executable. |
+| `SIN_PYTHON` | project `.venv` | Override Python interpreter used by `npm` scripts via `tools/run-python.mjs`. |
+| `SIN_MAX_RENDER_WORKERS` | `min(8, cpu_count)` | Max parallel worker/Rubber Band subprocess count during offline/preview renders. |
 | `SIN_OFFLINE_MODE` | `0` | Disable remote model downloads when set to `1`. |
 | `SIN_PREAMP_PROFILES_DIR` | `.gaia/profiles` | Directory for preamp calibration profiles. |
 

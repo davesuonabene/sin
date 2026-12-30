@@ -327,6 +327,54 @@ class TestPlaylistPools(unittest.TestCase):
             self.assertEqual(ctx_unreach.exception.code, "gaia_unreachable")
             self.assertTrue(ctx_unreach.exception.hint)
 
+    def test_explicit_gaia_url_and_http_500_do_not_fallback_to_local_db(self):
+        from core.playlist_resolver import extract_pool_source
+        from unittest import mock
+
+        # Non-pool nodes with generic `source` property must be ignored by extract_pool_source
+        self.assertIsNone(extract_pool_source({"id": "s1", "type": "sample", "properties": {"source": "gaia"}}))
+        self.assertIsNotNone(
+            extract_pool_source({"id": "p1", "type": "asset_filter", "properties": {"source": {"type": "playlist", "id": 1}}})
+        )
+
+        # Fake repo-local gaia.db should NEVER be consulted when explicit non-default GAIA_URL fails
+        # or when GAIA returns HTTP 500 without explicit GAIA_DATABASE_URL.
+        with mock.patch("core.gaia_connection.resolve_gaia_db_path", return_value=self.db_path):
+            with _temp_env(
+                GAIA_TESTING="1",
+                GAIA_URL="http://10.255.255.1:9999",
+                GAIA_DATABASE_URL=None,
+            ):
+                with mock.patch("core.playlist_resolver._fetch_playlist_http", side_effect=OSError("refused")):
+                    with self.assertRaises(PlaylistResolutionError) as ctx_ext:
+                        resolve_playlist_source({"type": "playlist", "id": 1})
+                    self.assertEqual(ctx_ext.exception.code, "gaia_unreachable")
+
+            class _Http500Handler(BaseHTTPRequestHandler):
+                def do_GET(self):
+                    self.send_response(500)
+                    self.end_headers()
+                    self.wfile.write(b'{"detail":"boom"}')
+                def log_message(self, *args):
+                    return
+
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), _Http500Handler)
+            port = srv.server_address[1]
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                with _temp_env(
+                    GAIA_TESTING="1",
+                    GAIA_URL=f"http://127.0.0.1:{port}",
+                    GAIA_DATABASE_URL=None,
+                ):
+                    with self.assertRaises(PlaylistResolutionError) as ctx_500:
+                        resolve_playlist_source({"type": "playlist", "id": 1})
+                    self.assertEqual(ctx_500.exception.code, "gaia_http_error")
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
     def test_static_pool_bypasses_resolution_and_validates(self):
         static_graph = self._make_canonical_graph(
             None,

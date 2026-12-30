@@ -6,6 +6,7 @@ import { WaveformRenderer } from '../../packages/iride/src/renderers/WaveformRen
 import { PreampDenoiseNode } from '../src/nodes/PreampDenoiseNode.ts';
 import { VoiceIsolatorNode } from '../src/nodes/VoiceIsolatorNode.ts';
 import { SampleNode } from '../src/nodes/SampleNode.ts';
+import { clearAudioBufferCache, downsampleInterleavedPeaks, fetchAudioPeaks } from '../src/audioBufferCache.ts';
 import { serializeNodeSubtree } from '../../ermes/ts/serializer.ts';
 
 test('formatTransportTime formats hours cleanly for 1h+ timelines while keeping M:SS under 1h', () => {
@@ -323,4 +324,50 @@ test('Standalone SampleNode serialization never clamps to Global 4 bars, while T
     const trackModel = serializeNodeSubtree(fakeGraph, 20, trackNodes);
     assert.equal(trackModel.total_bars, 8);
     assert.equal(trackModel.children[0].total_bars, 8);
+});
+
+test('fetchAudioPeaks coalesces full-file overview requests and downsamples client-side', async () => {
+    clearAudioBufferCache();
+    const prevFetch = globalThis.fetch;
+    const requestedUrls: string[] = [];
+    const serverPeaks: number[] = [];
+    for (let i = 0; i < 1024; i++) {
+        serverPeaks.push(-(i / 1024), i / 1024);
+    }
+    globalThis.fetch = (async (url: any) => {
+        requestedUrls.push(String(url));
+        return {
+            ok: true,
+            json: async () => ({
+                peaks: serverPeaks,
+                duration_seconds: 4200,
+                start_sec: 0,
+                end_sec: 4200,
+            }),
+        } as any;
+    }) as any;
+    try {
+        const [p512, p880, p512b] = await Promise.all([
+            fetchAudioPeaks('C:/stem.wav', { columns: 512 }),
+            fetchAudioPeaks('C:/stem.wav', { columns: 880 }),
+            fetchAudioPeaks('C:/stem.wav', { columns: 512 }),
+        ]);
+        assert.equal(requestedUrls.length, 1, 'Expected a single coalesced overview fetch');
+        assert.ok(requestedUrls[0].includes('columns=1024'));
+        assert.equal(p512?.peaks.length, 512 * 2);
+        assert.equal(p880?.peaks.length, 880 * 2);
+        assert.equal(p512b?.peaks.length, 512 * 2);
+
+        // keepPeaks preserves cached overview across workspace/snapshot clears
+        clearAudioBufferCache({ keepPeaks: true });
+        await fetchAudioPeaks('C:/stem.wav', { columns: 512 });
+        assert.equal(requestedUrls.length, 1);
+
+        // downsampleInterleavedPeaks preserves extrema
+        const ds = downsampleInterleavedPeaks(Float32Array.from([-0.2, 0.3, -0.9, 0.1, -0.1, 0.8, -0.4, 0.5]), 2);
+        assert.deepEqual(Array.from(ds).map(v => Number(v.toFixed(2))), [-0.9, 0.3, -0.4, 0.8]);
+    } finally {
+        globalThis.fetch = prevFetch;
+        clearAudioBufferCache();
+    }
 });

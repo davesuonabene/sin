@@ -651,6 +651,20 @@ class TestSinCli(unittest.TestCase):
                 self.assertGreater(payload["field_operators_count"], 0)
                 self.assertGreater(payload["pool_queries_count"], 0)
 
+    def test_status_reports_runtime_python_and_stretch_backend(self):
+        res = self.runner.invoke(app, ["status", "--json"])
+        self.assertEqual(res.exit_code, 0, res.output)
+        payload = json.loads(res.stdout)
+        runtime = payload.get("runtime")
+        self.assertIsInstance(runtime, dict)
+        self.assertTrue(runtime.get("python"))
+        self.assertTrue(runtime.get("python_version"))
+        self.assertIsInstance(runtime.get("in_venv"), bool)
+        sb = runtime.get("stretch_backend")
+        self.assertIsInstance(sb, dict)
+        self.assertIn(sb.get("active"), ("rubberband", "librosa_fallback"))
+        self.assertIn("rubberband_available", sb)
+
 
 if __name__ == "__main__":
     unittest.main()

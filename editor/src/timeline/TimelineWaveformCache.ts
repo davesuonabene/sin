@@ -29,6 +29,7 @@ interface CachedFilePeaks {
     endSec: number;
     durationSec: number;
     columns: number;
+    requestedColumns: number;
 }
 
 interface CachedFileEntry {
@@ -168,7 +169,10 @@ export class TimelineWaveformCache {
                     : 0;
 
                 // Refetch overview if missing OR viewport grew significantly wider than cached overview columns
-                const needOverview = !existing || (zoom <= 1.05 && existing.overview.columns < cols * 0.72);
+                const needOverview = !existing || (
+                    zoom <= 1.05
+                    && Math.max(existing.overview.columns, existing.overview.requestedColumns) < cols * 0.72
+                );
                 const wantSpan = Math.max(0, wantEnd - wantStart);
                 const cropSpanRatio = Math.max(0.0001, clip.cropEnd - clip.cropStart);
                 const isActuallyZoomed = (zoom > 1.05 || cropSpanRatio < 0.92)
@@ -208,6 +212,7 @@ export class TimelineWaveformCache {
                         endSec: res.endSec,
                         durationSec: res.durationSeconds,
                         columns: Math.floor(res.peaks.length / 2),
+                        requestedColumns: cols,
                     };
                     const prev = this.filePeaks.get(clip.filepath);
                     if (needZoomRefetch && prev) {

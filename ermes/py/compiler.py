@@ -353,8 +353,10 @@ def validate_workspace_graph(doc: Dict[str, Any]) -> Tuple[bool, List[str]]:
 AUDIO_NODE_TYPES = frozenset({"sample", "sequence", "arrangement", "track", "null", "preamp_denoise", "voice_isolator"})
 PROCESSOR_NODE_TYPES = frozenset({"preamp_denoise", "voice_isolator"})
 
+from importlib import resources as _importlib_resources
+
 _FIELD_OP_SPEC: Dict[str, Dict[str, List[str]]] = json.loads(
-    (Path(__file__).resolve().parents[1] / "field_operator_spec.json").read_text(encoding="utf-8")
+    _importlib_resources.files("ermes").joinpath("field_operator_spec.json").read_text(encoding="utf-8")
 )
 SUPPORTED_FIELD_OPERATORS_BY_TYPE: Dict[str, frozenset[str]] = {
     nt: frozenset(spec["numeric_operators"] + spec["string_operators"])

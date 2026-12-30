@@ -102,7 +102,7 @@ def apply_snapshot(
 
 
 def collect_playlist_snapshot_meta(graph: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
-    """Record playlist provenance (id, name, resolved item_ids, updated_at) for snapshot drift checks."""
+    """Record playlist provenance (id, name, resolved item_ids) for snapshot drift checks."""
     out: Dict[str, Dict[str, Any]] = {}
     if not isinstance(graph, dict):
         return out
@@ -120,14 +120,11 @@ def collect_playlist_snapshot_meta(graph: Dict[str, Any]) -> Dict[str, Dict[str,
         if not node_key:
             continue
         items = props.get("selected_items") if isinstance(props.get("selected_items"), list) else []
-        entry: Dict[str, Any] = {
+        out[node_key] = {
             "playlist_id": int(src["id"]),
             "playlist_name": src.get("name"),
             "item_ids": [it["id"] for it in items if isinstance(it, dict) and it.get("id") is not None],
         }
-        if props.get("updated_at") is not None:
-            entry["updated_at"] = props.get("updated_at")
-        out[node_key] = entry
     return out
 
 

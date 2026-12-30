@@ -40,3 +40,6 @@ py-modules = ["api", "cli", "run"]
 
 [tool.setuptools.packages.find]
 include = ["core*", "ermes*", "gaia*"]
+
+[tool.setuptools.package-data]
+ermes = ["field_operator_spec.json"]

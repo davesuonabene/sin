@@ -1,4 +1,5 @@
 from __future__ import annotations
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import hashlib
 import os
@@ -10,7 +11,14 @@ import numpy as np
 from core.base_object import BaseObject
 from core.analyzers import BPMAnalyzer
 from core.dsp import stretch_audio, load_sample, process_sample_transform
-from core.runtime_trace import get_runtime_cache, set_runtime_cache, trace_runtime
+from core.runtime_trace import (
+    attach_trace_state,
+    get_active_trace_state,
+    get_runtime_cache,
+    set_runtime_cache,
+    trace_runtime,
+)
+from core.stretching import max_rubberband_workers
 from core.dag_cache import GLOBAL_DAG_CACHE
 from ermes.py.slot_language import (
     evaluate_numeric_field_operator,
@@ -346,9 +354,37 @@ class AudioObject(BaseObject):
         max_end_sample = 0
         outer_wrapper_idx = int(kwargs.get("wrapper_idx", kwargs.get("global_idx", 0)) or 0)
 
-        for start_beat, child in self.children:
-            if self.node_id is not None and getattr(child, "node_id", None) is not None:
-                GLOBAL_DAG_CACHE.register_edge(parent_id=self.node_id, child_id=child.node_id)
+        def _can_render_children_in_parallel() -> bool:
+            if len(self.children) < 2:
+                return False
+            seen_objs: set[int] = set()
+            seen_node_ids: set[int] = set()
+            for _, ch in self.children:
+                if getattr(ch, "node_type", None) == "sample":
+                    return False
+                stack = [ch]
+                local_objs: set[int] = set()
+                local_node_ids: set[int] = set()
+                while stack:
+                    cur = stack.pop()
+                    oid = id(cur)
+                    if oid in local_objs:
+                        continue
+                    if oid in seen_objs:
+                        return False
+                    local_objs.add(oid)
+                    nid = getattr(cur, "node_id", None)
+                    if nid is not None:
+                        if nid in seen_node_ids:
+                            return False
+                        local_node_ids.add(nid)
+                    for _, sub in getattr(cur, "children", ()) or ():
+                        stack.append(sub)
+                seen_objs.update(local_objs)
+                seen_node_ids.update(local_node_ids)
+            return True
+
+        def _render_single_child(start_beat: float, child: AudioObject):
             start_sample = system.beat_to_samples(start_beat)
             start_sec = base_offset_sec + (float(start_sample) / float(system.sample_rate))
             child_kwargs = dict(kwargs)
@@ -394,6 +430,25 @@ class AudioObject(BaseObject):
                 child_audio = np.concatenate(seg_buffers, axis=-1) if seg_buffers else np.zeros(0, dtype=np.float32)
             else:
                 child_audio = child.render(system, **child_kwargs)
+            return start_sample, start_sec, child_node_type, wrapped_cycle_count, child_bar_dur_sec, child_audio
+
+        for _, child in self.children:
+            if self.node_id is not None and getattr(child, "node_id", None) is not None:
+                GLOBAL_DAG_CACHE.register_edge(parent_id=self.node_id, child_id=child.node_id)
+
+        if _can_render_children_in_parallel():
+            trace_state = get_active_trace_state()
+            def _run_child_with_trace(sb: float, ch: AudioObject):
+                with attach_trace_state(trace_state):
+                    return _render_single_child(sb, ch)
+            workers = min(len(self.children), max_rubberband_workers())
+            with ThreadPoolExecutor(max_workers=workers) as executor:
+                futs = [executor.submit(_run_child_with_trace, sb, ch) for sb, ch in self.children]
+                child_results = [f.result() for f in futs]
+        else:
+            child_results = [_render_single_child(sb, ch) for sb, ch in self.children]
+
+        for (_, child), (start_sample, start_sec, child_node_type, wrapped_cycle_count, child_bar_dur_sec, child_audio) in zip(self.children, child_results):
             end_sample = start_sample + child_audio.shape[-1]
 
             if end_sample > max_end_sample:
@@ -549,30 +604,9 @@ def _enrich_selected_items(selected_items: Optional[List[Dict[str, Any]]]) -> Li
         try:
             import sqlite3
             import json
+            from core.gaia_connection import resolve_gaia_db_path
             proj_root = Path(__file__).resolve().parents[1]
-            db_path: Optional[Path] = None
-            env_url = (os.environ.get("GAIA_DATABASE_URL") or "").strip()
-            if env_url:
-                if env_url.startswith("sqlite:///"):
-                    raw_db = env_url[len("sqlite:///"):].split("?", 1)[0]
-                    if raw_db and raw_db != ":memory:":
-                        cand_db = Path(raw_db).expanduser()
-                        if cand_db.is_file():
-                            db_path = cand_db.resolve()
-                elif "://" not in env_url:
-                    cand_db = Path(env_url).expanduser()
-                    if cand_db.is_file():
-                        db_path = cand_db.resolve()
-            in_testing = (
-                os.environ.get("GAIA_TESTING") == "1"
-                and os.environ.get("SIN_TEST_INTEGRATION") != "1"
-            )
-            if db_path is None and not in_testing:
-                db_candidates = [
-                    proj_root / "gaia.db",
-                    proj_root / "gaia" / "gaia.db",
-                ]
-                db_path = next((p for p in db_candidates if p.is_file()), None)
+            db_path = resolve_gaia_db_path()
             if db_path:
                 unique_ids = sorted(set(unresolved_ids))
                 placeholders = ",".join("?" for _ in unique_ids)
@@ -814,13 +848,14 @@ class SampleObject(AudioObject):
             },
         )
 
-    def render_slot(
+    def _prepare_render_slot_job(
         self,
         slot: int = 0,
         system: Optional[System] = None,
         iteration: Optional[int] = None,
         **kwargs: Any,
-    ) -> np.ndarray:
+    ) -> Dict[str, Any]:
+        """Resolve slot selection, field operators, source audio, and transform cache key sequentially."""
         eff_slot = wrap_slot_index(slot, len(self.slots))
         slot_cfg = self.slots[eff_slot] if eff_slot < len(self.slots) else {}
         slot_query = slot_cfg.get("pool_query") if slot_cfg.get("pool_query") is not None else self.pool_query
@@ -855,9 +890,12 @@ class SampleObject(AudioObject):
                     else None
                 )
                 resolved_fp = (cached_extra or {}).get("resolved_filepath") or slot_cfg.get("filepath") or self.filepath or ""
-                self._last_rendered_filepath = str(resolved_fp)
-                self._last_rendered_iteration = trigger_idx
-                return cached
+                return {
+                    "kind": "cached",
+                    "audio": cached,
+                    "filepath": str(resolved_fp),
+                    "trigger_idx": trigger_idx,
+                }
 
         slot_filepath = slot_cfg.get("filepath") or self.filepath
         slot_query_str = str(slot_query or "").strip()
@@ -950,7 +988,7 @@ class SampleObject(AudioObject):
             if chosen:
                 slot_filepath = chosen.get("absolute_path") or chosen.get("filepath") or slot_filepath
         if not slot_filepath:
-            return np.zeros(0, dtype=np.float32)
+            return {"kind": "empty"}
 
         raw_fp_str = str(slot_filepath)
         slot_filepath_str = self._resolved_path_cache.get(raw_fp_str)
@@ -962,9 +1000,6 @@ class SampleObject(AudioObject):
                     slot_filepath_str = alt_path
             self._resolved_path_cache[raw_fp_str] = slot_filepath_str
 
-        self._last_rendered_filepath = slot_filepath_str
-        self._last_rendered_iteration = trigger_idx
-
         sr = system.sample_rate if system is not None else 44100
         raw_cache_key = (slot_filepath_str, int(sr))
         audio_array = self._raw_audio_cache.get(raw_cache_key)
@@ -975,10 +1010,10 @@ class SampleObject(AudioObject):
             except Exception as e:
                 import logging
                 logging.getLogger("beat_generator.core").warning(f"Failed to load sample '{slot_filepath_str}': {e}")
-                return np.zeros(0, dtype=np.float32)
+                return {"kind": "empty", "filepath": slot_filepath_str, "trigger_idx": trigger_idx}
 
         if audio_array.shape[-1] == 0:
-            return np.zeros(0, dtype=np.float32)
+            return {"kind": "empty", "filepath": slot_filepath_str, "trigger_idx": trigger_idx}
 
         slot_crop_start = float(slot_cfg.get("crop_start") if slot_cfg.get("crop_start") is not None else self.crop_start)
         slot_crop_end = float(slot_cfg.get("crop_end") if slot_cfg.get("crop_end") is not None else self.crop_end)
@@ -1014,7 +1049,7 @@ class SampleObject(AudioObject):
                 audio_array = np.zeros((*audio_array.shape[:-1], 0), dtype=np.float32)
 
         if audio_array.shape[-1] == 0:
-            return np.zeros(0, dtype=np.float32)
+            return {"kind": "empty", "filepath": slot_filepath_str, "trigger_idx": trigger_idx}
 
         slot_bpm = slot_cfg.get("original_bpm") if slot_cfg.get("original_bpm") is not None else self._original_bpm
         should_bpm_sync = (self.warp is True) or (self.warp is None and self.sample_type not in ("one_shot", "oneshot"))
@@ -1047,27 +1082,65 @@ class SampleObject(AudioObject):
             self.key_match_mode,
             self.key_match_algorithm,
         )
+        return {
+            "kind": "transform",
+            "eff_slot": eff_slot,
+            "has_slot_op": has_slot_op,
+            "trigger_idx": trigger_idx,
+            "base_offset_sec": base_offset_sec,
+            "cache_ctx": cache_ctx,
+            "filepath": slot_filepath_str,
+            "transform_cache_key": transform_cache_key,
+            "transform_kwargs": {
+                "audio_data": audio_array,
+                "sr": sr,
+                "original_bpm": slot_bpm,
+                "target_bpm": target_bpm,
+                "transpose": slot_transpose,
+                "cents": slot_cents,
+                "stretch_mode": self.stretch_mode,
+                "stretch_factor": slot_stretch_factor,
+                "stretch_algorithm": self.stretch_algorithm,
+                "sample_type": self.sample_type,
+                "fast_preview": fast_preview,
+                "key_match_mode": self.key_match_mode,
+                "key_match_algorithm": self.key_match_algorithm,
+                "warp": self.warp,
+            },
+        }
+
+    def _finish_render_slot_job(
+        self,
+        job: Dict[str, Any],
+        system: Optional[System] = None,
+        **kwargs: Any,
+    ) -> np.ndarray:
+        kind = job["kind"]
+        if kind == "cached":
+            self._last_rendered_filepath = job["filepath"]
+            self._last_rendered_iteration = job["trigger_idx"]
+            return job["audio"]
+        if kind == "empty":
+            if "filepath" in job:
+                self._last_rendered_filepath = job["filepath"]
+                self._last_rendered_iteration = job["trigger_idx"]
+            return np.zeros(0, dtype=np.float32)
+
+        slot_filepath_str = job["filepath"]
+        eff_slot = job["eff_slot"]
+        has_slot_op = job["has_slot_op"]
+        base_offset_sec = job["base_offset_sec"]
+        cache_ctx = job["cache_ctx"]
+        transform_cache_key = job["transform_cache_key"]
+        self._last_rendered_filepath = slot_filepath_str
+        self._last_rendered_iteration = job["trigger_idx"]
+
         data_to_render = self._transform_cache.get(transform_cache_key)
         if data_to_render is None:
             data_to_render = get_runtime_cache(transform_cache_key)
         if data_to_render is None:
             try:
-                data_to_render = process_sample_transform(
-                    audio_data=audio_array,
-                    sr=sr,
-                    original_bpm=slot_bpm,
-                    target_bpm=target_bpm,
-                    transpose=slot_transpose,
-                    cents=slot_cents,
-                    stretch_mode=self.stretch_mode,
-                    stretch_factor=slot_stretch_factor,
-                    stretch_algorithm=self.stretch_algorithm,
-                    sample_type=self.sample_type,
-                    fast_preview=fast_preview,
-                    key_match_mode=self.key_match_mode,
-                    key_match_algorithm=self.key_match_algorithm,
-                    warp=self.warp,
-                )
+                data_to_render = process_sample_transform(**job["transform_kwargs"])
                 self._transform_cache[transform_cache_key] = data_to_render
                 set_runtime_cache(transform_cache_key, data_to_render)
             except Exception as e:
@@ -1132,6 +1205,16 @@ class SampleObject(AudioObject):
                 timeline_offset_sec=base_offset_sec,
             )
         return output_buffer
+
+    def render_slot(
+        self,
+        slot: int = 0,
+        system: Optional[System] = None,
+        iteration: Optional[int] = None,
+        **kwargs: Any,
+    ) -> np.ndarray:
+        job = self._prepare_render_slot_job(slot=slot, system=system, iteration=iteration, **kwargs)
+        return self._finish_render_slot_job(job, system=system, **kwargs)
 
     def render(self, system: Optional[System] = None, **kwargs: Any) -> np.ndarray:
         return self.render_slot(self.active_slot, system=system, **kwargs)
@@ -1482,9 +1565,63 @@ class SequenceObject(AudioObject):
                     return np.zeros(0, dtype=np.float32)
 
         rendered_steps: List[Tuple[int, np.ndarray, int, float, float, Optional[str], int]] = []
+        scheduled_triggers: List[Tuple[int, int, int, Dict[str, Any], float, float, Optional[Dict[str, Any]], Optional[Dict[str, Any]]]] = []
+        batch_dynamic_samples = bool(is_dynamic and isinstance(first_child, SampleObject))
         cycle_telemetry: List[Tuple[int, int, int, str, List[int], int]] = []
         current_beat_offset = 0.0
         continuous_slot_event_idx = self._slot_event_count
+
+        def _append_step_audio(
+            start_sample: int,
+            audio: np.ndarray,
+            step_slot: int,
+            step_filepath: Optional[str],
+            step_trigger_iter: int,
+            params: Dict[str, Any],
+            rep_release: float,
+            rep_fade_ms: float,
+        ) -> None:
+            velocity = float(params["velocity"])
+            sample_start_ratio = float(params.get("sample_start", 0.0))
+            if sample_start_ratio > 0.0 and audio.shape[-1] > 0:
+                orig_samples = audio.shape[-1]
+                start_offset = min(orig_samples, int(round(orig_samples * sample_start_ratio)))
+                audio = audio[..., start_offset:]
+            if start_sample < 0:
+                start_sample = 0
+            if audio.shape[-1] == 0:
+                return
+            gate_mult = max(0.0, min(1.0, float(params.get("gate_length", 1.0))))
+            rel_pct = max(0.0, min(1.0, rep_release))
+            sample_len = audio.shape[-1]
+            rel_samples = max(1, int(round(sample_len * rel_pct))) if rel_pct > 0.0 else 0
+            gate_samples = max(1, int(round(sample_len * gate_mult))) if gate_mult < 1.0 else sample_len
+            if gate_mult < 1.0 and sample_len > gate_samples:
+                tail_avail = sample_len - gate_samples
+                eff_rel = min(tail_avail, rel_samples)
+                total_len = gate_samples + eff_rel
+                audio = (audio[..., :total_len] * velocity).astype(np.float32, copy=True)
+                if eff_rel > 0:
+                    ramp = np.linspace(1.0, 0.0, eff_rel, dtype=np.float32) if eff_rel > 1 else np.zeros(1, dtype=np.float32)
+                    audio[..., gate_samples:] *= ramp
+            else:
+                audio = (audio * velocity).astype(np.float32, copy=rel_samples > 0)
+                if rel_samples > 0:
+                    sustain_len = sample_len - min(sample_len, rel_samples)
+                    fade_len = sample_len - sustain_len
+                    ramp = np.linspace(1.0, 0.0, fade_len, dtype=np.float32) if fade_len > 1 else np.zeros(1, dtype=np.float32)
+                    audio[..., sustain_len:] *= ramp
+            if audio.shape[-1] == 0:
+                return
+            rendered_steps.append((
+                start_sample,
+                audio,
+                step_slot,
+                sample_start_ratio,
+                rep_fade_ms,
+                str(step_filepath) if step_filepath else None,
+                step_trigger_iter,
+            ))
 
         for rep in range(num_repeats):
             rep_start_sample = system.beat_to_samples(current_beat_offset)
@@ -1619,6 +1756,34 @@ class SequenceObject(AudioObject):
                         slot_samples = max(1, slot_end_sample - start_sample)
                         step_trigger_iter = self._sample_trigger_count
                         self._sample_trigger_count += 1
+                        if batch_dynamic_samples:
+                            step_kwargs = dict(child_kwargs)
+                            step_kwargs["wrapper_idx"] = wrapper_idx
+                            step_kwargs["wrapper_progress"] = step_wrapper_progress
+                            step_kwargs["global_idx"] = wrapper_idx
+                            step_kwargs["global_progress"] = step_wrapper_progress
+                            step_kwargs["cycle_idx"] = cycle_iter
+                            step_kwargs["cycle_progress"] = step_cycle_progress
+                            step_kwargs["event_idx"] = step_trigger_iter
+                            step_kwargs["num_cycles"] = eff_wrapper_cycles
+                            step_kwargs["_is_step_trigger"] = True
+                            job = first_child._prepare_render_slot_job(
+                                step_slot,
+                                system=system,
+                                iteration=step_trigger_iter,
+                                **step_kwargs,
+                            )
+                            scheduled_triggers.append((
+                                start_sample,
+                                step_slot,
+                                step_trigger_iter,
+                                params,
+                                rep_release,
+                                rep_fade_ms,
+                                step_kwargs,
+                                job,
+                            ))
+                            continue
                         if is_dynamic:
                             step_kwargs = dict(child_kwargs)
                             step_kwargs["wrapper_idx"] = wrapper_idx
@@ -1644,58 +1809,62 @@ class SequenceObject(AudioObject):
                                 step_filepath = first_child.slots[step_slot].get("filepath")
                             if not step_filepath:
                                 step_filepath = getattr(first_child, "filepath", None)
-                        velocity = float(params["velocity"])
-
-                        # Apply sample_start (normalized 0.0 to 1.0) before copying/scaling
-                        sample_start_ratio = float(params.get("sample_start", 0.0))
-                        if sample_start_ratio > 0.0 and audio.shape[-1] > 0:
-                            orig_samples = audio.shape[-1]
-                            start_offset = min(orig_samples, int(round(orig_samples * sample_start_ratio)))
-                            audio = audio[..., start_offset:]
-
-                        if start_sample < 0:
-                            start_sample = 0
-
-                        if audio.shape[-1] == 0:
-                            continue
-
-                        gate_mult = max(0.0, min(1.0, float(params.get("gate_length", 1.0))))
-                        rel_pct = max(0.0, min(1.0, rep_release))
-                        sample_len = audio.shape[-1]
-                        rel_samples = max(1, int(round(sample_len * rel_pct))) if rel_pct > 0.0 else 0
-
-                        gate_samples = max(1, int(round(sample_len * gate_mult))) if gate_mult < 1.0 else sample_len
-                        if gate_mult < 1.0 and sample_len > gate_samples:
-                            tail_avail = sample_len - gate_samples
-                            eff_rel = min(tail_avail, rel_samples)
-                            total_len = gate_samples + eff_rel
-                            audio = (audio[..., :total_len] * velocity).astype(np.float32, copy=True)
-                            if eff_rel > 0:
-                                ramp = np.linspace(1.0, 0.0, eff_rel, dtype=np.float32) if eff_rel > 1 else np.zeros(1, dtype=np.float32)
-                                audio[..., gate_samples:] *= ramp
-                        else:
-                            # Gate is fully open (1.0) or sample is shorter than gate_samples.
-                            audio = (audio * velocity).astype(np.float32, copy=rel_samples > 0)
-                            if rel_samples > 0:
-                                sustain_len = sample_len - min(sample_len, rel_samples)
-                                fade_len = sample_len - sustain_len
-                                ramp = np.linspace(1.0, 0.0, fade_len, dtype=np.float32) if fade_len > 1 else np.zeros(1, dtype=np.float32)
-                                audio[..., sustain_len:] *= ramp
-
-                        if audio.shape[-1] == 0:
-                            continue
-
-                        rendered_steps.append((
+                        _append_step_audio(
                             start_sample,
                             audio,
                             step_slot,
-                            sample_start_ratio,
-                            rep_fade_ms,
-                            str(step_filepath) if step_filepath else None,
+                            step_filepath,
                             step_trigger_iter,
-                        ))
+                            params,
+                            rep_release,
+                            rep_fade_ms,
+                        )
 
             current_beat_offset += cycle_duration_beats
+
+        if batch_dynamic_samples and scheduled_triggers:
+            unique_misses: Dict[Any, Dict[str, Any]] = {}
+            for _, _, _, _, _, _, _, job in scheduled_triggers:
+                if job is None or job["kind"] != "transform":
+                    continue
+                tkey = job["transform_cache_key"]
+                if tkey in unique_misses:
+                    continue
+                if first_child._transform_cache.get(tkey) is None and get_runtime_cache(tkey) is None:
+                    unique_misses[tkey] = job
+
+            if len(unique_misses) > 1:
+                trace_state = get_active_trace_state()
+                def _run_transform_job(job_item: Tuple[Any, Dict[str, Any]]):
+                    tkey_i, job_i = job_item
+                    with attach_trace_state(trace_state):
+                        try:
+                            res_i = process_sample_transform(**job_i["transform_kwargs"])
+                            return tkey_i, res_i, None
+                        except Exception as exc_i:
+                            return tkey_i, None, exc_i
+                workers = min(len(unique_misses), max_rubberband_workers())
+                with ThreadPoolExecutor(max_workers=workers) as executor:
+                    for tkey_i, res_i, exc_i in executor.map(_run_transform_job, list(unique_misses.items())):
+                        if exc_i is None and res_i is not None:
+                            first_child._transform_cache[tkey_i] = res_i
+                            set_runtime_cache(tkey_i, res_i)
+
+            for start_sample, step_slot, step_trigger_iter, params, rep_release, rep_fade_ms, step_kwargs, job in scheduled_triggers:
+                if job is None or step_kwargs is None:
+                    continue
+                audio = first_child._finish_render_slot_job(job, system=system, **step_kwargs)
+                step_filepath = getattr(first_child, "_last_rendered_filepath", None)
+                _append_step_audio(
+                    start_sample,
+                    audio,
+                    step_slot,
+                    step_filepath,
+                    step_trigger_iter,
+                    params,
+                    rep_release,
+                    rep_fade_ms,
+                )
 
         # Mono vs Multivoice voice handling:
         is_mono = self.play_mode in ("gate", "mono")
@@ -2342,12 +2511,12 @@ class ArrangementObject(AudioObject):
                 elif sec_quant not in ("", "none", "off", "once"):
                     known_quant = self.get_section_quant_samples(section_index, child, np.zeros(0), system)
 
-                play_roll = sec_rng()
-                if known_quant is not None and play_roll >= sec_prob:
-                    if known_quant <= 0:
-                        break
-                    cell_start += known_quant
-                    continue
+                play_roll: Optional[float] = None
+                if known_quant is not None and known_quant > 0:
+                    play_roll = sec_rng()
+                    if play_roll >= sec_prob:
+                        cell_start += known_quant
+                        continue
 
                 upstream_slots = max(1, len(getattr(child, "slots", None) or [1]))
                 upstream_active = max(0, int(getattr(child, "active_slot", 0) or 0))
@@ -2381,7 +2550,7 @@ class ArrangementObject(AudioObject):
 
                 write_start = max(section_start, cell_start, event_start)
                 write_end = min(section_end, cell_end, event_end)
-                if write_start < write_end and play_roll < sec_prob:
+                if write_start < write_end and ((play_roll if play_roll is not None else sec_rng()) < sec_prob):
                     source_start = write_start - event_start
                     source_end = source_start + (write_end - write_start)
                     rendered_events.append((

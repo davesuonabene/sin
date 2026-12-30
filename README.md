@@ -33,7 +33,7 @@ Rubber Band is the default sample time-stretch engine. Set `SIN_RUBBERBAND_EXECU
 
 ```bash
 npm run build:editor                   # build SIN frontend into static/
-python run.py                          # start SIN (:8000) only
+npm start                              # start SIN (:8000) using project .venv
 ./tools/build-engine.sh                # build native C++ engine manually (macOS/Linux)
 npm --prefix editor run dev:standalone # standalone Vite dev server (debug only)
 ```
@@ -52,7 +52,7 @@ Targeted suites: `test:core`, `test:gaia`, `test:projects`, `test:cli`, `test:fr
 
 ## CLIs & Environment
 
-Three CLIs ship with the repo: `sin` (`cli.py`), `gaia` (`gaia/cli/`), and `python -m gaia.metadata_cli`. See [CLI & Environment Reference](docs/cli.md) for commands and all `SIN_*` / `GAIA_*` environment variables (copy `.env.example` to `.env` to override defaults).
+Three CLIs ship with the repo: `sin` (`cli.py`), `gaia` (`gaia/cli/`), and `python -m gaia.metadata_cli` (use `.venv\Scripts\python.exe` on Windows, `.venv/bin/python` on macOS/Linux, or `npm run sin -- <cmd>`). See [CLI & Environment Reference](docs/cli.md) for commands and all `SIN_*` / `GAIA_*` environment variables (copy `.env.example` to `.env` to override defaults).
 
 ## GAIA Library Layout
 

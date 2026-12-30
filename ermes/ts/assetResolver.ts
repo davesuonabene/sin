@@ -582,6 +582,7 @@ export async function hydratePlaylistPoolSource(
     const plId = Number(source.id);
     if (!Number.isInteger(plId) || plId <= 0) {
         const msg = `Invalid playlist source id: ${String(source.id)}`;
+        modifierNode.properties.selected_items = [];
         modifierNode._playlistError = msg;
         modifierNode._playlistUpdatedAt = null;
         throw new Error(msg);
@@ -608,6 +609,7 @@ export async function hydratePlaylistPoolSource(
         const msg = err?.status === 404
             ? `Playlist #${plId}${source.name ? ` ("${source.name}")` : ''} was deleted or not found in GAIA.`
             : (err instanceof Error ? err.message : `Failed to load playlist #${plId} from GAIA.`);
+        modifierNode.properties.selected_items = [];
         modifierNode._playlistError = msg;
         modifierNode._playlistUpdatedAt = null;
         throw new Error(msg);
@@ -617,6 +619,7 @@ export async function hydratePlaylistPoolSource(
     if (rawItems.length === 0) {
         const label = detail?.name || source.name || `#${plId}`;
         const msg = `Playlist "${label}" (#${plId}) is empty.`;
+        modifierNode.properties.selected_items = [];
         modifierNode._playlistError = msg;
         modifierNode._playlistUpdatedAt = detail?.updated_at ?? null;
         throw new Error(msg);
@@ -647,6 +650,7 @@ export async function hydratePlaylistPoolSource(
 
     if (mapped.length === 0) {
         const msg = `Playlist #${plId} contains no valid items.`;
+        modifierNode.properties.selected_items = [];
         modifierNode._playlistError = msg;
         modifierNode._playlistUpdatedAt = detail?.updated_at ?? null;
         throw new Error(msg);

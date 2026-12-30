@@ -49,22 +49,49 @@ _SESSION_RENDER_DIRS_LOCK = threading.RLock()
 _SESSION_RENDER_DIRS: set[Path] = set()
 
 
+_GAIA_ROOTS_CACHE_LOCK = threading.RLock()
+_GAIA_ROOTS_CACHE: dict[str, dict[str, Any]] = {}
+_PROJECT_SNAP_COUNT_CACHE_LOCK = threading.RLock()
+_PROJECT_SNAP_COUNT_CACHE: dict[tuple[str, int, int], int] = {}
+
+
 def _norm_path_key(path: Path) -> str:
     return os.path.normcase(os.path.abspath(str(path.resolve(strict=False))))
+
+
+def _norm_root_pair(path: Path) -> tuple[str, str]:
+    r_norm = _norm_path_key(path)
+    r_prefix = r_norm if r_norm.endswith(os.sep) else r_norm + os.sep
+    return r_norm, r_prefix
+
+
+def _is_within_norm_roots(norm_roots: tuple[tuple[str, str], ...], cand_norm: str) -> bool:
+    return any(cand_norm == r or cand_norm.startswith(p) for r, p in norm_roots)
 
 
 def _is_within_root(root: Path, candidate: Path) -> bool:
     """Return True iff `candidate` (after resolving symlinks & `..`) lies inside `root`."""
     try:
-        r_norm = _norm_path_key(root)
+        r_norm, r_prefix = _norm_root_pair(root)
         c_norm = _norm_path_key(candidate)
-        return os.path.commonpath([r_norm, c_norm]) == r_norm
+        return c_norm == r_norm or c_norm.startswith(r_prefix)
     except (ValueError, OSError):
         return False
 
 
 def _is_within_any_root(roots: List[Path], candidate: Path) -> bool:
-    return any(_is_within_root(root, candidate) for root in roots)
+    try:
+        c_norm = _norm_path_key(candidate)
+    except (ValueError, OSError):
+        return False
+    for root in roots:
+        try:
+            r_norm, r_prefix = _norm_root_pair(root)
+        except (ValueError, OSError):
+            continue
+        if c_norm == r_norm or c_norm.startswith(r_prefix):
+            return True
+    return False
 
 
 def _unquote_path_safely(raw: str) -> str:
@@ -169,13 +196,159 @@ def _get_render_roots() -> List[Path]:
     return _dedupe_paths(roots)
 
 
-def _gaia_registered_roots_and_match(candidate: Optional[Path] = None) -> tuple[List[Path], bool]:
-    """Return GAIA vault/mirror/collection roots and whether `candidate` matches a registered GAIA asset."""
+def _gaia_db_cache_token(db_path: Path) -> tuple[Any, ...]:
+    try:
+        st = db_path.stat()
+        wal = Path(f"{db_path}-wal")
+        try:
+            wst = wal.stat()
+            wal_sig: tuple[int, int] = (wst.st_mtime_ns, wst.st_size)
+        except OSError:
+            wal_sig = (0, 0)
+        return (os.path.normcase(str(db_path)), st.st_ino, st.st_mtime_ns, st.st_size, wal_sig[0], wal_sig[1])
+    except OSError:
+        return (os.path.normcase(str(db_path)), 0, 0, 0, 0, 0)
+
+
+def _open_gaia_ro_sqlite(db_path: Path):
+    import sqlite3
+    try:
+        uri = f"file:{db_path.resolve().as_posix()}?mode=ro"
+        return sqlite3.connect(uri, uri=True)
+    except Exception:
+        return sqlite3.connect(str(db_path))
+
+
+def _load_gaia_roots_cache_entry(db_path: Path) -> dict[str, Any]:
+    """Load and cache fast GAIA roots (default dirs + vaults + vault_mirrors) keyed by DB stat token."""
+    db_key = os.path.normcase(str(db_path))
+    token = _gaia_db_cache_token(db_path)
+    with _GAIA_ROOTS_CACHE_LOCK:
+        cached = _GAIA_ROOTS_CACHE.get(db_key)
+        if cached is not None and cached["token"] == token:
+            return cached
+
     roots: List[Path] = []
-    exact_match = False
+    default_vaults_dir: Optional[Path] = None
     try:
         from gaia import paths as gaia_paths
+        default_vaults_dir = gaia_paths.vaults_directory().resolve(strict=False)
         roots.extend([
+            gaia_paths.asset_store(),
+            default_vaults_dir,
+            gaia_paths.irs_directory(),
+        ])
+    except Exception:
+        default_vaults_dir = (PROJECT_ROOT / "assets" / "vaults").resolve(strict=False)
+
+    tables: frozenset[str] = frozenset()
+    has_vault_lower_idx = False
+    try:
+        with closing(_open_gaia_ro_sqlite(db_path)) as conn:
+            conn.row_factory = __import__("sqlite3").Row
+            tables = frozenset(
+                r[0]
+                for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            )
+            has_vault_lower_idx = bool(
+                conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='index' AND name='ix_items_vault_lower_path' LIMIT 1"
+                ).fetchone()
+            )
+            if "vaults" in tables:
+                cols = {r[1] for r in conn.execute("PRAGMA table_info(vaults)").fetchall()}
+                select_cols = ["storage_key"]
+                if "custom_path" in cols:
+                    select_cols.append("custom_path")
+                if "custom_layout" in cols:
+                    select_cols.append("custom_layout")
+                for row in conn.execute(f"SELECT {', '.join(select_cols)} FROM vaults").fetchall():
+                    cpath = row["custom_path"] if "custom_path" in cols else None
+                    clayout = (row["custom_layout"] if "custom_layout" in cols else "root") or "root"
+                    skey = row["storage_key"] or ""
+                    if cpath:
+                        base = Path(cpath).expanduser().resolve(strict=False)
+                        roots.append(base if clayout == "vault" else (base / skey))
+                    elif skey and default_vaults_dir is not None:
+                        roots.append(default_vaults_dir / skey)
+
+            if "vault_mirrors" in tables:
+                for row in conn.execute(
+                    "SELECT source_path FROM vault_mirrors WHERE source_path IS NOT NULL"
+                ).fetchall():
+                    if row["source_path"]:
+                        roots.append(Path(row["source_path"]).expanduser().resolve(strict=False))
+    except Exception:
+        pass
+
+    deduped = _dedupe_paths(roots)
+    norm_roots = tuple(_norm_root_pair(p) for p in deduped)
+    entry: dict[str, Any] = {
+        "token": token,
+        "fast_roots_paths": deduped,
+        "fast_roots_norm": norm_roots,
+        "tables": tables,
+        "has_vault_lower_idx": has_vault_lower_idx,
+        "collection_roots_norm": None,
+    }
+    with _GAIA_ROOTS_CACHE_LOCK:
+        _GAIA_ROOTS_CACHE[db_key] = entry
+    return entry
+
+
+def _get_collection_roots_norm(db_path: Path, entry: dict[str, Any]) -> tuple[tuple[str, str], ...]:
+    """Lazily load and cache normalized collection_items source_path roots only after fast checks miss."""
+    existing = entry.get("collection_roots_norm")
+    if existing is not None:
+        return existing
+    if "collection_items" not in entry["tables"]:
+        with _GAIA_ROOTS_CACHE_LOCK:
+            entry["collection_roots_norm"] = ()
+        return ()
+
+    fast_norm: tuple[tuple[str, str], ...] = entry["fast_roots_norm"]
+    seen_raw: set[str] = set()
+    seen_norm: set[str] = set()
+    col_pairs: list[tuple[str, str]] = []
+    try:
+        with closing(_open_gaia_ro_sqlite(db_path)) as conn:
+            for (raw_sp,) in conn.execute(
+                "SELECT DISTINCT source_path FROM collection_items WHERE source_path IS NOT NULL"
+            ).fetchall():
+                if not raw_sp or raw_sp in seen_raw:
+                    continue
+                seen_raw.add(raw_sp)
+                try:
+                    rp = Path(raw_sp).expanduser().resolve(strict=False)
+                    r_norm, r_prefix = _norm_root_pair(rp)
+                except OSError:
+                    continue
+                if r_norm in seen_norm or _is_within_norm_roots(fast_norm, r_norm):
+                    continue
+                seen_norm.add(r_norm)
+                col_pairs.append((r_norm, r_prefix))
+    except Exception:
+        return ()
+
+    result = tuple(col_pairs)
+    with _GAIA_ROOTS_CACHE_LOCK:
+        entry["collection_roots_norm"] = result
+    return result
+
+
+def _gaia_registered_roots_and_match(candidate: Optional[Path] = None) -> tuple[List[Path], bool]:
+    """Return fast GAIA roots and whether `candidate` matches a registered GAIA asset.
+
+    Checks in strict fast-to-slow order:
+      1. Cached default dirs + vaults + vault_mirrors (zero SQLite opens when warm).
+      2. Exact indexed lookup on `items.absolute_path`, falling back to indexed
+         case-insensitive lookup (`ix_items_vault_lower_path`) or `multitrack_items`.
+      3. Lazily cached `collection_items.source_path` roots only if checks 1 & 2 miss.
+    """
+    base_roots: List[Path] = []
+    try:
+        from gaia import paths as gaia_paths
+        base_roots.extend([
             gaia_paths.asset_store(),
             gaia_paths.vaults_directory(),
             gaia_paths.irs_directory(),
@@ -185,98 +358,98 @@ def _gaia_registered_roots_and_match(candidate: Optional[Path] = None) -> tuple[
 
     db_path = _gaia_db_path()
     if not db_path:
-        return _dedupe_paths(roots), False
+        return _dedupe_paths(base_roots), False
 
-    cand_norm = _norm_path_key(candidate) if candidate is not None else None
-    cand_raw = str(candidate.resolve(strict=False)) if candidate is not None else None
+    entry = _load_gaia_roots_cache_entry(db_path)
+    fast_paths: List[Path] = entry["fast_roots_paths"]
+    if candidate is None:
+        return list(fast_paths), False
 
+    cand_resolved = candidate.resolve(strict=False)
+    cand_raw = str(cand_resolved)
+    cand_norm = _norm_path_key(cand_resolved)
+
+    # 1. Fast cached root match (vaults, mirrors, default GAIA dirs)
+    if _is_within_norm_roots(entry["fast_roots_norm"], cand_norm):
+        return list(fast_paths), True
+
+    tables: frozenset[str] = entry["tables"]
+    exact_match = False
     try:
-        import sqlite3
-        with closing(sqlite3.connect(str(db_path))) as conn:
-            conn.row_factory = sqlite3.Row
-            tables = {
-                r[0]
-                for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
-            }
-            if "vaults" in tables:
-                cols = {r[1] for r in conn.execute("PRAGMA table_info(vaults)").fetchall()}
-                select_cols = ["storage_key"]
-                if "custom_path" in cols:
-                    select_cols.append("custom_path")
-                if "custom_layout" in cols:
-                    select_cols.append("custom_layout")
-                default_vaults_dir = None
-                try:
-                    from gaia import paths as gaia_paths
-                    default_vaults_dir = gaia_paths.vaults_directory().resolve(strict=False)
-                except Exception:
-                    default_vaults_dir = (PROJECT_ROOT / "assets" / "vaults").resolve(strict=False)
-                for row in conn.execute(f"SELECT {', '.join(select_cols)} FROM vaults").fetchall():
-                    cpath = row["custom_path"] if "custom_path" in cols else None
-                    clayout = (row["custom_layout"] if "custom_layout" in cols else "root") or "root"
-                    skey = row["storage_key"] or ""
-                    if cpath:
-                        base = Path(cpath).expanduser().resolve(strict=False)
-                        roots.append(base if clayout == "vault" else (base / skey))
-                    elif skey:
-                        roots.append(default_vaults_dir / skey)
-
-            if "vault_mirrors" in tables:
-                for row in conn.execute("SELECT source_path FROM vault_mirrors WHERE source_path IS NOT NULL").fetchall():
-                    if row["source_path"]:
-                        roots.append(Path(row["source_path"]).expanduser().resolve(strict=False))
-
-            if "collection_items" in tables:
-                for row in conn.execute("SELECT source_path FROM collection_items WHERE source_path IS NOT NULL").fetchall():
-                    if row["source_path"]:
-                        roots.append(Path(row["source_path"]).expanduser().resolve(strict=False))
-
-            deduped_roots = _dedupe_paths(roots)
-            if candidate is not None and _is_within_any_root(deduped_roots, candidate):
-                return deduped_roots, True
-
-            if candidate is not None and "items" in tables and cand_raw and cand_norm:
-                # Indexed exact match for external_reference items or multitrack directories
+        with closing(_open_gaia_ro_sqlite(db_path)) as conn:
+            # 2a. Exact indexed lookup on items.absolute_path first (~0.05 ms)
+            if "items" in tables:
                 matches = conn.execute(
-                    "SELECT absolute_path, type FROM items WHERE absolute_path = ? OR LOWER(absolute_path) = LOWER(?) LIMIT 5",
-                    (cand_raw, cand_raw),
+                    "SELECT absolute_path FROM items WHERE absolute_path = ? LIMIT 5",
+                    (cand_raw,),
                 ).fetchall()
-                for m in matches:
-                    if m["absolute_path"] and _norm_path_key(Path(m["absolute_path"])) == cand_norm:
+                if not matches:
+                    if entry["has_vault_lower_idx"] and "vaults" in tables:
+                        matches = conn.execute(
+                            "SELECT absolute_path FROM items WHERE vault_id IN (SELECT id FROM vaults) AND LOWER(absolute_path) = LOWER(?) LIMIT 5",
+                            (cand_raw,),
+                        ).fetchall()
+                    else:
+                        matches = conn.execute(
+                            "SELECT absolute_path FROM items WHERE LOWER(absolute_path) = LOWER(?) LIMIT 5",
+                            (cand_raw,),
+                        ).fetchall()
+                for (m_path,) in matches:
+                    if m_path and _norm_path_key(Path(m_path)) == cand_norm:
                         exact_match = True
                         break
-                if not exact_match and "multitrack_items" in tables:
-                    # Check if candidate belongs to a registered multitrack parent dir or stems_json
-                    parent_dir = str(candidate.resolve(strict=False).parent)
+
+            # 2b. Multitrack parent directory / stems_json fallback
+            if not exact_match and "multitrack_items" in tables:
+                parent_dir = str(cand_resolved.parent)
+                mt_rows = conn.execute(
+                    """
+                    SELECT i.absolute_path, mt.stems_json
+                    FROM items i
+                    JOIN multitrack_items mt ON i.id = mt.id
+                    WHERE i.absolute_path = ?
+                    LIMIT 10
+                    """,
+                    (parent_dir,),
+                ).fetchall()
+                if not mt_rows:
                     mt_rows = conn.execute(
                         """
                         SELECT i.absolute_path, mt.stems_json
                         FROM items i
                         JOIN multitrack_items mt ON i.id = mt.id
-                        WHERE i.absolute_path = ? OR LOWER(i.absolute_path) = LOWER(?)
+                        WHERE LOWER(i.absolute_path) = LOWER(?)
                            OR mt.stems_json LIKE ?
                         LIMIT 20
                         """,
-                        (parent_dir, parent_dir, f"%{candidate.name}%"),
+                        (parent_dir, f"%{cand_resolved.name}%"),
                     ).fetchall()
-                    for mt in mt_rows:
-                        if mt["absolute_path"] and _is_within_root(Path(mt["absolute_path"]), candidate):
-                            exact_match = True
-                            break
-                        if mt["stems_json"]:
-                            try:
-                                for stem in json.loads(mt["stems_json"]):
-                                    sp = stem.get("absolute_path") if isinstance(stem, dict) else None
-                                    if sp and _norm_path_key(Path(sp)) == cand_norm:
-                                        exact_match = True
-                                        break
-                            except Exception:
-                                pass
-                        if exact_match:
-                            break
-            return deduped_roots, exact_match
+                for mt_abs, stems_json in mt_rows:
+                    if mt_abs and _is_within_root(Path(mt_abs), cand_resolved):
+                        exact_match = True
+                        break
+                    if stems_json:
+                        try:
+                            for stem in json.loads(stems_json):
+                                sp = stem.get("absolute_path") if isinstance(stem, dict) else None
+                                if sp and _norm_path_key(Path(sp)) == cand_norm:
+                                    exact_match = True
+                                    break
+                        except Exception:
+                            pass
+                    if exact_match:
+                        break
     except Exception:
-        return _dedupe_paths(roots), False
+        return list(fast_paths), False
+
+    if exact_match:
+        return list(fast_paths), True
+
+    # 3. Lazily cached collection_items roots (only reached when checks 1 & 2 miss)
+    col_norm = _get_collection_roots_norm(db_path, entry)
+    if col_norm and _is_within_norm_roots(col_norm, cand_norm):
+        return list(fast_paths), True
+    return list(fast_paths), False
 
 
 def _get_static_asset_roots() -> List[Path]:
@@ -397,27 +570,8 @@ def workspace_save_path(name: str) -> Path:
 
 def _gaia_db_path() -> Optional[Path]:
     """Resolve the authoritative SQLite database path for GAIA."""
-    env_url = (os.environ.get("GAIA_DATABASE_URL") or "").strip()
-    if env_url:
-        if env_url.startswith("sqlite:///"):
-            raw = env_url[len("sqlite:///"):].split("?", 1)[0]
-            if raw and raw != ":memory:":
-                isolated = Path(raw).expanduser()
-                return isolated.resolve() if isolated.is_file() else None
-        elif "://" not in env_url:
-            isolated = Path(env_url).expanduser()
-            return isolated.resolve() if isolated.is_file() else None
-        return None
-    if os.environ.get("GAIA_TESTING") == "1" and os.environ.get("SIN_TEST_INTEGRATION") != "1":
-        # Test processes only ever see their isolated database (tests/gaia_test_isolation.py).
-        return None
-    for candidate in (
-        PROJECT_ROOT / "gaia.db",
-        PROJECT_ROOT / "gaia" / "gaia.db",
-    ):
-        if candidate.is_file():
-            return candidate.resolve()
-    return None
+    from core.gaia_connection import resolve_gaia_db_path
+    return resolve_gaia_db_path()
 
 
 @asynccontextmanager
@@ -1902,32 +2056,51 @@ def get_library(vault_id: Optional[int] = None):
         if not abs_path:
             return 0
         manifest_path = os.path.join(abs_path, "project.json")
-        if not os.path.isfile(manifest_path):
+        try:
+            st = os.stat(manifest_path)
+        except OSError:
             return 0
+        cache_key = (manifest_path, st.st_mtime_ns, st.st_size)
+        with _PROJECT_SNAP_COUNT_CACHE_LOCK:
+            hit = _PROJECT_SNAP_COUNT_CACHE.get(cache_key)
+        if hit is not None:
+            return hit
         try:
             with open(manifest_path, "r", encoding="utf-8") as mf:
                 doc = json.load(mf)
             snaps = doc.get("snapshots")
             if not isinstance(snaps, list):
                 snaps = ((doc.get("editor_session") or {}).get("data") or {}).get("snapshots")
-            return len(snaps) if isinstance(snaps, list) else 0
+            count = len(snaps) if isinstance(snaps, list) else 0
         except Exception:
-            return 0
+            count = 0
+        with _PROJECT_SNAP_COUNT_CACHE_LOCK:
+            if len(_PROJECT_SNAP_COUNT_CACHE) > 2048:
+                _PROJECT_SNAP_COUNT_CACHE.clear()
+            _PROJECT_SNAP_COUNT_CACHE[cache_key] = count
+        return count
 
     def prepare_and_filter_library(items_list: list[dict]) -> list[dict]:
         folder_types = {"collection", "sample_pack", "multitrack", "project", "folder"}
         organizer_types = {"collection", "sample_pack", "project", "folder"}
+        has_loose_non_folder = any(
+            item.get("type", "audio") not in folder_types
+            and item.get("parent_id") is None
+            and item.get("type", "audio") != "video"
+            for item in items_list
+        )
         pack_roots = []
-        for item in items_list:
-            item_type = item.get("type", "audio")
-            if item_type == "video":
-                continue
-            if item_type == "project" and item.get("project_kind") == "video":
-                continue
-            abs_path = item.get("absolute_path") or ""
-            if item_type in folder_types and abs_path:
-                norm_root = os.path.abspath(abs_path).replace("\\", "/").lower()
-                pack_roots.append(norm_root)
+        if has_loose_non_folder:
+            for item in items_list:
+                item_type = item.get("type", "audio")
+                if item_type == "video":
+                    continue
+                if item_type == "project" and item.get("project_kind") == "video":
+                    continue
+                abs_path = item.get("absolute_path") or ""
+                if item_type in folder_types and abs_path:
+                    norm_root = os.path.abspath(abs_path).replace("\\", "/").lower()
+                    pack_roots.append(norm_root)
 
         final_files = []
         files_by_key = {}
@@ -2039,6 +2212,8 @@ def get_library(vault_id: Optional[int] = None):
     # Try fetching from Gaia API first. Prefer the single-shot /catalog/snapshot
     # endpoint (pre-gzipped in RAM, ~1-15ms for 10k+ items) with automatic
     # compatibility for legacy list responses.
+    from core.gaia_connection import get_gaia_connection_config
+    _gaia_cfg = get_gaia_connection_config()
     try:
         import gzip as _gzip
         from concurrent.futures import ThreadPoolExecutor
@@ -2060,7 +2235,7 @@ def get_library(vault_id: Optional[int] = None):
 
         snap_query = f"?vault_id={vault_id}" if vault_id is not None else "?vault_preview=quick"
         snap_req = urllib.request.Request(
-            f"http://127.0.0.1:8001/catalog/snapshot{snap_query}",
+            f"{_gaia_cfg.gaia_url}/catalog/snapshot{snap_query}",
             headers={'Accept': 'application/json', 'Accept-Encoding': 'gzip'},
         )
         with urllib.request.urlopen(snap_req, timeout=10.0) as response:
@@ -2142,7 +2317,7 @@ def get_library(vault_id: Optional[int] = None):
             if project_ids:
                 with ThreadPoolExecutor(max_workers=8) as executor:
                     proj_futs = {
-                        pid: executor.submit(_fetch_url_json, f"http://127.0.0.1:8001/projects/{pid}/table", 6.0)
+                        pid: executor.submit(_fetch_url_json, f"{_gaia_cfg.gaia_url}/projects/{pid}/table", 6.0)
                         for pid in project_ids
                     }
                     for pid, fut in proj_futs.items():

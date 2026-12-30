@@ -10,12 +10,16 @@ from __future__ import annotations
 import functools
 import os
 import shutil
+import subprocess
 import sys
+import tempfile
+import threading
 from enum import Enum
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 import numpy as np
+import soundfile as sf
 
 
 class StretchAlgorithm(str, Enum):
@@ -44,6 +48,79 @@ RUBBERBAND_PRESET_OPTIONS: Final[dict[StretchAlgorithm, dict[str, str]]] = {
 
 class RubberBandUnavailableError(RuntimeError):
     """Raised when the native Rubber Band executable cannot be located."""
+
+
+def max_rubberband_workers() -> int:
+    """Maximum concurrent Rubber Band subprocesses allowed for rendering."""
+    raw = (os.environ.get("SIN_MAX_RENDER_WORKERS") or "").strip()
+    if raw.isdigit() and int(raw) > 0:
+        return max(1, min(32, int(raw)))
+    return max(2, min(8, os.cpu_count() or 4))
+
+
+_SEMAPHORE_LOCK = threading.Lock()
+_SEMAPHORE_LIMIT: int = max_rubberband_workers()
+_RUBBERBAND_SEMAPHORE = threading.Semaphore(_SEMAPHORE_LIMIT)
+
+
+def _get_rubberband_semaphore() -> threading.Semaphore:
+    global _SEMAPHORE_LIMIT, _RUBBERBAND_SEMAPHORE
+    limit = max_rubberband_workers()
+    if limit != _SEMAPHORE_LIMIT:
+        with _SEMAPHORE_LOCK:
+            if limit != _SEMAPHORE_LIMIT:
+                _SEMAPHORE_LIMIT = limit
+                _RUBBERBAND_SEMAPHORE = threading.Semaphore(limit)
+    return _RUBBERBAND_SEMAPHORE
+
+
+def _run_rubberband_cli(
+    executable: Path,
+    input_audio: np.ndarray,
+    sample_rate: int,
+    options: dict[str, str | float],
+) -> np.ndarray:
+    """Thread-safe direct CLI invocation matching pyrubberband.pyrb.__rubberband output bit-for-bit."""
+    fd_in, infile = tempfile.mkstemp(suffix=".wav")
+    os.close(fd_in)
+    fd_out, outfile = tempfile.mkstemp(suffix=".wav")
+    os.close(fd_out)
+    try:
+        sf.write(infile, input_audio, int(sample_rate))
+        arguments = [str(executable), "-q"]
+        for key, value in options.items():
+            arguments.append(str(key))
+            val_str = str(value)
+            if val_str.strip():
+                arguments.append(val_str)
+        arguments.extend([infile, outfile])
+        with _get_rubberband_semaphore():
+            subprocess.check_call(
+                arguments,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        y_out, _ = sf.read(outfile, always_2d=True, dtype=input_audio.dtype)
+        if input_audio.ndim == 1:
+            y_out = np.squeeze(y_out)
+        return y_out
+    finally:
+        for tmp_path in (infile, outfile):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
+def get_stretch_backend_info() -> dict[str, Any]:
+    """Report the active time-stretch backend and executable location."""
+    executable = _find_rubberband_executable()
+    return {
+        "active": "rubberband" if executable is not None else "librosa_fallback",
+        "rubberband_available": executable is not None,
+        "rubberband_executable": str(executable) if executable is not None else None,
+        "default_algorithm": DEFAULT_STRETCH_ALGORITHM.value,
+    }
 
 
 def normalize_stretch_algorithm(value: str | StretchAlgorithm | None) -> StretchAlgorithm:
@@ -80,23 +157,6 @@ def stretch_with_rubberband(
             "after installing requirements.txt, or set SIN_RUBBERBAND_EXECUTABLE."
         )
 
-    try:
-        import pyrubberband.pyrb as pyrb
-    except ImportError as exc:  # pragma: no cover - covered by launcher verification
-        raise RubberBandUnavailableError(
-            "pyrubberband is not installed. Install requirements.txt before rendering."
-        ) from exc
-
-    # pyrubberband's public helpers support one operation at a time.  Its
-    # version-pinned command bridge accepts the normal Rubber Band options, so
-    # the isolated adapter can request tempo and pitch together in one pass.
-    command_bridge = getattr(pyrb, "__rubberband", None)
-    if command_bridge is None:  # pragma: no cover - defensive dependency guard
-        raise RubberBandUnavailableError(
-            "The installed pyrubberband version is unsupported; install the pinned requirements."
-        )
-    setattr(pyrb, "__RUBBERBAND_UTIL", str(executable))
-
     input_audio, was_multichannel = _to_channel_last(audio_data)
     engine_options = rubberband_options_for(algorithm)
     if fast_engine:
@@ -114,7 +174,7 @@ def stretch_with_rubberband(
         options["--centre-focus"] = ""
 
     try:
-        transformed = command_bridge(input_audio, int(sample_rate), **options)
+        transformed = _run_rubberband_cli(executable, input_audio, int(sample_rate), options)
     except Exception as exc:
         raise RuntimeError(f"Rubber Band processing failed: {exc}") from exc
 

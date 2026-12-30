@@ -63,7 +63,7 @@ export interface SnapshotControllerState {
 
 export interface SnapshotControllerCallbacks {
     getGraph: () => any | null;
-    onApplyEffectiveComplete?: (opts: { resetTimelineZoom: boolean; snapshotChanged: boolean }) => void;
+    onApplyEffectiveComplete?: (opts: { resetTimelineZoom: boolean; snapshotChanged: boolean; hydrating?: boolean }) => void;
     onSaveStandalone?: () => Promise<void> | void;
     onNotifyStatus?: (message: string, isError?: boolean) => void;
     getHistoryPayloadForSave?: () => Record<string, any> | null;
@@ -501,7 +501,7 @@ export class SnapshotController {
         this.lastError = null;
 
         if (this.activeSnapshotId) {
-            this.applyEffectiveToLiteGraph(liteGraph, { resetTimelineZoom: true, snapshotChanged: true });
+            this.applyEffectiveToLiteGraph(liteGraph, { resetTimelineZoom: true, snapshotChanged: true, hydrating: true });
         }
         this.emit();
     }
@@ -639,7 +639,7 @@ export class SnapshotController {
      */
     public applyEffectiveToLiteGraph(
         liteGraph: any,
-        opts: { resetTimelineZoom?: boolean; snapshotChanged?: boolean; restoreLayout?: boolean } = {}
+        opts: { resetTimelineZoom?: boolean; snapshotChanged?: boolean; restoreLayout?: boolean; hydrating?: boolean } = {}
     ): void {
         if (!liteGraph) return;
         const activeSnap = this.getActiveSnapshot();
@@ -764,6 +764,7 @@ export class SnapshotController {
         this.callbacks.onApplyEffectiveComplete?.({
             resetTimelineZoom: Boolean(opts.resetTimelineZoom),
             snapshotChanged: Boolean(opts.snapshotChanged),
+            hydrating: Boolean(opts.hydrating),
         });
     }
 

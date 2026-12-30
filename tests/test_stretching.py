@@ -82,3 +82,22 @@ class TestRubberBandPresets(unittest.TestCase):
                 self.assertIsNone(_find_rubberband_executable())
                 self.assertEqual(which_mock.call_count, 2)
         _resolve_rubberband_executable.cache_clear()
+
+    def test_rubberband_unavailable_emits_one_time_warning_and_trace(self):
+        from core.dsp import reset_rubberband_fallback_warning
+        from core.runtime_trace import collect_runtime_trace
+        from core.stretching import RubberBandUnavailableError
+
+        audio = np.sin(np.linspace(0.0, 4.0 * np.pi, 1024, dtype=np.float32)).astype(np.float32)
+        reset_rubberband_fallback_warning()
+        with patch("core.dsp.stretch_with_rubberband", side_effect=RubberBandUnavailableError("missing rb")), \
+             patch("core.dsp.librosa.effects.time_stretch", return_value=audio), \
+             self.assertLogs("sin.dsp", level="WARNING") as logs:
+            with collect_runtime_trace() as entries:
+                process_sample_transform(audio, sr=8_000, original_bpm=100, target_bpm=120)
+                process_sample_transform(audio, sr=8_000, original_bpm=100, target_bpm=125)
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("librosa", logs.output[0].lower())
+        warn_entries = [e for e in entries if e["level"] == "warning" and "librosa" in e["message"].lower()]
+        self.assertEqual(len(warn_entries), 1)
+        reset_rubberband_fallback_warning()

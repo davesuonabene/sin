@@ -341,8 +341,9 @@ def resolve_portable_path(
     if kind == "legacy_win_drive":
         literal = Path(s)
         if os.name == "nt":
-            # Prefer literal drive path if present on this Windows machine
-            if literal.exists() or Path(f"{scope}:\\").exists():
+            # Prefer literal drive path only when the target itself exists; a mounted
+            # drive letter hosting a different disk must still try volume rebinding.
+            if literal.exists():
                 return literal
         # Cross-OS fallback (or reassigned Windows drive letter): try vault's volume mount
         if volume_label_hint:

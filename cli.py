@@ -11,6 +11,7 @@ import copy
 import json
 import math
 import os
+import platform
 import shutil
 import sqlite3
 import sys
@@ -47,12 +48,18 @@ from ermes import (
     graph_to_workspace,
 )
 from ermes.py.compiler import validate_workspace_graph
+from core.gaia_connection import (
+    get_gaia_connection_config,
+    resolve_gaia_db_path,
+    resolve_sqlite_fallback_path,
+)
 from core.playlist_resolver import (
     PlaylistResolutionError,
     extract_pool_source,
     resolve_graph_playlist_sources,
     resolve_playlist_source,
 )
+from core.stretching import get_stretch_backend_info
 from core.api_errors import (
     format_cli_error_human,
     format_cli_error_json,
@@ -344,39 +351,7 @@ def resolve_graph_path(source: Optional[Union[str, Path]], *, json_output: bool 
     return p
 
 
-def _configured_gaia_db() -> Optional[Path]:
-    env_url = (os.environ.get("GAIA_DATABASE_URL") or "").strip()
-    if not env_url:
-        return None
-    if env_url.startswith("sqlite:///"):
-        raw = env_url[len("sqlite:///"):].split("?", 1)[0]
-        if raw and raw != ":memory:":
-            p = Path(raw).expanduser()
-            if p.is_file():
-                return p.resolve()
-    elif "://" not in env_url:
-        p = Path(env_url).expanduser()
-        if p.is_file():
-            return p.resolve()
-    return None
-
-
-def _get_gaia_db() -> Optional[Path]:
-    configured = _configured_gaia_db()
-    if configured is not None:
-        return configured
-
-    if os.environ.get("GAIA_TESTING") == "1" and os.environ.get("SIN_TEST_INTEGRATION") != "1":
-        return None
-
-    candidates = [
-        PROJECT_ROOT / "gaia.db",
-        PROJECT_ROOT / "gaia" / "gaia.db",
-    ]
-    for c in candidates:
-        if c.is_file():
-            return c.resolve()
-    return None
+_get_gaia_db = resolve_gaia_db_path
 
 
 def _resolve_vault_match(vault_rows: List[Dict[str, Any]], vault_ref: str) -> Dict[str, Any]:
@@ -548,7 +523,15 @@ def status_cmd(
             reverse=True,
         )
 
+    stretch_info = get_stretch_backend_info()
+    runtime_info: Dict[str, Any] = {
+        "python": sys.executable,
+        "python_version": platform.python_version(),
+        "in_venv": sys.prefix != sys.base_prefix,
+        "stretch_backend": stretch_info,
+    }
     payload: Dict[str, Any] = {
+        "runtime": runtime_info,
         "services": {
             "sin": sin_info,
             "gaia": gaia_info,
@@ -578,6 +561,12 @@ def status_cmd(
         else "offline"
     )
     typer.secho("SIN / GAIA Bootstrap Status", fg=typer.colors.CYAN, bold=True)
+    venv_tag = "venv" if runtime_info["in_venv"] else "system"
+    stretch_color = typer.colors.GREEN if stretch_info["rubberband_available"] else typer.colors.YELLOW
+    typer.secho(
+        f"  Runtime: Python {runtime_info['python_version']} ({venv_tag}) | Stretch: {stretch_info['active']}",
+        fg=stretch_color,
+    )
     typer.echo(f"  SIN  ({eff_sin_url}): {sin_state}")
     typer.echo(f"  GAIA ({eff_gaia_url}): {gaia_state}")
     typer.echo(f"  Vaults: {len(vaults_summary)} | Projects: {len(projects_summary)} | Saves: {len(save_files)}")
@@ -1327,14 +1316,12 @@ def library_search(
     import urllib.parse
 
     results: List[Dict[str, Any]] | None = None
-    explicit_gaia_url = os.environ.get("GAIA_URL")
-    gaia_url = (explicit_gaia_url or "http://127.0.0.1:8001").rstrip("/")
-    in_testing = os.environ.get("GAIA_TESTING") == "1" and os.environ.get("SIN_TEST_INTEGRATION") != "1"
-    # When a caller explicitly points GAIA_DATABASE_URL at an existing SQLite DB
-    # (or inside isolated tests) without setting GAIA_URL, avoid hitting a live :8001 server.
-    skip_default_http = (in_testing or _configured_gaia_db() is not None) and not explicit_gaia_url
+    cfg = get_gaia_connection_config()
+    gaia_url = cfg.gaia_url
+    http_status: Optional[int] = None
+    transport_error = False
 
-    if not skip_default_http:
+    if not cfg.skip_default_http:
         try:
             vault_id: Optional[int] = None
             if vault is not None:
@@ -1377,15 +1364,34 @@ def library_search(
             ]
         except _CLICK_EXITS:
             raise
-        except (urllib.error.URLError, urllib.error.HTTPError, OSError, TimeoutError, json.JSONDecodeError):
+        except urllib.error.HTTPError as exc:
+            http_status = exc.code
+            results = None
+        except (urllib.error.URLError, OSError, TimeoutError):
+            transport_error = True
+            results = None
+        except json.JSONDecodeError:
             results = None
 
     if results is None:
-        db_path = _get_gaia_db()
+        db_path = (
+            resolve_gaia_db_path()
+            if cfg.skip_default_http
+            else resolve_sqlite_fallback_path(
+                cfg,
+                http_status=http_status,
+                transport_error=transport_error,
+            )
+        )
         if not db_path:
+            err_msg = (
+                f"GAIA API ({gaia_url}) returned HTTP {http_status} and SQLite fallback is disabled."
+                if http_status is not None
+                else "GAIA API is unreachable and local gaia.db was not found."
+            )
             _emit_cli_error(
                 "service_unavailable",
-                "GAIA API is unreachable and local gaia.db was not found.",
+                err_msg,
                 hint="Start GAIA (:8001) or set GAIA_URL / GAIA_DATABASE_URL, then retry.",
                 json_output=json_output,
                 exit_code=1,
@@ -1543,12 +1549,12 @@ def library_verify(
 
     db_items: Dict[int, Dict[str, Any]] = {}
     lookup_source = "none"
-    explicit_gaia_url = os.environ.get("GAIA_URL")
-    gaia_url = (explicit_gaia_url or "http://127.0.0.1:8001").rstrip("/")
-    in_testing = os.environ.get("GAIA_TESTING") == "1" and os.environ.get("SIN_TEST_INTEGRATION") != "1"
-    skip_default_http = (in_testing or _configured_gaia_db() is not None) and not explicit_gaia_url
+    cfg = get_gaia_connection_config()
+    gaia_url = cfg.gaia_url
+    http_status: Optional[int] = None
+    transport_error = False
 
-    if referenced_ids and not skip_default_http:
+    if referenced_ids and not cfg.skip_default_http:
         try:
             # Quick reachability check + fetch each referenced item via GAIA :8001 HTTP API
             _http_get_json(f"{gaia_url}/health", timeout=0.6, actor=actor)
@@ -1569,12 +1575,28 @@ def library_verify(
                     if exc.code == 404:
                         continue
                     raise
-        except (urllib.error.URLError, urllib.error.HTTPError, OSError, TimeoutError, json.JSONDecodeError):
+        except urllib.error.HTTPError as exc:
+            http_status = exc.code
+            lookup_source = "none"
+            db_items.clear()
+        except (urllib.error.URLError, OSError, TimeoutError):
+            transport_error = True
+            lookup_source = "none"
+            db_items.clear()
+        except json.JSONDecodeError:
             lookup_source = "none"
             db_items.clear()
 
     if lookup_source == "none":
-        db_path = _get_gaia_db()
+        db_path = (
+            resolve_gaia_db_path()
+            if cfg.skip_default_http
+            else resolve_sqlite_fallback_path(
+                cfg,
+                http_status=http_status,
+                transport_error=transport_error,
+            )
+        )
         if db_path:
             lookup_source = "sqlite"
             conn = sqlite3.connect(str(db_path))

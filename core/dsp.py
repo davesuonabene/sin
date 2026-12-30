@@ -1,3 +1,5 @@
+import logging
+import sys
 from pathlib import Path
 from time import perf_counter
 from typing import Union, Tuple, Optional
@@ -12,6 +14,15 @@ from core.stretching import (
     stretch_with_rubberband,
     RubberBandUnavailableError,
 )
+
+logger = logging.getLogger("sin.dsp")
+_rubberband_fallback_warned = False
+
+
+def reset_rubberband_fallback_warning() -> None:
+    """Reset the one-time Rubber Band fallback warning flag (for tests)."""
+    global _rubberband_fallback_warned
+    _rubberband_fallback_warned = False
 
 
 def process_sample_transform(
@@ -142,7 +153,25 @@ def process_sample_transform(
                     semitones=total_semitones,
                     fast_engine=fast_preview,
                 )
-            except RubberBandUnavailableError:
+            except RubberBandUnavailableError as exc:
+                global _rubberband_fallback_warned
+                if not _rubberband_fallback_warned:
+                    _rubberband_fallback_warned = True
+                    logger.warning(
+                        "Rubber Band unavailable under %s (%s); falling back to librosa "
+                        "time-stretch/pitch-shift. Audio output will differ from Rubber Band "
+                        "renders. Use the project .venv or run tools/install-rubberband.ps1 "
+                        "(or set SIN_RUBBERBAND_EXECUTABLE).",
+                        sys.executable,
+                        exc,
+                    )
+                if get_runtime_cache("rubberband_fallback_traced") is None:
+                    trace_runtime(
+                        f"Rubber Band unavailable ({sys.executable}); falling back to librosa "
+                        "(audio output will differ)",
+                        "warning",
+                    )
+                    set_runtime_cache("rubberband_fallback_traced", True)
                 # Fallback to librosa if Rubber Band CLI is not installed in the environment
                 if requires_pitch_shift:
                     audio_data = librosa.effects.pitch_shift(y=audio_data, sr=sr, n_steps=total_semitones)

@@ -254,7 +254,7 @@ function writeGlobalParametersToGraph(graph?: LGraph) {
     graphWithExtra.extra.global_parameters = { ...globalParameters };
 }
 
-function setGlobalParameters(values: Partial<GlobalParameters>, graph?: LGraph) {
+function setGlobalParameters(values: Partial<GlobalParameters>, graph?: LGraph, opts?: { silent?: boolean }) {
     const requestedKey = String(values.key ?? globalParameters.key).trim();
     globalParameters = {
         bpm: clampGlobalParameter('bpm', values.bpm ?? globalParameters.bpm),
@@ -273,13 +273,15 @@ function setGlobalParameters(values: Partial<GlobalParameters>, graph?: LGraph) 
         }
     }
     window.dispatchEvent(new CustomEvent('global-parameters-changed', { detail: { ...globalParameters } }));
-    fetch('/api/preview/invalidate', { method: 'POST' }).catch(() => { });
-    if (globalAudioScheduler.getIsPlaying() || isRealtimeAudioPlaying()) {
-        const targetId = (activeRamPreviewNodeId != null && targetGraph?.getNodeById(activeRamPreviewNodeId))
-            ? activeRamPreviewNodeId
-            : resolveMainPreviewNode(targetGraph)?.id;
-        if (targetId != null) {
-            void previewNode(targetId, false, false, false);
+    if (!opts?.silent && !stageHydrating) {
+        fetch('/api/preview/invalidate', { method: 'POST' }).catch(() => { });
+        if (globalAudioScheduler.getIsPlaying() || isRealtimeAudioPlaying()) {
+            const targetId = (activeRamPreviewNodeId != null && targetGraph?.getNodeById(activeRamPreviewNodeId))
+                ? activeRamPreviewNodeId
+                : resolveMainPreviewNode(targetGraph)?.id;
+            if (targetId != null) {
+                void previewNode(targetId, false, false, false);
+            }
         }
     }
     (window as any).editorCanvas?.setDirty?.(true, true);
@@ -287,7 +289,7 @@ function setGlobalParameters(values: Partial<GlobalParameters>, graph?: LGraph) 
 
 function loadGlobalParametersFromGraph(graph: LGraph) {
     const saved = (graph as any).extra?.global_parameters || DEFAULT_GLOBAL_PARAMETERS;
-    setGlobalParameters(saved, graph);
+    setGlobalParameters(saved, graph, { silent: true });
 }
 
 (window as any).getGlobalParameter = (key: keyof GlobalParameters) => globalParameters[key];
@@ -2799,7 +2801,7 @@ export function getActiveWorkspaceManifest(): any {
     return activeWorkspaceManifest;
 }
 
-function clearActiveWorkspaceManifest() {
+function clearActiveWorkspaceManifest(opts?: { keepPeaks?: boolean }) {
     if (sinRealtime.available && (sinRealtimeLoaded || sinRealtimePlaying)) {
         sinRealtime.setTransport({ playing: false, seekSec: 0 });
         sinRealtime.release();
@@ -2827,7 +2829,7 @@ function clearActiveWorkspaceManifest() {
     (window as any).activeRealtimeMasterPeaks = undefined;
     (window as any).activeRealtimeMasterDuration = 0;
     globalAudioScheduler.reset();
-    clearAudioBufferCache();
+    clearAudioBufferCache({ keepPeaks: opts?.keepPeaks ?? true });
     fetch('/api/preview/clear', { method: 'POST' }).catch(() => { });
     const graph = (window as any).editorGraph as LGraph;
     if (graph) {
@@ -4326,6 +4328,8 @@ window.addEventListener('graph-connections-changed', () => {
         syncGraphHierarchy();
         updateGraphNodeCollapsing();
     }
+
+    if (stageHydrating) return;
 
     if (connectionsChangeTimer) {
         clearTimeout(connectionsChangeTimer);
@@ -6250,11 +6254,16 @@ const snapshotController = new SnapshotController({
     onSnapshotMutated: ({ label, snapshotId }) => {
         recordEditorHistoryEdit({ label, category: 'snapshot', snapshotId });
     },
-    onApplyEffectiveComplete: ({ resetTimelineZoom, snapshotChanged }) => {
+    onApplyEffectiveComplete: ({ resetTimelineZoom, snapshotChanged, hydrating }) => {
         const graph = (window as any).editorGraph as LGraph | undefined;
         const canvas = (window as any).editorCanvas as LGraphCanvas | undefined;
+        if (hydrating || stageHydrating) {
+            renderGlobalPathBar?.();
+            canvas?.setDirty(true, true);
+            return;
+        }
         if (snapshotChanged) {
-            clearActiveWorkspaceManifest();
+            clearActiveWorkspaceManifest({ keepPeaks: true });
         }
         if (resetTimelineZoom) {
             timelineViewInstance?.resetZoomToFit();
@@ -9107,7 +9116,7 @@ window.addEventListener('node-property-changed', (e: any) => {
 });
 
 window.addEventListener('global-parameters-changed', () => {
-    if (isGraphEvaluating()) return;
+    if (isGraphEvaluating() || stageHydrating) return;
     const graph = (window as any).editorGraph as LGraph;
     if (graph) {
         for (const node of ((graph as any)._nodes || [])) {
