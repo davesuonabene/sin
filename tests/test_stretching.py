@@ -67,3 +67,18 @@ class TestRubberBandPresets(unittest.TestCase):
                 self.assertEqual(result.shape[0], 2)
                 self.assertAlmostEqual(result.shape[-1], 2_048, delta=2)
                 self.assertTrue(np.isfinite(result).all())
+
+    def test_find_rubberband_executable_caches_and_invalidates_on_env_change(self):
+        from core.stretching import _resolve_rubberband_executable
+
+        _resolve_rubberband_executable.cache_clear()
+        with patch("core.stretching.Path.is_file", return_value=False), \
+             patch("core.stretching.shutil.which", return_value=None) as which_mock:
+            with patch.dict("os.environ", {"SIN_RUBBERBAND_EXECUTABLE": ""}, clear=False):
+                self.assertIsNone(_find_rubberband_executable())
+                self.assertIsNone(_find_rubberband_executable())
+                self.assertEqual(which_mock.call_count, 1)
+            with patch.dict("os.environ", {"SIN_RUBBERBAND_EXECUTABLE": "C:/nonexistent/rb_alt.exe"}, clear=False):
+                self.assertIsNone(_find_rubberband_executable())
+                self.assertEqual(which_mock.call_count, 2)
+        _resolve_rubberband_executable.cache_clear()

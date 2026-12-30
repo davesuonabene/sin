@@ -515,12 +515,14 @@ def waveform_for_path(
     if range_end <= range_start and frames:
         raise ValueError("Waveform range end must be greater than its start")
 
+    range_frames = range_end - range_start
+    range_seconds = range_frames / sample_rate if sample_rate else 0.0
     result: dict[str, Any] | None = None
-    if start_frame is None and end_frame is None and duration_seconds > 90.0:
+    if range_seconds > 30.0 and sample_rate > 0:
         quick = GLOBAL_PEAK_PYRAMID_CACHE.scan_quick_overview(
             str(audio_path),
-            0.0,
-            0.0,
+            range_start / sample_rate,
+            range_end / sample_rate,
             columns=min(resolution, 1024),
         )
         if quick is not None and quick[0]:
@@ -530,7 +532,7 @@ def waveform_for_path(
                 [float(flat_peaks[i * 2]), float(flat_peaks[i * 2 + 1])]
                 for i in range(n_pairs)
             ]
-            bucket_size = max(1, math.ceil(max(1, frames) / max(1, len(peaks))))
+            bucket_size = max(1, math.ceil(max(1, range_frames) / max(1, len(peaks))))
             result = {
                 "frames": frames,
                 "start_frame": range_start,

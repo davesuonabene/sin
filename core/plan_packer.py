@@ -645,9 +645,19 @@ def pack_canonical_graph(
             parent_of[src] = dst
             children_of.setdefault(dst, []).append(src)
 
-    # Check if canonical graph contains sequence/arrangement/cooked processor nodes; if so, delegate via ERMES AudioNodeModel
+    # Check if canonical graph contains sequence/arrangement/cooked processor nodes or field operators; if so, delegate via ERMES AudioNodeModel
+    def _has_node_operators(node: Dict[str, Any]) -> bool:
+        props = node.get("properties") or {}
+        if props.get("field_operators") or props.get("pool_query"):
+            return True
+        return any(
+            isinstance(s, dict) and (s.get("field_operators") or s.get("pool_query"))
+            for s in (props.get("slots") or [])
+        )
+
     has_procedural = any(
         str(n.get("type") or "").lower() in ("sequence", "arrangement", "preamp_denoise", "voice_isolator")
+        or _has_node_operators(n)
         for n in nodes_by_id.values()
     )
     if has_procedural:

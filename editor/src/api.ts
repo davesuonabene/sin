@@ -88,6 +88,77 @@ function libraryCacheKey(vaultId: number | null): string {
     return vaultId === null ? 'all' : `vault:${vaultId}`;
 }
 
+export const GAIA_DEFAULT_BASE_URL = 'http://127.0.0.1:8001';
+
+export interface GaiaPlaylistSummary {
+    id: number;
+    name: string;
+    item_count: number;
+    created_at?: string;
+    updated_at?: string;
+}
+
+export interface GaiaPlaylistDetail extends GaiaPlaylistSummary {
+    items: Array<Record<string, any>>;
+}
+
+export async function fetchGaiaPlaylists(
+    gaiaBaseUrl: string = GAIA_DEFAULT_BASE_URL
+): Promise<GaiaPlaylistSummary[]> {
+    const base = gaiaBaseUrl.replace(/\/+$/, '');
+    const response = await fetch(`${base}/playlists/`);
+    if (!response.ok) {
+        const err: any = new Error(`Failed to fetch GAIA playlists (${response.status})`);
+        err.status = response.status;
+        throw err;
+    }
+    const data = await response.json();
+    return Array.isArray(data) ? data : [];
+}
+
+export async function fetchGaiaPlaylistDetail(
+    playlistId: number,
+    gaiaBaseUrl: string = GAIA_DEFAULT_BASE_URL
+): Promise<GaiaPlaylistDetail> {
+    const base = gaiaBaseUrl.replace(/\/+$/, '');
+    const response = await fetch(`${base}/playlists/${encodeURIComponent(String(playlistId))}`);
+    if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        const err: any = new Error(body?.detail || `Playlist #${playlistId} unavailable (${response.status})`);
+        err.status = response.status;
+        throw err;
+    }
+    return (await response.json()) as GaiaPlaylistDetail;
+}
+
+/** Map GAIA playlist detail items into pool items preserving exact server order. */
+export function playlistItemsToPoolItems(items: any[]): any[] {
+    if (!Array.isArray(items)) return [];
+    const out: any[] = [];
+    for (const raw of items) {
+        if (!raw || typeof raw !== 'object' || raw.id == null) continue;
+        const filepath = String(raw.absolute_path || raw.filepath || '').trim();
+        const baseName = filepath ? (filepath.split(/[\\/]/).pop() || filepath) : '';
+        const cleanKey = raw.key != null && !['none', 'unknown', ''].includes(String(raw.key).trim().toLowerCase())
+            ? String(raw.key).trim()
+            : null;
+        out.push({
+            id: Number(raw.id),
+            ...(filepath ? { absolute_path: filepath, filepath } : {}),
+            name: baseName || raw.title || `Item ${raw.id}`,
+            type: raw.type || 'audio',
+            key: cleanKey,
+            bpm: raw.bpm ?? null,
+            original_bpm: raw.bpm ?? null,
+            duration_seconds: raw.duration_seconds ?? null,
+            vault_id: raw.vault_id ?? null,
+            collection_id: raw.parent_id ?? raw.collection_id ?? null,
+            source: 'gaia',
+        });
+    }
+    return out;
+}
+
 export function clearLibraryCache(): void {
     libraryCache.clear();
 }

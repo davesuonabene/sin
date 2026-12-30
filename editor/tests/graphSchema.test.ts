@@ -145,3 +145,69 @@ test('accepts exact asset keys and ownership attachments', () => {
     assert.deepEqual(poolProperties.selected_items, [{ id: 352 }]);
     assert.deepEqual(preset.graph.nodes[1].outputs, []);
 });
+
+test('validates canonical field_operators and pool_query while rejecting operator strings in numeric props', () => {
+    const validDoc: GraphDocument = {
+        ...sampleLoopGraph,
+        nodes: [
+            {
+                id: 'sample-loop',
+                type: 'sample',
+                name: 'Sample',
+                properties: {
+                    sample_type: 'one_shot',
+                    transpose: 0,
+                    pool_query: '<"WONKA Snare.wav" "MZ Clap [1Dirty].wav">',
+                    field_operators: {
+                        transpose: '<0 0 3 -2>',
+                        cents: '<-8..8>',
+                    },
+                    slots: [
+                        {
+                            slot: 0,
+                            pool_query: '<"Closed Hat (Day \'N\' Nite).wav" "Hat.wav">',
+                            crop_start: 0,
+                            field_operators: { crop_start: '<0.0 0.25>' },
+                        },
+                    ],
+                },
+            },
+            sampleLoopGraph.nodes[2],
+        ],
+        connections: [{ from: 'sample-loop', to: 'master', type: 'audio' }],
+    };
+    assert.deepEqual(validateGraphDocument(validDoc), { valid: true, errors: [] });
+
+    const opInNumeric = {
+        ...validDoc,
+        nodes: [
+            { ...validDoc.nodes[0], properties: { sample_type: 'one_shot', transpose: '<0 0 3 -2>' } },
+            validDoc.nodes[1],
+        ],
+    };
+    const r1 = validateGraphDocument(opInNumeric);
+    assert.equal(r1.valid, false);
+    assert.ok(r1.errors.some(e => e.includes('field_operators')));
+
+    const badOpKey = {
+        ...validDoc,
+        nodes: [
+            { ...validDoc.nodes[0], properties: { sample_type: 'one_shot', field_operators: { nope: '<0 1>' } } },
+            validDoc.nodes[1],
+        ],
+    };
+    const r2 = validateGraphDocument(badOpKey);
+    assert.equal(r2.valid, false);
+    assert.ok(r2.errors.some(e => e.toLowerCase().includes('unsupported field_operators key')));
+
+    const badSyntax = {
+        ...validDoc,
+        nodes: [
+            { ...validDoc.nodes[0], properties: { sample_type: 'one_shot', field_operators: { transpose: '<0 1' } } },
+            validDoc.nodes[1],
+        ],
+    };
+    const r3 = validateGraphDocument(badSyntax);
+    assert.equal(r3.valid, false);
+    assert.ok(r3.errors.some(e => e.toLowerCase().includes('unclosed bracket')));
+});

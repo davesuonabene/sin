@@ -197,6 +197,7 @@ def migrate_performance_indexes() -> None:
         "CREATE INDEX IF NOT EXISTS ix_items_vault_parent ON items (vault_id, parent_id)",
         "CREATE INDEX IF NOT EXISTS ix_items_vault_type ON items (vault_id, type)",
         "CREATE INDEX IF NOT EXISTS ix_items_parent_type_path ON items (parent_id, type, absolute_path)",
+        "CREATE INDEX IF NOT EXISTS ix_items_vault_lower_path ON items (vault_id, lower(absolute_path))",
         "CREATE INDEX IF NOT EXISTS ix_item_tags_item_id ON item_tags (item_id)",
         "CREATE INDEX IF NOT EXISTS ix_item_tags_tag_id ON item_tags (tag_id)",
         "CREATE INDEX IF NOT EXISTS ix_import_logs_vault_created ON vault_import_logs (vault_id, created_at)",

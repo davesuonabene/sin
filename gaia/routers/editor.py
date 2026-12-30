@@ -480,7 +480,6 @@ def reset_project_sin_graph(
         raise HTTPException(status_code=400, detail="Only SIN projects support resetting the SIN graph")
     try:
         sin_engine.sin_engine.reset_project_graph(db, project)
-        portable_vaults.sync_after_mutation(db, project.vault_id)
         return session_service.open_session(db, project_id)
     except ValueError as exc:
         _bad_request(exc)
@@ -502,7 +501,6 @@ def save_project_sin_snapshot(
     make_active = bool(request.get("make_active", False)) if isinstance(request, dict) else False
     try:
         data = sin_engine.sin_engine.save_snapshot(db, project, snapshot, make_active=make_active)
-        portable_vaults.sync_after_mutation(db, project.vault_id)
         return {
             "status": "ok",
             "snapshots": data.get("snapshots", []),
@@ -526,7 +524,6 @@ def delete_project_sin_snapshot(
         raise HTTPException(status_code=400, detail="SIN snapshots are only supported on SIN projects")
     try:
         data = sin_engine.sin_engine.delete_snapshot(db, project, snapshot_id)
-        portable_vaults.sync_after_mutation(db, project.vault_id)
         return {
             "status": "ok",
             "snapshots": data.get("snapshots", []),

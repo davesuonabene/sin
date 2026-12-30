@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections import OrderedDict
+import threading
 from typing import Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 import numpy as np
@@ -491,7 +493,10 @@ def delete_item_snapshot(
     return {"status": "ok", "snapshots": doc["snapshots"], "view": view}
 
 
-RAM_PREVIEW_STORE: dict[str, dict[str, Any]] = {}
+RAM_PREVIEW_STORE: OrderedDict[str, dict[str, Any]] = OrderedDict()
+_RAM_PREVIEW_LOCK = threading.Lock()
+_MAX_RAM_PREVIEWS = 8
+_MAX_RAM_PREVIEW_BYTES = 128 * 1024 * 1024
 
 
 class PreviewRenderRequest(schemas.BaseModel):
@@ -549,28 +554,36 @@ def render_item_preview(
         if frames > 0:
             mono = np.mean(audio_out, axis=0) if audio_out.ndim > 1 else audio_out
             buckets = min(1200, frames)
-            edges = np.linspace(0, frames, num=buckets + 1, dtype=np.int64)
-            for b_idx in range(buckets):
-                seg = mono[edges[b_idx] : edges[b_idx + 1]]
-                if seg.size > 0:
-                    peaks.append([float(np.min(seg)), float(np.max(seg))])
-                else:
-                    peaks.append([0.0, 0.0])
+            starts = np.linspace(0, frames, num=buckets + 1, dtype=np.int64)[:-1]
+            mins = np.minimum.reduceat(mono, starts)
+            maxs = np.maximum.reduceat(mono, starts)
+            peaks = np.column_stack((mins, maxs)).tolist()
 
         buf = io.BytesIO()
         sf.write(
             buf,
-            np.moveaxis(audio_out, -1, 0) if audio_out.ndim > 1 else audio_out,
+            audio_out.T if audio_out.ndim > 1 else audio_out,
             sr,
             format="WAV",
         )
         wav_bytes = buf.getvalue()
 
-        preview_key = f"prev_{effective_item.id}_{uuid.uuid4().hex[:8]}"
-        RAM_PREVIEW_STORE[preview_key] = {
-            "wav_bytes": wav_bytes,
-            "qa": qa,
-        }
+        item_prefix = f"prev_{effective_item.id}_"
+        preview_key = f"{item_prefix}{uuid.uuid4().hex[:8]}"
+        with _RAM_PREVIEW_LOCK:
+            for old_key in [k for k in RAM_PREVIEW_STORE if k.startswith(item_prefix)]:
+                RAM_PREVIEW_STORE.pop(old_key, None)
+            RAM_PREVIEW_STORE[preview_key] = {
+                "wav_bytes": wav_bytes,
+                "qa": qa,
+            }
+            RAM_PREVIEW_STORE.move_to_end(preview_key)
+            total_bytes = sum(len(v["wav_bytes"]) for v in RAM_PREVIEW_STORE.values())
+            while len(RAM_PREVIEW_STORE) > _MAX_RAM_PREVIEWS or (
+                len(RAM_PREVIEW_STORE) > 1 and total_bytes > _MAX_RAM_PREVIEW_BYTES
+            ):
+                _evicted_k, evicted_v = RAM_PREVIEW_STORE.popitem(last=False)
+                total_bytes -= len(evicted_v["wav_bytes"])
 
         return {
             "status": "success",
@@ -591,7 +604,10 @@ def stream_item_preview(item_id: int, preview_id: str, request: Request):
     from fastapi import Response
     import re
 
-    data = RAM_PREVIEW_STORE.get(preview_id)
+    with _RAM_PREVIEW_LOCK:
+        data = RAM_PREVIEW_STORE.get(preview_id)
+        if data is not None:
+            RAM_PREVIEW_STORE.move_to_end(preview_id)
     if not data:
         raise HTTPException(status_code=404, detail="Preview not found")
 

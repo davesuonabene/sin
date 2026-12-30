@@ -75,6 +75,7 @@ def cleanup_item_dependents(
         return set()
 
     affected_alias_folders: set[int] = set()
+    affected_playlist_ids: set[int] = set()
     for batch in _iter_id_chunks(id_set):
         if clear_mirrors:
             db.query(models.VaultMirror).filter(
@@ -94,6 +95,13 @@ def cleanup_item_dependents(
                     db.expire(obj, ["tags"])
 
         if clear_playlists:
+            affected_playlist_ids.update(
+                int(row[0])
+                for row in db.query(models.PlaylistItem.playlist_id)
+                .filter(models.PlaylistItem.item_id.in_(batch))
+                .distinct()
+                .all()
+            )
             db.query(models.PlaylistItem).filter(
                 models.PlaylistItem.item_id.in_(batch)
             ).delete(synchronize_session=False)
@@ -137,6 +145,11 @@ def cleanup_item_dependents(
                     models.ItemReference.to_item_id.in_(batch),
                 ),
             ).delete(synchronize_session=False)
+
+    if affected_playlist_ids:
+        db.flush()
+        for pid in sorted(affected_playlist_ids):
+            normalize_playlist_positions(db, pid, touch_updated_at=True, commit=False)
 
     return affected_alias_folders
 
@@ -1957,6 +1970,31 @@ def add_playlist_items(db: Session, playlist_id: int, item_ids: list[int]) -> li
     return added
 
 
+def normalize_playlist_positions(
+    db: Session,
+    playlist_id: int,
+    *,
+    touch_updated_at: bool = True,
+    commit: bool = False,
+) -> None:
+    """Re-index a playlist's entries to dense 0..N-1 in canonical (position ASC, id ASC) order."""
+    entries = (
+        db.query(models.PlaylistItem)
+        .filter(models.PlaylistItem.playlist_id == playlist_id)
+        .order_by(models.PlaylistItem.position.asc(), models.PlaylistItem.id.asc())
+        .all()
+    )
+    for idx, entry in enumerate(entries):
+        if entry.position != idx:
+            entry.position = idx
+    if touch_updated_at:
+        playlist = get_playlist(db, playlist_id)
+        if playlist:
+            playlist.updated_at = datetime.datetime.utcnow()
+    if commit:
+        db.commit()
+
+
 def remove_playlist_item(db: Session, playlist_id: int, item_id: int) -> bool:
     entry = (
         db.query(models.PlaylistItem)
@@ -1969,9 +2007,8 @@ def remove_playlist_item(db: Session, playlist_id: int, item_id: int) -> bool:
     if not entry:
         return False
     db.delete(entry)
-    playlist = get_playlist(db, playlist_id)
-    if playlist:
-        playlist.updated_at = datetime.datetime.utcnow()
+    db.flush()
+    normalize_playlist_positions(db, playlist_id, touch_updated_at=True, commit=False)
     db.commit()
     return True
 
@@ -1984,13 +2021,23 @@ def reorder_playlist_items(db: Session, playlist_id: int, item_ids: list[int]) -
     entries = (
         db.query(models.PlaylistItem)
         .filter(models.PlaylistItem.playlist_id == playlist_id)
+        .order_by(models.PlaylistItem.position.asc(), models.PlaylistItem.id.asc())
         .all()
     )
     entry_map = {e.item_id: e for e in entries}
 
-    for pos, item_id in enumerate(item_ids):
-        if item_id in entry_map:
-            entry_map[item_id].position = pos
+    ordered: list[models.PlaylistItem] = []
+    placed: set[int] = set()
+    for item_id in item_ids:
+        if item_id in entry_map and item_id not in placed:
+            ordered.append(entry_map[item_id])
+            placed.add(item_id)
+    for entry in entries:
+        if entry.item_id not in placed:
+            ordered.append(entry)
+
+    for pos, entry in enumerate(ordered):
+        entry.position = pos
 
     playlist.updated_at = datetime.datetime.utcnow()
     db.commit()

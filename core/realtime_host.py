@@ -1403,6 +1403,7 @@ class RealtimeAudioHost:
         active_load_task: Optional[asyncio.Task] = None
         active_peaks_task: Optional[asyncio.Task] = None
         peaks_debounce_task: Optional[asyncio.Task] = None
+        peaks_enabled = False
 
         async def _claim_ownership() -> None:
             prev_send = None
@@ -1567,7 +1568,7 @@ class RealtimeAudioHost:
                         value=float(msg.get("value", 0.0)),
                         ramp_ms=float(msg.get("ramp_ms", 5.0)),
                     )
-                    if ok and node_key != "__monitor__" and self._active_plan is not None:
+                    if ok and peaks_enabled and node_key != "__monitor__" and self._active_plan is not None:
                         _schedule_param_peaks_recompute()
                     if req_id is not None:
                         await _send_json({"type": "ack", "req_id": req_id, "ok": ok})
@@ -1581,7 +1582,7 @@ class RealtimeAudioHost:
                         value=float(msg.get("value", 0.0)),
                         ramp_ms=float(msg.get("ramp_ms", 5.0)),
                     )
-                    if ok and node_key != "__monitor__" and self._active_plan is not None:
+                    if ok and peaks_enabled and node_key != "__monitor__" and self._active_plan is not None:
                         _schedule_param_peaks_recompute()
                     if req_id is not None:
                         await _send_json({"type": "ack", "req_id": req_id, "ok": ok})
@@ -1593,7 +1594,7 @@ class RealtimeAudioHost:
                         stage_index=int(msg.get("stage_index", 0)),
                         enabled=bool(msg.get("enabled", True)),
                     )
-                    if ok and node_key != "__monitor__" and self._active_plan is not None:
+                    if ok and peaks_enabled and node_key != "__monitor__" and self._active_plan is not None:
                         _schedule_param_peaks_recompute()
                     if req_id is not None:
                         await _send_json({"type": "ack", "req_id": req_id, "ok": ok})
@@ -1634,6 +1635,7 @@ class RealtimeAudioHost:
                         await _send_json({"type": "ack", "req_id": req_id, "ok": True})
 
                 elif mtype == "load_canonical":
+                    peaks_enabled = False
                     await _claim_ownership()
                     gen = _next_generation()
                     if active_load_task and not active_load_task.done():
@@ -1659,6 +1661,7 @@ class RealtimeAudioHost:
 
                 elif mtype == "load_node_model":
                     self._ws_loop = asyncio.get_running_loop()
+                    peaks_enabled = bool(msg.get("compute_peaks", True))
                     await _claim_ownership()
                     gen = _next_generation()
                     if active_load_task and not active_load_task.done():
@@ -1836,6 +1839,7 @@ class RealtimeAudioHost:
                     active_load_task = asyncio.create_task(_run_node_model())
 
                 elif mtype == "preview_item":
+                    peaks_enabled = False
                     await _claim_ownership()
                     gen = _next_generation()
                     if active_load_task and not active_load_task.done():
@@ -1863,6 +1867,7 @@ class RealtimeAudioHost:
                     active_load_task = asyncio.create_task(_run_preview_item())
 
                 elif mtype == "preview_file":
+                    peaks_enabled = False
                     await _claim_ownership()
                     gen = _next_generation()
                     if active_load_task and not active_load_task.done():
@@ -1885,6 +1890,7 @@ class RealtimeAudioHost:
                     active_load_task = asyncio.create_task(_run_preview_file())
 
                 elif mtype == "stop_and_release":
+                    peaks_enabled = False
                     if active_load_task and not active_load_task.done():
                         active_load_task.cancel()
                     if active_peaks_task and not active_peaks_task.done():

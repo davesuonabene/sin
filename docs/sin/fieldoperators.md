@@ -118,6 +118,8 @@ Three scopes map directly to the runtime trigger hierarchy:
 | **Sequence** | `pool_query` (Sequence/MIDI Pool Selector), `sample_slot`, `step_length`, `release`, `fade_ms` | `sample_slot` evaluates per step (`idx % S`); `pool_query`, `step_length`, `release`, and `fade_ms` evaluate per cycle. `seed` supports integer/space-separated/`rand` seed sequences. |
 | **Arrangement** | `section_slots`, `seed` | UI `Slot` input accepts `*`, integer, or `rand`; canonical/JSON definitions also support full Field Operator expressions in `section_slots`. |
 
+> **Canonical JSON / `sin-graph` Form:** Numeric parameters (`crop_start`, `crop_end`, `transpose`, `cents`, `stretch_factor`, `step_length`, `release`, `fade_ms`, and slot equivalents) must always store a **finite numeric fallback**. Put Field Operator expressions for numeric parameters in `properties.field_operators[<param>]` (or per-slot `slots[i].field_operators[<param>]`). String-typed fields (`pool_query`, `sample_slot`, `seed`, `section_slots`) hold expressions directly. Passing an operator string inside a numeric property fails validation and compilation with an error pointing to `properties.field_operators`.
+
 ---
 
 ## 7. Multi-Selection Drag & Drop Workflows

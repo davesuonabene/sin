@@ -866,3 +866,47 @@ class TestGaiaPortableVaults(GaiaTestCase):
                 self.assertEqual(len(resolved_pool), 1)
                 self.assertEqual(resolved_pool[0]["id"], local_item.id)
                 self.assertEqual(Path(resolved_pool[0]["absolute_path"]).resolve(), ext_kick.resolve())
+
+    def test_save_project_session_skips_full_portable_manifest_export(self):
+        from gaia.editor import session_service
+
+        ssd_root = self.temp_path / "PortSaveSSD"
+        vault_dir = ssd_root / "port-save"
+        proj_dir = vault_dir / "Proj"
+        stem = self.write_audio(proj_dir / "files", "Kick.wav", seconds=0.1)
+        (proj_dir / "project.json").write_text(
+            json.dumps({
+                "format": "gaia-project",
+                "version": 3,
+                "project_kind": "audio",
+                "editor_engine": "sin",
+                "references": [
+                    {
+                        "relation_kind": "use",
+                        "item": {
+                            "id": 1,
+                            "type": "sample",
+                            "title": "Kick.wav",
+                            "path": {"scope": "project", "relative_path": "files/Kick.wav"},
+                        },
+                    }
+                ],
+            }),
+            encoding="utf-8",
+        )
+        vols = [{"label": "TestSSD", "mount": str(ssd_root.resolve()), "filesystem": "APFS"}]
+        with patch.object(portable_paths, "list_mounted_volumes", return_value=vols):
+            attached = vaults.attach_vault(self.db, str(vault_dir), name="Port Save")
+            proj = self.db.query(models.ProjectItem).filter(models.ProjectItem.vault_id == attached.id).one()
+            rev_before = int(attached.portable_rev or 0)
+            env = session_service.get_or_init_project_session_envelope(self.db, proj)
+            with patch.object(portable_vaults, "export_portable_vault_manifest") as mock_export:
+                session_service.save_project_session(self.db, proj.id, "sin", env["data"])
+                mock_export.assert_not_called()
+            self.db.refresh(attached)
+            self.assertEqual(int(attached.portable_rev or 0), rev_before)
+            self.assertTrue((proj_dir / "project.json").is_file())
+            doc = portable_vaults.export_portable_vault_manifest(self.db, attached.id, bump_rev=True)
+            self.assertIsNotNone(doc)
+            self.assertGreaterEqual(len(doc["items"]), 2)
+            self.assertGreaterEqual(len(doc["references"]), 1)

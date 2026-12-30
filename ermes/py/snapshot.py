@@ -101,6 +101,36 @@ def apply_snapshot(
     return resolved
 
 
+def collect_playlist_snapshot_meta(graph: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    """Record playlist provenance (id, name, resolved item_ids, updated_at) for snapshot drift checks."""
+    out: Dict[str, Dict[str, Any]] = {}
+    if not isinstance(graph, dict):
+        return out
+    nodes = graph.get("nodes") if graph.get("format") == "sin-graph" else (
+        graph.get("graph", {}).get("nodes") if isinstance(graph.get("graph"), dict) else []
+    )
+    for node in nodes or []:
+        if not isinstance(node, dict):
+            continue
+        props = node.get("properties") if isinstance(node.get("properties"), dict) else {}
+        src = props.get("source")
+        if not isinstance(src, dict) or src.get("type") != "playlist" or src.get("id") is None:
+            continue
+        node_key = str(props.get("canonical_id") or node.get("id") or "")
+        if not node_key:
+            continue
+        items = props.get("selected_items") if isinstance(props.get("selected_items"), list) else []
+        entry: Dict[str, Any] = {
+            "playlist_id": int(src["id"]),
+            "playlist_name": src.get("name"),
+            "item_ids": [it["id"] for it in items if isinstance(it, dict) and it.get("id") is not None],
+        }
+        if props.get("updated_at") is not None:
+            entry["updated_at"] = props.get("updated_at")
+        out[node_key] = entry
+    return out
+
+
 def diff_snapshot(
     base_graph: Dict[str, Any],
     modified_graph: Dict[str, Any],
@@ -150,6 +180,12 @@ def diff_snapshot(
         if node_overrides:
             overrides[node_id] = node_overrides
 
+    final_meta = dict(meta) if meta else {}
+    if "playlists" not in final_meta:
+        pl_meta = collect_playlist_snapshot_meta(modified_graph)
+        if pl_meta:
+            final_meta["playlists"] = pl_meta
+
     return {
         "format": SNAPSHOT_FORMAT,
         "version": SNAPSHOT_VERSION,
@@ -157,7 +193,7 @@ def diff_snapshot(
         "label": label or snapshot_id,
         "root": root or modified_graph.get("output", "master"),
         "overrides": overrides,
-        "meta": meta or {},
+        "meta": final_meta,
     }
 
 

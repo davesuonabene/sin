@@ -83,6 +83,7 @@ export class SinEngine {
         // 2-layer offscreen waveform cache (0.2ms blit per playhead frame!)
         this._waveBackingCanvas = null;
         this._waveDirty = true;
+        this._dirtyLaneIdx = null;
         this._drawRaf = null;
         this._cachedCanvasW = 0;
         this._cachedCanvasH = 0;
@@ -729,8 +730,15 @@ export class SinEngine {
         this._autoScrollLastTs = 0;
     }
 
-    requestDraw(waveDirty = false) {
-        if (waveDirty) this._waveDirty = true;
+    requestDraw(waveDirty = false, laneIdx = null) {
+        if (waveDirty) {
+            if (!this._waveDirty && Number.isInteger(laneIdx) && laneIdx >= 0) {
+                this._dirtyLaneIdx = laneIdx;
+            } else if (this._waveDirty && this._dirtyLaneIdx !== laneIdx) {
+                this._dirtyLaneIdx = null;
+            }
+            this._waveDirty = true;
+        }
         if (this._drawRaf !== null) return;
         this._drawRaf = window.requestAnimationFrame(() => {
             this._drawRaf = null;
@@ -957,10 +965,10 @@ export class SinEngine {
         this.dirty = false;
     }
 
-    markDirty() {
+    markDirty({ commit = true } = {}) {
         this.dirty = true;
         this.invalidatePreview();
-        this.host?.setDirty?.(true);
+        this.host?.setDirty?.(true, { recordHistory: commit });
     }
 
     invalidatePreview() {
@@ -1693,10 +1701,26 @@ export class SinEngine {
             const ac = new AbortController();
             this._detailAbort = ac;
             const { startSec, endSec } = this.visibleTimeWindow();
-            await Promise.all(this.layers.map(async layer => {
+            const scrollEl = this.container?.querySelector('#sin-timeline-scroll');
+            const laneCssHeight = this.layers.length === 1 ? 104 : 60;
+            let firstLane = 0;
+            let lastLane = this.layers.length - 1;
+            if (scrollEl && scrollEl.clientHeight > 0 && this.layers.length > 1) {
+                firstLane = clamp(Math.floor(scrollEl.scrollTop / laneCssHeight) - 1, 0, this.layers.length - 1);
+                lastLane = clamp(Math.ceil((scrollEl.scrollTop + scrollEl.clientHeight) / laneCssHeight), firstLane, this.layers.length - 1);
+            }
+            const visibleLayers = this.layers.slice(firstLane, lastLane + 1);
+            await Promise.all(visibleLayers.map(async layer => {
                 if (!layer.waveform_url || !layer.frames || !layer.sample_rate) return;
                 const sFrame = clamp(Math.floor(startSec * layer.sample_rate), 0, Math.max(0, layer.frames - 2));
                 const eFrame = clamp(Math.ceil(endSec * layer.sample_rate), sFrame + 1, layer.frames);
+                const cached = this.detailWaveforms.get(layer.item_id);
+                if (cached && cached.start_frame != null && cached.end_frame != null) {
+                    const tol = Math.max(1, Math.round((eFrame - sFrame) * 0.02));
+                    if (Math.abs(cached.start_frame - sFrame) <= tol && Math.abs(cached.end_frame - eFrame) <= tol) {
+                        return;
+                    }
+                }
                 try {
                     const res = await fetch(`${layer.waveform_url}?resolution=1200&start_frame=${sFrame}&end_frame=${eFrame}`, {
                         signal: ac.signal,
@@ -1717,7 +1741,7 @@ export class SinEngine {
             if (!ac.signal.aborted && gen === this._detailGen) {
                 this.requestDraw(true);
             }
-        }, 70);
+        }, 140);
     }
 
     updateViewSlider() {
@@ -1846,6 +1870,7 @@ export class SinEngine {
             canvas.width = w;
             canvas.height = h;
             this._waveDirty = true;
+            this._dirtyLaneIdx = null;
         }
 
         const { startSec, endSec } = this.visibleTimeWindow();
@@ -1856,21 +1881,32 @@ export class SinEngine {
         if (!this._waveBackingCanvas) {
             this._waveBackingCanvas = document.createElement('canvas');
             this._waveDirty = true;
+            this._dirtyLaneIdx = null;
         }
         if (this._waveBackingCanvas.width !== w || this._waveBackingCanvas.height !== h) {
             this._waveBackingCanvas.width = w;
             this._waveBackingCanvas.height = h;
             this._waveDirty = true;
+            this._dirtyLaneIdx = null;
         }
         if (this._waveDirty) {
+            const onlyLane = this._dirtyLaneIdx;
             this._waveDirty = false;
+            this._dirtyLaneIdx = null;
             const bCtx = this._waveBackingCanvas.getContext('2d');
-            bCtx.clearRect(0, 0, w, h);
             const laneH = h / nLanes;
             const activeSnap = this.selectedSnapshot();
+            const isPartial = onlyLane !== null && onlyLane >= 0 && onlyLane < nLanes;
+            if (!isPartial) {
+                bCtx.clearRect(0, 0, w, h);
+            }
 
             this.layers.forEach((layer, idx) => {
+                if (isPartial && idx !== onlyLane) return;
                 const top = idx * laneH;
+                if (isPartial) {
+                    bCtx.clearRect(0, top, w, laneH);
+                }
                 const midY = top + laneH / 2;
                 const selected = idx === this.selectedLayerIdx;
                 const muted = this.effectivelyMuted(layer);
@@ -2696,7 +2732,8 @@ export class SinEngine {
                     rangeSpan.textContent = `${formatPreciseTime(startS)}–${formatPreciseTime(endS)}`;
                 }
                 this._scrubCursorPos = { x: clientX - rect.left, sec: this.dragState.mode === 'snap-start' ? startS : endS };
-                this.markDirty();
+                this.dragState.moved = true;
+                this.markDirty({ commit: false });
                 this.syncTransportWaveform({ fetchHiRes: false });
                 this.requestDraw(true);
                 window.gaiaTransport?.render?.();
@@ -2721,7 +2758,8 @@ export class SinEngine {
                 }
                 this._scrubCursorPos = { x: clientX - rect.left, sec: nextEnd * layerDur };
             }
-            this.markDirty();
+            this.dragState.moved = true;
+            this.markDirty({ commit: false });
             this.syncTransportWaveform({ fetchHiRes: false });
             this.requestDraw(true);
             window.gaiaTransport?.render?.();
@@ -2900,6 +2938,9 @@ export class SinEngine {
                 window.gaiaTransport?.render?.();
                 return;
             }
+            if (st.moved && (st.mode === 'snap-start' || st.mode === 'snap-end' || st.mode === 'crop-start' || st.mode === 'crop-end')) {
+                this.markDirty({ commit: true });
+            }
             if (st.mode === 'snap-start' || st.mode === 'snap-end') {
                 this.syncTransportWaveform({ fetchHiRes: true });
                 window.gaiaTransport?.render?.();
@@ -2942,6 +2983,12 @@ export class SinEngine {
         }, { signal: this.abortController.signal, passive: false });
 
         // Mixer rail delegation — real-time <5ms parameter push straight to libsin_dsp
+        const tlScroll = this.container.querySelector('#sin-timeline-scroll');
+        tlScroll?.addEventListener('scroll', () => {
+            if (this.zoom > 1.05) {
+                this.scheduleDetailWaveforms();
+            }
+        }, { signal: this.abortController.signal, passive: true });
         const mixerRail = this.container.querySelector('#sin-mixer-rail');
         mixerRail?.addEventListener('input', event => {
             const preInput = event.target.closest('[data-mixer-pre]');
@@ -2954,8 +3001,8 @@ export class SinEngine {
                 if (lbl) lbl.textContent = `${layer.pre_gain_db >= 0 ? '+' : ''}${layer.pre_gain_db.toFixed(0)}dB`;
                 this.realtime?.setParam(layer.ch_node_id || layer.src_node_id, 'pre_gain_db', layer.pre_gain_db, 5);
                 this.applyLayerControlToGraph(layer);
-                this.markDirty();
-                this.requestDraw(true);
+                this.markDirty({ commit: false });
+                this.requestDraw(true, idx);
                 return;
             }
             const volInput = event.target.closest('[data-mixer-vol]');
@@ -2968,8 +3015,14 @@ export class SinEngine {
                 if (lbl) lbl.textContent = `${Math.round(layer.volume * 100)}%`;
                 this.realtime?.setParam(layer.ch_node_id || layer.src_node_id, 'volume', layer.volume, 5);
                 this.applyLayerControlToGraph(layer);
-                this.markDirty();
-                this.requestDraw(true);
+                this.markDirty({ commit: false });
+                this.requestDraw(true, idx);
+            }
+        }, sig);
+
+        mixerRail?.addEventListener('change', event => {
+            if (event.target.closest('[data-mixer-pre], [data-mixer-vol]')) {
+                this.markDirty({ commit: true });
             }
         }, sig);
 
@@ -2979,12 +3032,14 @@ export class SinEngine {
             if (preInput) {
                 preInput.value = '0';
                 preInput.dispatchEvent(new Event('input', { bubbles: true }));
+                preInput.dispatchEvent(new Event('change', { bubbles: true }));
                 return;
             }
             const volInput = event.target.closest('[data-mixer-vol]');
             if (volInput) {
                 volInput.value = '1';
                 volInput.dispatchEvent(new Event('input', { bubbles: true }));
+                volInput.dispatchEvent(new Event('change', { bubbles: true }));
             }
         }, sig);
 
@@ -3085,10 +3140,15 @@ export class SinEngine {
             const snap = (this.session?.session_data?.snapshots || []).find(s => s.id === card?.dataset.snapId);
             if (!snap) return;
             snap.label = lbl.value;
-            this.markDirty();
+            this.markDirty({ commit: false });
             this.renderSnapshotsSelect();
             if (this.session?.session_data?.active_snapshot_id === snap.id) {
                 window.gaiaTransport?.render?.();
+            }
+        }, sig);
+        cutsList?.addEventListener('change', event => {
+            if (event.target.closest('[data-snap-label]')) {
+                this.markDirty({ commit: true });
             }
         }, sig);
 

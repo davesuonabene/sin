@@ -444,16 +444,19 @@ export function createEditorHost({ exportModal, transport }) {
         }
     }
 
-    function setDirty(isDirty) {
+    function setDirty(isDirty, { recordHistory = true } = {}) {
+        const wasDirty = dirty;
         dirty = Boolean(isDirty);
-        if (dirty && !applyingHistory) {
+        if (dirty && recordHistory && !applyingHistory) {
             recordDrawerEdit('Edit', 'param');
         }
-        if (saveBtn) {
-            saveBtn.textContent = dirty ? '● Save' : 'Save';
+        if (dirty !== wasDirty || (dirty && recordHistory)) {
+            if (saveBtn) {
+                saveBtn.textContent = dirty ? '● Save' : 'Save';
+            }
+            renderModePill();
+            renderHistoryBadge();
         }
-        renderModePill();
-        renderHistoryBadge();
     }
 
     function renderModePill() {

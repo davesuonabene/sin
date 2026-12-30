@@ -54,7 +54,7 @@ def print_json(data: Any, *, rev: int | None = None, meta: dict[str, Any] | None
     payload["data"] = data
     if meta is not None:
         payload["meta"] = meta
-    print(json.dumps(payload, ensure_ascii=False, indent=2, default=str))
+    print(json.dumps(payload, ensure_ascii=True, indent=2, default=str))
 
 
 def print_error(err: GaiaCliError | Exception, *, as_json: bool = False) -> None:

@@ -918,6 +918,285 @@ class TestSlotLanguageAndMultiSlotDsp(unittest.TestCase):
             self.assertAlmostEqual(float(np.max(np.abs(flat_seq[:beat_samples // 2]))), 0.0, places=3)
             self.assertAlmostEqual(float(np.max(np.abs(flat_seq[beat_samples : beat_samples + beat_samples // 4]))), 0.9, places=2)
 
+    def test_compiler_forwards_field_operators_pool_query_and_master_key_both_entrypoints(self):
+        from ermes.py.compiler import (
+            compile_workspace_to_audio_node_model,
+            graph_to_workspace,
+            validate_graph,
+        )
+
+        doc = {
+            "format": "sin-graph",
+            "version": 1,
+            "settings": {"bpm": 120.0, "total_bars": 8.0, "key": "Dm"},
+            "output": "master",
+            "nodes": [
+                {
+                    "id": "pool1",
+                    "type": "asset_filter",
+                    "name": "Pool",
+                    "properties": {
+                        "selected_items": [{"id": 1}, {"id": 2}],
+                        "playbackMode": "Sequential",
+                        "refresh_mode": "global",
+                    },
+                },
+                {
+                    "id": "samp",
+                    "type": "sample",
+                    "name": "Samp",
+                    "properties": {
+                        "sample_type": "one_shot",
+                        "key": "Am",
+                        "pool_query": '<"WONKA Snare.wav" "MZ Clap [1Dirty].wav">',
+                        "transpose": 0,
+                        "cents": -5,
+                        "field_operators": {"transpose": "<0 12>", "cents": "<-5..5>"},
+                        "slots": [
+                            {
+                                "slot": 0,
+                                "label": "A",
+                                "pool_query": '<"Closed Hat (Day \'N\' Nite).wav" "Hat.wav">',
+                                "field_operators": {"crop_start": "<0.0 0.25>"},
+                                "crop_start": 0.0,
+                                "crop_end": 0.8,
+                                "pitch_shift": 2,
+                                "time_stretch": 1.25,
+                            },
+                            {"slot": 1, "label": "B", "crop_start": 0.1, "crop_end": 0.9},
+                        ],
+                    },
+                },
+                {
+                    "id": "seq",
+                    "type": "sequence",
+                    "name": "Seq",
+                    "properties": {
+                        "sequence": [1, 0, 1, 0],
+                        "step_length": 0.5,
+                        "release": 0.1,
+                        "fade_ms": 2.0,
+                        "field_operators": {"release": "0.1 0.3"},
+                        "slots": [
+                            {
+                                "slot": 0,
+                                "sequence": [1, 0, 1, 0],
+                                "step_length": 0.5,
+                                "release": 0.1,
+                                "fade_ms": 2.0,
+                                "field_operators": {"release": "0.1 0.3"},
+                            }
+                        ],
+                    },
+                },
+                {"id": "master", "type": "track", "name": "Master", "role": "master", "properties": {}},
+            ],
+            "connections": [
+                {"from": "samp", "to": "seq", "type": "audio"},
+                {"from": "seq", "to": "master", "type": "audio"},
+            ],
+            "attachments": [{"owner": "samp", "modifier": "pool1", "type": "asset_pool"}],
+        }
+
+        ok, errs = validate_graph(doc)
+        self.assertTrue(ok, errs)
+
+        m_canon = compile_canonical_graph_to_audio_node_model(doc)
+        m_ws = compile_workspace_to_audio_node_model(graph_to_workspace(doc))
+
+        for label, m in (("canonical", m_canon), ("workspace", m_ws)):
+            with self.subTest(entry=label):
+                self.assertEqual(m.key, "Dm")
+                seq_m = m.children[0]
+                self.assertEqual(seq_m.field_operators, {"release": "0.1 0.3"})
+                self.assertEqual(seq_m.slots[0].step_length, 0.5)
+                self.assertEqual(seq_m.slots[0].release, 0.1)
+                self.assertEqual(seq_m.slots[0].fade_ms, 2.0)
+                self.assertEqual(seq_m.slots[0].field_operators, {"release": "0.1 0.3"})
+                self.assertEqual(seq_m.wrapper_bars, 8.0)
+
+                samp_m = seq_m.children[0]
+                self.assertEqual(samp_m.key, "Am")
+                self.assertEqual(samp_m.pool_query, '<"WONKA Snare.wav" "MZ Clap [1Dirty].wav">')
+                self.assertEqual(samp_m.field_operators, {"transpose": "<0 12>", "cents": "<-5..5>"})
+                self.assertEqual(samp_m.slots[0].pool_query, '<"Closed Hat (Day \'N\' Nite).wav" "Hat.wav">')
+                self.assertEqual(samp_m.slots[0].field_operators, {"crop_start": "<0.0 0.25>"})
+                self.assertEqual(samp_m.slots[0].pitch_shift, 2.0)
+                self.assertEqual(samp_m.slots[0].time_stretch, 1.25)
+                self.assertIsNone(samp_m.slots[1].field_operators)
+                self.assertEqual(samp_m.wrapper_bars, 8.0)
+
+        m_override = compile_canonical_graph_to_audio_node_model(doc, lead_key_override="F#m")
+        self.assertEqual(m_override.key, "F#m")
+        self.assertEqual(m_override.children[0].children[0].key, "Am")
+
+        # Lead sample key feeds master fallback when no explicit override
+        doc_lead = {
+            "format": "sin-graph",
+            "version": 1,
+            "settings": {"bpm": 120.0, "total_bars": 4.0, "key": "C"},
+            "output": "master",
+            "nodes": [
+                {
+                    "id": "lead_s",
+                    "type": "sample",
+                    "name": "Lead",
+                    "properties": {"sample_type": "one_shot", "key": "Ebm", "key_match_mode": "lead"},
+                },
+                {"id": "master", "type": "track", "name": "Master", "role": "master", "properties": {}},
+            ],
+            "connections": [{"from": "lead_s", "to": "master", "type": "audio"}],
+        }
+        m_lead = compile_canonical_graph_to_audio_node_model(doc_lead)
+        self.assertEqual(m_lead.key, "Ebm")
+        self.assertEqual(m_lead.children[0].key, "Ebm")
+
+    def test_compiler_and_validator_reject_invalid_operator_forms(self):
+        from ermes.py.compiler import validate_graph
+
+        def _make_doc(samp_props: dict, seq_props: dict | None = None) -> dict:
+            nodes = [
+                {"id": "s", "type": "sample", "name": "S", "properties": {"sample_type": "one_shot", **samp_props}},
+                {"id": "q", "type": "sequence", "name": "Q", "properties": dict(seq_props or {})},
+                {"id": "m", "type": "track", "name": "M", "role": "master", "properties": {}},
+            ]
+            return {
+                "format": "sin-graph",
+                "version": 1,
+                "settings": {"bpm": 120.0, "total_bars": 4.0, "key": "C"},
+                "output": "m",
+                "nodes": nodes,
+                "connections": [{"from": "s", "to": "q", "type": "audio"}, {"from": "q", "to": "m", "type": "audio"}],
+            }
+
+        bad_cases = [
+            (_make_doc({"transpose": "<0 0 3 -2>"}), "field_operators"),
+            (_make_doc({"crop_start": "[0 0.5]"}), "field_operators"),
+            (_make_doc({}, {"release": "0.18 0.28"}), "field_operators"),
+            (_make_doc({"slots": [{"slot": 0, "crop_start": "<0 0.2>"}]}), "field_operators"),
+            (_make_doc({"field_operators": {"unknown_key": "<0 1>"}}), "unsupported field_operators key"),
+            (_make_doc({"field_operators": {"transpose": "<0 1"}}), "unclosed bracket"),
+            (_make_doc({"field_operators": {"transpose": "<>"}}), "empty bracket"),
+            (_make_doc({"field_operators": {"transpose": "<foo bar>"}}), "invalid numeric token"),
+            (_make_doc({"pool_query": "<a.wav"}), "unclosed bracket"),
+        ]
+        for doc, needle in bad_cases:
+            with self.subTest(expected=needle):
+                ok, errs = validate_graph(doc)
+                self.assertFalse(ok)
+                self.assertTrue(any(needle.lower() in e.lower() for e in errs), f"Expected {needle!r} in {errs}")
+                with self.assertRaises(ValueError) as ctx:
+                    compile_canonical_graph_to_audio_node_model(doc)
+                self.assertIn(needle.lower(), str(ctx.exception).lower())
+
+    def test_sample_object_pool_fallback_with_field_operators_changes_audio(self):
+        sr = 44100
+        system = System(sample_rate=sr, bpm=120.0, render_mode="offline")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            wav = os.path.join(tmpdir, "tone.wav")
+            t = np.arange(int(sr * 0.2), dtype=np.float32) / float(sr)
+            sf.write(wav, (0.5 * np.sin(2.0 * np.pi * 220.0 * t)).astype(np.float32).reshape(-1, 1), sr)
+
+            items = [{"id": 1, "name": "tone.wav", "filepath": wav}]
+            static_seq = SequenceObject(sequence=[1, 0, 1, 0], step_length=0.5, total_bars=0.5, node_id=2)
+            static_seq.add_child(
+                SampleObject(
+                    filepath=None, sample_type="one_shot", stretch_mode="off",
+                    selected_items=items, node_id=1,
+                ),
+                0.0,
+            )
+            dyn_seq = SequenceObject(sequence=[1, 0, 1, 0], step_length=0.5, total_bars=0.5, node_id=4)
+            dyn_seq.add_child(
+                SampleObject(
+                    filepath=None, sample_type="one_shot", stretch_mode="off",
+                    selected_items=items, field_operators={"transpose": "<0 12>"}, node_id=3,
+                ),
+                0.0,
+            )
+            buf_static = static_seq.render(system)
+            buf_dyn = dyn_seq.render(system)
+            self.assertGreater(float(np.max(np.abs(buf_static))), 0.1)
+            self.assertGreater(float(np.max(np.abs(buf_dyn))), 0.1)
+            self.assertFalse(np.allclose(buf_static, buf_dyn, atol=1e-3))
+
+    def test_no_operator_graph_compiles_deterministically(self):
+        doc = {
+            "format": "sin-graph",
+            "version": 1,
+            "settings": {"bpm": 120.0, "total_bars": 4.0, "key": "Fm", "seed": 42},
+            "output": "master",
+            "nodes": [
+                {"id": "k", "type": "sample", "name": "Kick", "properties": {"sample_type": "one_shot", "filepath": "k.wav"}},
+                {"id": "s", "type": "sequence", "name": "Seq", "properties": {"sequence": [1, 0, 1, 0], "seed": 42}},
+                {"id": "master", "type": "track", "name": "Master", "role": "master", "properties": {}},
+            ],
+            "connections": [{"from": "k", "to": "s", "type": "audio"}, {"from": "s", "to": "master", "type": "audio"}],
+        }
+        a = compile_canonical_graph_to_audio_node_model(doc).model_dump()
+        b = compile_canonical_graph_to_audio_node_model(doc).model_dump()
+        self.assertEqual(a, b)
+        self.assertEqual(a["key"], "Fm")
+
+    def test_arrangement_skips_muted_sections_without_rendering_or_advancing_triggers(self):
+        sr = 44100
+        system = System(sample_rate=sr, bpm=120.0, render_mode="offline")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            wav = os.path.join(tmpdir, "hit.wav")
+            sf.write(wav, np.full((sr // 10, 1), 0.5, dtype=np.float32), sr)
+
+            def _make_arr(probs=None, enabled=None):
+                sample = SampleObject(
+                    filepath=wav,
+                    sample_type="one_shot",
+                    stretch_mode="off",
+                    field_operators={"transpose": "<0 12>"},
+                    node_id=101,
+                )
+                seq = SequenceObject(sequence=[1, 0, 1, 0], step_length=0.5, total_bars=0.5, node_id=102)
+                seq.add_child(sample, 0.0)
+                arr = ArrangementObject(
+                    total_bars=2.0,
+                    section_points=[1.0],
+                    section_probability=probs,
+                    section_enabled=enabled,
+                    section_quant=["auto", "auto"],
+                    node_id=103,
+                )
+                arr.add_child(seq, 0.0)
+                return arr, seq
+
+            # Muted first section via probability=0.0 must not invoke render_slot or advance trigger count
+            arr_prob, seq_prob = _make_arr(probs=[0.0, 1.0])
+            calls = [0]
+            orig_rs = seq_prob.render_slot
+
+            def _count_rs(*a, **kw):
+                calls[0] += 1
+                return orig_rs(*a, **kw)
+
+            seq_prob.render_slot = _count_rs
+            buf_prob = arr_prob.render(system)
+            bar_samples = int(4 * (60.0 / 120.0) * sr)
+            self.assertEqual(calls[0], 2)  # Only the 2 cycles in bar 1..2 (none in muted bar 0..1)
+            self.assertEqual(seq_prob._sample_trigger_count, 4)  # Only 4 triggers from bar 1..2
+            self.assertEqual(float(np.max(np.abs(buf_prob[..., :bar_samples]))), 0.0)
+            self.assertGreater(float(np.max(np.abs(buf_prob[..., bar_samples:]))), 0.1)
+
+            # Same guarantee when muted via section_enabled=[False, True]
+            arr_en, seq_en = _make_arr(enabled=[False, True])
+            calls_en = [0]
+            orig_rs_en = seq_en.render_slot
+
+            def _count_rs_en(*a, **kw):
+                calls_en[0] += 1
+                return orig_rs_en(*a, **kw)
+
+            seq_en.render_slot = _count_rs_en
+            arr_en.render(system)
+            self.assertEqual(calls_en[0], 2)
+            self.assertEqual(seq_en._sample_trigger_count, 4)
+
 
 if __name__ == "__main__":
     unittest.main()

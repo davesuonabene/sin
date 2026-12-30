@@ -6,8 +6,13 @@
  * before converting them to LiteGraph workspace data.
  */
 
-import type { NodeSlot } from './slotLanguage';
-export type { NodeSlot } from './slotLanguage';
+import fieldOperatorSpec from '../field_operator_spec.json' with { type: 'json' };
+import {
+    isFieldOperatorExpression,
+    validateFieldOperatorExpression,
+    type NodeSlot,
+} from './slotLanguage.ts';
+export type { NodeSlot } from './slotLanguage.ts';
 
 export const GRAPH_DOCUMENT_FORMAT = 'sin-graph' as const;
 export const GRAPH_DOCUMENT_VERSION = 1 as const;
@@ -52,8 +57,15 @@ export type GraphAssetPoolRefreshMode =
     | 'manual'
     | 'fixed';
 
+export interface GraphAssetPoolSource {
+    type: 'playlist';
+    id: number;
+    name?: string;
+}
+
 /** State persisted on an Audio/AssetFilter node. */
 export interface GraphAssetPool {
+    source?: GraphAssetPoolSource | null;
     selected_items?: GraphAssetLocator[];
     playbackMode?: 'Random' | 'Sequential' | string;
     refresh_mode?: GraphAssetPoolRefreshMode | string;
@@ -208,6 +220,138 @@ const GRAPH_POOL_REFRESH_MODES = new Set<string>([
     'parent_render', 'ancestor_refresh', 'self_render', 'manual', 'fixed'
 ]);
 
+const FIELD_OP_SPEC = fieldOperatorSpec as Record<string, {
+    numeric_operators: string[];
+    string_operators: string[];
+    slot_numeric_props: string[];
+}>;
+const SUPPORTED_FIELD_OPERATORS_BY_TYPE: Record<string, ReadonlySet<string>> = Object.fromEntries(
+    Object.entries(FIELD_OP_SPEC).map(([nt, spec]) => [nt, new Set([...spec.numeric_operators, ...spec.string_operators])])
+);
+const NUMERIC_OPERATOR_FIELDS = new Set(
+    Object.values(FIELD_OP_SPEC).flatMap(spec => spec.numeric_operators)
+);
+
+function validateNumericProp(value: unknown, propName: string, nodeLabel: string, errors: string[]): void {
+    if (value === undefined || value === null) return;
+    if (typeof value === 'number' && Number.isFinite(value)) return;
+    if (typeof value === 'string') {
+        const trimmed = value.trim();
+        if (trimmed && Number.isFinite(Number(trimmed))) return;
+        if (NUMERIC_OPERATOR_FIELDS.has(propName) && isFieldOperatorExpression(trimmed)) {
+            errors.push(
+                `Node "${nodeLabel}": numeric property "${propName}" does not accept Field Operator string "${trimmed}". `
+                + `Hint: keep a numeric fallback in "${propName}" and put the expression in properties.field_operators["${propName}"].`
+            );
+            return;
+        }
+    }
+    errors.push(`Node "${nodeLabel}": property "${propName}" must be a finite number.`);
+}
+
+function validateOperatorDict(
+    rawOps: unknown,
+    nodeType: GraphNodeType,
+    chainIds: Set<string>,
+    nodeLabel: string,
+    errors: string[]
+): void {
+    if (rawOps === undefined || rawOps === null) return;
+    if (!isRecord(rawOps)) {
+        errors.push(`Node "${nodeLabel}": "field_operators" must be an object mapping field names to expression strings.`);
+        return;
+    }
+    const allowed = SUPPORTED_FIELD_OPERATORS_BY_TYPE[nodeType];
+    const allowedHint = allowed ? [...allowed].sort().join(', ') : 'chain.<module_id>.<param>';
+    for (const [opKey, opVal] of Object.entries(rawOps)) {
+        if (typeof opVal !== 'string' || !opVal.trim()) {
+            errors.push(`Node "${nodeLabel}": field_operators["${opKey}"] must be a non-empty string.`);
+            continue;
+        }
+        let kind: 'numeric' | 'slot' | 'pool';
+        if (opKey.startsWith('chain.')) {
+            const parts = opKey.split('.');
+            if (parts.length < 3 || !parts[1] || !parts[2] || !chainIds.has(parts[1])) {
+                errors.push(`Node "${nodeLabel}": field_operators["${opKey}"] references unknown chain module "${parts[1] || ''}".`);
+                continue;
+            }
+            kind = 'numeric';
+        } else if (allowed?.has(opKey)) {
+            kind = opKey === 'pool_query' ? 'pool' : (opKey === 'sample_slot' ? 'slot' : 'numeric');
+        } else {
+            errors.push(
+                `Node "${nodeLabel}": unsupported field_operators key "${opKey}" for node type "${nodeType}". `
+                + `Hint: supported keys are ${allowedHint}.`
+            );
+            continue;
+        }
+        const err = validateFieldOperatorExpression(opVal, kind);
+        if (err) errors.push(`Node "${nodeLabel}": field_operators["${opKey}"]: ${err}`);
+    }
+}
+
+function validateNodeOperatorProps(
+    nodeType: GraphNodeType,
+    properties: Record<string, unknown>,
+    nodeId: string,
+    errors: string[]
+): void {
+    const spec = FIELD_OP_SPEC[nodeType];
+    const chainIds = new Set(
+        Array.isArray(properties.chain)
+            ? properties.chain.filter(m => isRecord(m) && m.id != null).map(m => String((m as Record<string, unknown>).id))
+            : []
+    );
+    const validateScope = (obj: Record<string, unknown>, numProps: string[], label: string): void => {
+        for (const propName of numProps) validateNumericProp(obj[propName], propName, label, errors);
+        if (nodeType === 'sequence' && obj.sample_slot !== undefined && obj.sample_slot !== null) {
+            if (typeof obj.sample_slot !== 'string') {
+                errors.push(`Node "${label}": "sample_slot" must be a string.`);
+            } else if (obj.sample_slot.trim()) {
+                const err = validateFieldOperatorExpression(obj.sample_slot, 'slot');
+                if (err) errors.push(`Node "${label}": sample_slot: ${err}`);
+            }
+        }
+        if (obj.pool_query !== undefined && obj.pool_query !== null) {
+            if (typeof obj.pool_query !== 'string') {
+                errors.push(`Node "${label}": "pool_query" must be a string.`);
+            } else if (obj.pool_query.trim()) {
+                const err = validateFieldOperatorExpression(obj.pool_query, 'pool');
+                if (err) errors.push(`Node "${label}": pool_query: ${err}`);
+            }
+        }
+        validateOperatorDict(obj.field_operators, nodeType, chainIds, label, errors);
+    };
+
+    validateScope(properties, ['start_beat', 'key_match_transpose', ...(spec?.numeric_operators || [])], nodeId);
+    if (Array.isArray(properties.slots)) {
+        properties.slots.forEach((slot, idx) => {
+            if (isRecord(slot)) validateScope(slot, spec?.slot_numeric_props || [], `${nodeId}.slots[${idx}]`);
+        });
+    }
+}
+
+function validateAssetPoolSource(
+    source: unknown,
+    nodeId: string,
+    errors: string[]
+): void {
+    if (source === undefined || source === null) return;
+    if (!isRecord(source)) {
+        errors.push(`Asset pool source on node "${nodeId}" must be an object.`);
+        return;
+    }
+    if (source.type !== 'playlist') {
+        errors.push(`Asset pool source.type on node "${nodeId}" must be "playlist".`);
+    }
+    if (typeof source.id !== 'number' || !Number.isInteger(source.id) || source.id <= 0) {
+        errors.push(`Asset pool source.id on node "${nodeId}" must be a positive integer.`);
+    }
+    if (source.name !== undefined && source.name !== null && typeof source.name !== 'string') {
+        errors.push(`Asset pool source.name on node "${nodeId}" must be a string.`);
+    }
+}
+
 function validateAssetPool(
     value: unknown,
     nodeId: string,
@@ -221,6 +365,7 @@ function validateAssetPool(
     if (value.filters !== undefined) {
         errors.push(`Asset pool on node "${nodeId}" cannot contain filters; choose exact assets in the Library panel.`);
     }
+    validateAssetPoolSource(value.source, nodeId, errors);
     if (value.selected_items !== undefined) {
         if (!Array.isArray(value.selected_items)) {
             errors.push(`Asset pool selected_items on node "${nodeId}" must be an array.`);
@@ -342,8 +487,9 @@ export function validateGraphDocument(
             if (properties.filters !== undefined) {
                 errors.push(`Pool filters on node "${id}" are not supported; choose exact assets in the Library panel.`);
             }
-            if (properties.selected_items !== undefined) {
+            if (properties.selected_items !== undefined || properties.source !== undefined) {
                 validateAssetPool({
+                    source: properties.source,
                     selected_items: properties.selected_items,
                     playbackMode: properties.playbackMode,
                     refresh_mode: properties.refresh_mode,
@@ -355,6 +501,7 @@ export function validateGraphDocument(
             if (rawNode.role === 'master' && type !== 'track') {
                 errors.push(`Only a track node may have role "master" (node "${id}").`);
             }
+            validateNodeOperatorProps(type, properties, id, errors);
         }
     });
 
@@ -518,7 +665,7 @@ function propertiesForLiteGraphNode(
     const structuredPool = node.assetPool || properties.asset_pool;
     if (structuredPool && isRecord(structuredPool)) {
         for (const key of [
-            'selected_items', 'playbackMode', 'refresh_mode',
+            'source', 'selected_items', 'playbackMode', 'refresh_mode',
             'seed', 'sequence_index', 'fixed_item', 'accepted_asset_type', 'output_type'
         ]) {
             if (properties[key] === undefined && structuredPool[key] !== undefined) {

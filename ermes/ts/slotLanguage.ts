@@ -545,6 +545,81 @@ export function isCalculatedPoolQuery(expr: unknown, poolItems?: any[]): boolean
 }
 
 /**
+ * Validate a Field Operator expression string; returns an error message or null when valid.
+ * Rules match `validate_field_operator_expression` in `ermes/py/slot_language.py`.
+ */
+export function validateFieldOperatorExpression(
+    expr: unknown,
+    kind: 'numeric' | 'slot' | 'pool' = 'numeric'
+): string | null {
+    if (typeof expr !== 'string' || !expr.trim()) {
+        return 'Field Operator expression must be a non-empty string.';
+    }
+    const raw = expr.trim();
+    if (kind === 'pool' && isSingleAssetFilenameLiteral(raw)) {
+        return null;
+    }
+
+    const lexemes = lexFieldOperator(raw);
+    const stack: Array<[string, number]> = [];
+    let leafCount = 0;
+
+    for (const tok of lexemes) {
+        if (!tok) continue;
+        if (tok === '[' || tok === '<') {
+            if (stack.length > 0) stack[stack.length - 1][1] += 1;
+            stack.push([tok, 0]);
+            continue;
+        }
+        if (tok === ']' || tok === '>') {
+            if (stack.length === 0) {
+                return `Unmatched closing bracket '${tok}' in Field Operator '${raw}'.`;
+            }
+            const [opener, count] = stack.pop()!;
+            const expected = opener === '[' ? ']' : '>';
+            if (tok !== expected) {
+                return `Mismatched bracket '${opener}...${tok}' in Field Operator '${raw}' (expected '${expected}').`;
+            }
+            if (count === 0) {
+                return `Empty bracket group '${opener}${tok}' in Field Operator '${raw}'.`;
+            }
+            continue;
+        }
+
+        if (stack.length > 0) stack[stack.length - 1][1] += 1;
+        leafCount += 1;
+
+        if (kind === 'numeric') {
+            if (!isRandomToken(tok) && isRangeOperatorToken(tok) === null) {
+                const num = Number(tok);
+                if (!Number.isFinite(num)) {
+                    return `Invalid numeric token '${tok}' in Field Operator '${raw}'. Hint: use finite numbers, 'rand'/'random', 'min..max', or 'rand(min, max)'.`;
+                }
+            }
+        } else if (kind === 'slot') {
+            if (
+                !isDefaultSlotToken(tok)
+                && !isPoolIndexToken(tok)
+                && !isRandomToken(tok)
+                && isRangeOperatorToken(tok) === null
+            ) {
+                return `Invalid slot token '${tok}' in Field Operator '${raw}'. Hint: use integers, '*', 'rand'/'random', 'min..max', or 'rand(min, max)'.`;
+            }
+        }
+    }
+
+    if (stack.length > 0) {
+        const opener = stack[stack.length - 1][0];
+        const expected = opener === '[' ? ']' : '>';
+        return `Unclosed bracket '${opener}' in Field Operator '${raw}' (missing '${expected}').`;
+    }
+    if (leafCount === 0) {
+        return `Field Operator '${raw}' contains no tokens.`;
+    }
+    return null;
+}
+
+/**
  * Evaluates a parsed Field Operator AST at the given hierarchical trigger context,
  * returning the selected leaf token and its deterministic evaluation scope.
  */

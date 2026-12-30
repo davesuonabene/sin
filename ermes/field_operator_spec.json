@@ -1,0 +1,12 @@
+{
+  "sample": {
+    "numeric_operators": ["crop_start", "crop_end", "transpose", "cents", "stretch_factor"],
+    "string_operators": ["pool_query"],
+    "slot_numeric_props": ["crop_start", "crop_end", "sample_start", "sample_end", "pitch_shift", "time_stretch"]
+  },
+  "sequence": {
+    "numeric_operators": ["step_length", "release", "fade_ms"],
+    "string_operators": ["sample_slot", "pool_query"],
+    "slot_numeric_props": ["step_length", "release", "fade_ms"]
+  }
+}

@@ -54,6 +54,7 @@ SUITES = {
         "test_gaia_portable_vaults.py",
         "test_gaia_profiles.py",
         "test_gaia_playlists.py",
+        "test_playlist_pools.py",
         "test_gaia_graph_builder.py",
         "test_gaia_safety_guards.py",
         "test_gaia_track_analysis.py",

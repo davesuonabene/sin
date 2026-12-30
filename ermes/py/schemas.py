@@ -44,6 +44,9 @@ class NodeSlotModel(BaseModel):
     step_parameters: Optional[List[Dict[str, Any]]] = None
     sample_slot: Optional[str] = None
     step_slots: Optional[List[int]] = None
+    step_length: Optional[float] = None
+    release: Optional[float] = None
+    fade_ms: Optional[float] = None
     seed: Optional[Union[str, float, int]] = None
     cycle_seeds: Optional[List[int]] = None
     field_operators: Optional[Dict[str, str]] = None
@@ -54,6 +57,12 @@ class NodeSlotModel(BaseModel):
 
     def __getitem__(self, key: str) -> Any:
         return getattr(self, key)
+
+
+class PoolSourceModel(BaseModel):
+    type: Literal["playlist"] = "playlist"
+    id: int
+    name: Optional[str] = None
 
 
 class AudioNodeModel(BaseModel):
@@ -86,6 +95,7 @@ class AudioNodeModel(BaseModel):
     play_mode: Optional[str] = "gate"
     release: float = 0.0
     fade_ms: float = 0.0
+    source: Optional[PoolSourceModel] = None
     selected_items: Optional[List[Dict[str, Any]]] = None
     playbackMode: Optional[str] = None
     seed: Optional[Union[str, float, int]] = None

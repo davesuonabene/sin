@@ -745,9 +745,9 @@ export class SimpleMediaEngine {
         this.dirty = false;
     }
 
-    markDirty() {
+    markDirty({ commit = true } = {}) {
         this.dirty = true;
-        this.host?.setDirty?.(true);
+        this.host?.setDirty?.(true, { recordHistory: commit });
     }
 
     getSavePayload() {
@@ -2618,7 +2618,8 @@ export class SimpleMediaEngine {
                 const rangeSpan = this.container?.querySelector(`[data-cut-id="${CSS.escape(cut.id)}"] .media-cut-range`);
                 if (rangeSpan) rangeSpan.textContent = `${formatPreciseTime(cut.start_sec)}–${formatPreciseTime(cut.end_sec)}`;
             }
-            this.markDirty();
+            this.dragState.moved = true;
+            this.markDirty({ commit: false });
             this.renderRangeSummary();
             this.requestDraw(true);
             window.gaiaTransport?.render?.();
@@ -2671,6 +2672,9 @@ export class SimpleMediaEngine {
                 this.requestDraw(true);
                 window.gaiaTransport?.render?.();
                 return;
+            }
+            if (ds.moved && (ds.mode === 'main-start' || ds.mode === 'main-end' || ds.mode === 'cut-start' || ds.mode === 'cut-end')) {
+                this.markDirty({ commit: true });
             }
             if (!ds.wasPlaying) {
                 this._dispatchSeekTransport(this.playheadTimeSec, false);
@@ -2814,8 +2818,13 @@ export class SimpleMediaEngine {
             if (valEl) valEl.textContent = formatDb(layer.pre_gain_db);
             this.recomputeSummedWaveform();
             this.pushRealtimeParams();
-            this.markDirty();
+            this.markDirty({ commit: false });
             this.requestDraw(true);
+        }, sig);
+        mtLayersEl?.addEventListener('change', event => {
+            if (event.target.closest('[data-layer-gain]')) {
+                this.markDirty({ commit: true });
+            }
         }, sig);
 
         mtLayersEl?.addEventListener('dblclick', event => {
@@ -2823,6 +2832,7 @@ export class SimpleMediaEngine {
             if (!gainInput) return;
             gainInput.value = '0';
             gainInput.dispatchEvent(new Event('input', { bubbles: true }));
+            gainInput.dispatchEvent(new Event('change', { bubbles: true }));
         }, sig);
 
         // Master Gain / Volume / Normalize — real-time <5ms push to libsin_dsp + double-click reset
@@ -2843,13 +2853,15 @@ export class SimpleMediaEngine {
                 this.recomputeSummedWaveform();
             }
             this.pushRealtimeParams();
-            this.markDirty();
+            this.markDirty({ commit: false });
             this.requestDraw(true);
         }, sig);
+        preGainInput?.addEventListener('change', () => this.markDirty({ commit: true }), sig);
         preGainInput?.addEventListener('dblclick', () => {
             preGainInput.value = '0';
             preGainSlider?.sync?.();
             preGainInput.dispatchEvent(new Event('input', { bubbles: true }));
+            preGainInput.dispatchEvent(new Event('change', { bubbles: true }));
         }, sig);
 
         const volInput = this.container.querySelector('#simple-volume');
@@ -2869,13 +2881,15 @@ export class SimpleMediaEngine {
             }
             this.pushRealtimeParams();
             if (this.videoEl) this.videoEl.volume = st.volume;
-            this.markDirty();
+            this.markDirty({ commit: false });
             this.requestDraw(true);
         }, sig);
+        volInput?.addEventListener('change', () => this.markDirty({ commit: true }), sig);
         volInput?.addEventListener('dblclick', () => {
             volInput.value = '1';
             volSlider?.sync?.();
             volInput.dispatchEvent(new Event('input', { bubbles: true }));
+            volInput.dispatchEvent(new Event('change', { bubbles: true }));
         }, sig);
 
         const normBtn = this.container.querySelector('#simple-normalize');
@@ -2995,7 +3009,8 @@ export class SimpleMediaEngine {
                 }
                 this.renderCuts();
             }
-            this.markDirty();
+            this.dragState.moved = true;
+            this.markDirty({ commit: false });
             this.renderRangeSummary();
             this.drawVideoTimeline();
         }, sig);
@@ -3018,6 +3033,8 @@ export class SimpleMediaEngine {
                     }
                 }
                 this.drawVideoTimeline();
+            } else if (ds.moved) {
+                this.markDirty({ commit: true });
             }
         };
         vCanvas?.addEventListener('pointerup', finishVideoDrag, sig);
@@ -3089,8 +3106,13 @@ export class SimpleMediaEngine {
             const cut = (st?.cuts || []).find(c => c.id === card?.dataset.cutId);
             if (!cut) return;
             cut.label = labelInput.value;
-            this.markDirty();
+            this.markDirty({ commit: false });
             this.renderRangeSummary();
+        }, sig);
+        cutsList?.addEventListener('change', event => {
+            if (event.target.closest('[data-cut-label]')) {
+                this.markDirty({ commit: true });
+            }
         }, sig);
 
         // Responsive redraw

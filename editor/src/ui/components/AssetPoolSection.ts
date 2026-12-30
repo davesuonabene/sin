@@ -1,5 +1,6 @@
 import { type BaseNode } from '../../nodes/BaseNode.ts';
 import { getAssetDisplayName } from '../libraryFilters.ts';
+import { fetchGaiaPlaylistDetail, fetchGaiaPlaylists, playlistItemsToPoolItems, type GaiaPlaylistSummary } from '../../api.ts';
 import {
     deduplicatePoolItemName,
     getPoolItemCallName,
@@ -249,6 +250,122 @@ export class AssetPoolSection {
 
             callBar.append(slotLabel, callInput, indexBadge);
             group.appendChild(callBar);
+        }
+
+        // 1b. GAIA Playlist Source Binding (optional live pool source)
+        const sourceBar = document.createElement('div');
+        sourceBar.className = 'asset-pool-source-bar';
+        const boundSource = poolNode.properties?.source && poolNode.properties.source.type === 'playlist'
+            ? poolNode.properties.source
+            : null;
+        const sourceLabel = document.createElement('span');
+        sourceLabel.className = 'asset-pool-source-label';
+        sourceLabel.textContent = 'Source';
+
+        const sourceSelect = document.createElement('select');
+        sourceSelect.className = 'asset-pool-source-select sin-select';
+        sourceSelect.setAttribute('aria-label', 'Pool playlist source');
+        const staticOpt = document.createElement('option');
+        staticOpt.value = '';
+        staticOpt.textContent = 'Static pool';
+        sourceSelect.appendChild(staticOpt);
+
+        let playlists: GaiaPlaylistSummary[] = [];
+        let gaiaUnavailable = false;
+        try {
+            playlists = await fetchGaiaPlaylists();
+        } catch {
+            gaiaUnavailable = true;
+        }
+        for (const pl of playlists) {
+            const opt = document.createElement('option');
+            opt.value = String(pl.id);
+            opt.textContent = `${pl.name} (${pl.item_count})`;
+            if (boundSource && Number(boundSource.id) === Number(pl.id)) opt.selected = true;
+            sourceSelect.appendChild(opt);
+        }
+        const matchedPlaylist = boundSource
+            ? playlists.find(pl => Number(pl.id) === Number(boundSource.id))
+            : null;
+        if (boundSource && !matchedPlaylist) {
+            const missingOpt = document.createElement('option');
+            missingOpt.value = String(boundSource.id);
+            missingOpt.textContent = `${boundSource.name || `Playlist #${boundSource.id}`} (${gaiaUnavailable ? 'offline' : 'missing'})`;
+            missingOpt.selected = true;
+            sourceSelect.appendChild(missingOpt);
+        }
+
+        const applyBoundPlaylist = async (plId: number, fallbackName?: string) => {
+            try {
+                const detail = await fetchGaiaPlaylistDetail(plId);
+                const nextItems = playlistItemsToPoolItems(detail.items || []);
+                poolNode.properties.source = { type: 'playlist', id: Number(detail.id), name: detail.name };
+                poolNode._playlistError = nextItems.length === 0 ? `Playlist "${detail.name}" (#${detail.id}) is empty.` : null;
+                poolNode._playlistUpdatedAt = detail.updated_at ?? null;
+                if (ownerNode?.properties) {
+                    ownerNode.properties.source = { ...poolNode.properties.source };
+                }
+                await commitItems(nextItems);
+            } catch (err: any) {
+                poolNode.properties.source = {
+                    type: 'playlist',
+                    id: plId,
+                    ...(fallbackName ? { name: fallbackName } : {}),
+                };
+                poolNode._playlistError = err instanceof Error ? err.message : `Playlist #${plId} unavailable.`;
+                await windowContext?.renderTabContent?.();
+            }
+        };
+
+        const unbindPlaylist = async () => {
+            delete poolNode.properties.source;
+            poolNode._playlistError = null;
+            poolNode._playlistUpdatedAt = null;
+            if (ownerNode?.properties) delete ownerNode.properties.source;
+            await windowContext?.renderTabContent?.();
+        };
+
+        sourceSelect.addEventListener('change', () => {
+            const val = sourceSelect.value.trim();
+            if (!val) {
+                void unbindPlaylist();
+                return;
+            }
+            const plId = Number(val);
+            const picked = playlists.find(pl => Number(pl.id) === plId);
+            void applyBoundPlaylist(plId, picked?.name);
+        });
+
+        sourceBar.append(sourceLabel, sourceSelect);
+        if (boundSource) {
+            const refreshBtn = document.createElement('button');
+            refreshBtn.type = 'button';
+            refreshBtn.className = 'asset-pool-new-btn';
+            refreshBtn.textContent = '↻';
+            refreshBtn.title = 'Refresh items from GAIA playlist';
+            refreshBtn.addEventListener('click', () => {
+                void applyBoundPlaylist(Number(boundSource.id), boundSource.name);
+            });
+            const unbindBtn = document.createElement('button');
+            unbindBtn.type = 'button';
+            unbindBtn.className = 'asset-pool-new-btn';
+            unbindBtn.textContent = 'Unbind';
+            unbindBtn.title = 'Keep current items as a static pool';
+            unbindBtn.addEventListener('click', () => void unbindPlaylist());
+            sourceBar.append(refreshBtn, unbindBtn);
+        }
+        group.appendChild(sourceBar);
+
+        const playlistErrorText = poolNode._playlistError
+            || (boundSource && !gaiaUnavailable && !matchedPlaylist
+                ? `Playlist "${boundSource.name || `#${boundSource.id}`}" (#${boundSource.id}) was deleted or is unavailable in GAIA.`
+                : null);
+        if (playlistErrorText) {
+            const errBanner = document.createElement('div');
+            errBanner.className = 'asset-pool-source-error';
+            errBanner.setAttribute('role', 'alert');
+            errBanner.textContent = playlistErrorText;
+            group.appendChild(errBanner);
         }
 
         // 2. Pool Toolbar

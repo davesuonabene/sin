@@ -212,7 +212,7 @@ def format_cli_error_json(
 ) -> str:
     return json.dumps(
         format_cli_error_dict(error_code, message, hint=hint, exit_code=exit_code, detail=detail),
-        ensure_ascii=False,
+        ensure_ascii=True,
     )
 
 

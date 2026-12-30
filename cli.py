@@ -23,6 +23,11 @@ import numpy as np
 import soundfile as sf
 import typer
 
+if sys.stdin and hasattr(sys.stdin, "reconfigure"):
+    try:
+        sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
 if sys.stdout and hasattr(sys.stdout, "reconfigure"):
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -40,6 +45,13 @@ from ermes import (
     validate_graph,
     collect_graph_warnings,
     graph_to_workspace,
+)
+from ermes.py.compiler import validate_workspace_graph
+from core.playlist_resolver import (
+    PlaylistResolutionError,
+    extract_pool_source,
+    resolve_graph_playlist_sources,
+    resolve_playlist_source,
 )
 from core.api_errors import (
     format_cli_error_human,
@@ -715,6 +727,7 @@ def render(
             )
 
     # Apply snapshot overrides if provided
+    snap_data: Optional[Dict[str, Any]] = None
     if snapshot:
         snap_path = resolve_graph_path(snapshot, json_output=json_output)
         if not snap_path.is_file():
@@ -749,7 +762,8 @@ def render(
             exit_code=2,
         )
 
-    # Compile graph to AudioNodeModel via ERMES (applying overrides BEFORE compilation)
+    # Compile graph to AudioNodeModel via ERMES (resolving live playlists & applying overrides BEFORE compilation)
+    resolved_playlists: List[Dict[str, Any]] = []
     try:
         model = compile_any_to_audio_node_model(
             data,
@@ -759,6 +773,15 @@ def render(
             bars=bars,
             seed=seed,
             reroll=reroll_scope,
+            resolved_playlists_out=resolved_playlists,
+        )
+    except PlaylistResolutionError as e:
+        _emit_cli_error(
+            e.code,
+            e.message,
+            hint=e.hint,
+            json_output=json_output,
+            exit_code=1,
         )
     except Exception as e:
         _emit_cli_error(
@@ -770,7 +793,22 @@ def render(
         )
 
     if dry_run:
-        result_payload = {
+        def _count_ops_and_queries(node: AudioNodeModel) -> tuple[int, int]:
+            ops = len(node.field_operators) if node.field_operators else 0
+            pqs = 1 if node.pool_query else 0
+            for s in node.slots:
+                if s.field_operators:
+                    ops += len(s.field_operators)
+                if s.pool_query:
+                    pqs += 1
+            for child in node.children:
+                c_ops, c_pqs = _count_ops_and_queries(child)
+                ops += c_ops
+                pqs += c_pqs
+            return ops, pqs
+
+        field_ops_count, pool_queries_count = _count_ops_and_queries(model)
+        result_payload: Dict[str, Any] = {
             "status": "success",
             "dry_run": True,
             "source": str(source),
@@ -782,12 +820,38 @@ def render(
             "seed": model.seed,
             "reroll": reroll_scope,
             "children_count": len(model.children),
+            "field_operators_count": field_ops_count,
+            "pool_queries_count": pool_queries_count,
+            "resolved_playlists": resolved_playlists,
         }
+        snap_playlists = (
+            (snap_data or {}).get("meta", {}).get("playlists")
+            if isinstance(snap_data, dict) and isinstance(snap_data.get("meta"), dict)
+            else None
+        )
+        if isinstance(snap_playlists, dict) and snap_playlists:
+            drifted = False
+            for pl in resolved_playlists:
+                snap_entry = snap_playlists.get(pl.get("node_id")) or snap_playlists.get(str(pl.get("playlist_id")))
+                if isinstance(snap_entry, dict):
+                    if snap_entry.get("item_ids") is not None and snap_entry.get("item_ids") != pl.get("item_ids"):
+                        drifted = True
+                        break
+                    if snap_entry.get("updated_at") is not None and pl.get("updated_at") is not None and snap_entry.get("updated_at") != pl.get("updated_at"):
+                        drifted = True
+                        break
+            result_payload["snapshot_playlists"] = snap_playlists
+            result_payload["playlist_drifted"] = drifted
         if json_output:
             print(json.dumps(result_payload, indent=2))
         else:
             typer.secho(f"[DRY RUN] Graph '{model.node_name}' compiled successfully.", fg=typer.colors.GREEN)
-            typer.echo(f"  BPM: {model.bpm} | Bars: {model.total_bars} | Submix children: {len(model.children)}")
+            typer.echo(f"  BPM: {model.bpm} | Key: {model.key or '-'} | Bars: {model.total_bars} | Submix children: {len(model.children)} | Field ops: {field_ops_count} | Pool queries: {pool_queries_count}")
+            for pl in resolved_playlists:
+                typer.echo(
+                    f"  Playlist #{pl['playlist_id']} '{pl['playlist_name']}' "
+                    f"({pl['item_count']} items, updated {pl.get('updated_at') or '-'}, via {pl['backend']}) -> {pl['node_id']}"
+                )
         return
 
     # Hybrid preflight check for cooked processor nodes
@@ -875,6 +939,8 @@ def render(
             "metrics": qa_metrics.to_dict(),
             "stems": stem_files,
         }
+        if resolved_playlists:
+            summary["resolved_playlists"] = resolved_playlists
         if qa:
             summary["qa"] = {
                 "passed": qa_passed,
@@ -938,15 +1004,51 @@ def compose_validate(
             exit_code=1,
         )
 
-    valid, errors = validate_graph(data)
-    warnings = collect_graph_warnings(data) if valid else []
+    is_canonical = isinstance(data, dict) and data.get("format") == "sin-graph"
+    is_workspace = (
+        isinstance(data, dict)
+        and isinstance(data.get("graph"), dict)
+        and "nodes" in data["graph"]
+    )
+    if is_workspace and not is_canonical:
+        valid, errors = validate_workspace_graph(data)
+        warnings = []
+    else:
+        valid, errors = validate_graph(data)
+        warnings = collect_graph_warnings(data) if valid else []
+
+    resolved_playlists: List[Dict[str, Any]] = []
+    resolved_data = data
+    if valid:
+        try:
+            resolved_data, resolved_playlists = resolve_graph_playlist_sources(data)
+        except PlaylistResolutionError as exc:
+            valid = False
+            errors.append(f"{exc.message} (Hint: {exc.hint})" if exc.hint else exc.message)
+            resolved_playlists.append({
+                "playlist_id": exc.playlist_id,
+                "status": exc.code,
+                "error": exc.message,
+                "hint": exc.hint,
+            })
 
     missing_files: List[str] = []
     if valid and strict:
-        for node in data.get("nodes", []):
-            fpath = node.get("properties", {}).get("filepath")
+        check_nodes = (
+            resolved_data.get("nodes", [])
+            if is_canonical
+            else (resolved_data.get("graph", {}).get("nodes", []) if isinstance(resolved_data, dict) else [])
+        )
+        for node in check_nodes:
+            props = node.get("properties", {}) if isinstance(node, dict) else {}
+            fpath = props.get("filepath")
             if fpath and not Path(fpath).is_file() and not (PROJECT_ROOT / fpath).is_file():
                 missing_files.append(fpath)
+            if extract_pool_source(node) is not None:
+                for it in props.get("selected_items") or []:
+                    ip = it.get("filepath") or it.get("absolute_path") if isinstance(it, dict) else None
+                    if ip and not Path(ip).is_file() and not (PROJECT_ROOT / ip).is_file():
+                        missing_files.append(ip)
         if missing_files:
             valid = False
             errors.append(f"Strict mode: {len(missing_files)} referenced audio file(s) do not exist on disk.")
@@ -960,17 +1062,26 @@ def compose_validate(
         "errors": errors,
         "warnings": warnings,
         "missing_files": missing_files,
+        "resolved_playlists": resolved_playlists,
     }
 
     if json_output:
         print(json.dumps(result, indent=2))
     else:
         if valid:
-            typer.secho(f"[OK] Valid sin-graph: {target_path}", fg=typer.colors.GREEN, bold=True)
+            typer.secho(f"[OK] Valid {'sin-graph' if is_canonical else 'workspace'}: {target_path}", fg=typer.colors.GREEN, bold=True)
         else:
             typer.secho(f"[FAIL] Validation failed: {target_path}", fg=typer.colors.RED, bold=True)
             for err in errors:
                 typer.echo(f"  - {err}")
+        for pl in resolved_playlists:
+            if pl.get("status") or pl.get("error"):
+                typer.secho(f"  [PLAYLIST ERR] #{pl.get('playlist_id')}: {pl.get('error')}", fg=typer.colors.RED)
+            else:
+                typer.echo(
+                    f"  [PLAYLIST] #{pl['playlist_id']} '{pl['playlist_name']}' "
+                    f"({pl['item_count']} items, updated {pl.get('updated_at') or '-'}, via {pl['backend']})"
+                )
         for warning in warnings:
             typer.secho(f"  [WARN] {warning}", fg=typer.colors.YELLOW)
     if not valid:
@@ -1114,6 +1225,14 @@ def compose_compile(
                 typer.secho(f"[OK] Compiled AudioNodeModel written to: {out}", fg=typer.colors.GREEN)
         else:
             print(out_json)
+    except PlaylistResolutionError as e:
+        _emit_cli_error(
+            e.code,
+            e.message,
+            hint=e.hint,
+            json_output=json_output,
+            exit_code=1,
+        )
     except Exception as e:
         _emit_cli_error(
             "compilation_error",
@@ -1409,9 +1528,11 @@ def library_verify(
 
     nodes = data.get("nodes", []) if data.get("format") == "sin-graph" else data.get("graph", {}).get("nodes", [])
 
-    # Collect referenced integer GAIA item IDs upfront so we can query GAIA :8001 cleanly
+    # Collect referenced integer GAIA item IDs upfront (skipping playlist-backed nodes, which resolve live below)
     referenced_ids: set[int] = set()
     for n in nodes:
+        if extract_pool_source(n) is not None:
+            continue
         props = n.get("properties", {})
         for item in props.get("selected_items", []):
             if isinstance(item, dict) and (is_inline_pool_item(item) or is_external_pool_item(item)):
@@ -1495,6 +1616,8 @@ def library_verify(
         return False
 
     # Inspect nodes
+    verified_playlists: List[Dict[str, Any]] = []
+    playlist_cache: Dict[int, tuple[List[Dict[str, Any]], Dict[str, Any]]] = {}
     for n in nodes:
         props = n.get("properties", {})
         node_label = n.get("name") or n.get("title") or n.get("id")
@@ -1513,6 +1636,82 @@ def library_verify(
                 verified_count += 1
             else:
                 missing_locators.append(loc_record)
+
+        # Playlist-backed asset pool: verify playlist exists, is non-empty, and all live members exist on disk
+        pl_source = extract_pool_source(n)
+        if pl_source is not None:
+            raw_pid = pl_source.get("id") if isinstance(pl_source, dict) else None
+            try:
+                if isinstance(raw_pid, int) and not isinstance(raw_pid, bool) and raw_pid in playlist_cache:
+                    pl_items, pl_meta = playlist_cache[raw_pid]
+                else:
+                    pl_items, pl_meta = resolve_playlist_source(pl_source, actor=actor)
+                    playlist_cache[int(pl_meta["playlist_id"])] = (pl_items, pl_meta)
+                if lookup_source == "none":
+                    lookup_source = pl_meta["backend"]
+                verified_playlists.append({**pl_meta, "node": node_label, "status": "ok"})
+                for p_it in pl_items:
+                    p_id = p_it.get("id")
+                    p_path = p_it.get("absolute_path") or p_it.get("filepath")
+                    p_type = p_it.get("type")
+                    p_avail = p_it.get("availability")
+                    if not p_path or not str(p_path).strip():
+                        is_virtual = (
+                            str(p_type or "").lower() in virtual_types
+                            or str(p_it.get("storage_mode") or "").lower() == "virtual"
+                            or str(p_avail or "").lower() == "virtual"
+                        )
+                        rec = {
+                            "node": node_label,
+                            "playlist_id": pl_meta["playlist_id"],
+                            "id": p_id,
+                            "name": p_it.get("name"),
+                            "path": None,
+                            "exists": False,
+                            "status": "virtual" if is_virtual else "missing_path",
+                            "reason": "virtual item has no physical file" if is_virtual else "playlist item has no disk path",
+                        }
+                        checked_locators.append(rec)
+                        (skipped_locators if is_virtual else missing_locators).append(rec)
+                        continue
+                    exists = _path_exists_on_disk(str(p_path), item_type=p_type)
+                    status = "verified" if exists else ("offline" if p_avail == "offline" else "missing")
+                    rec = {
+                        "node": node_label,
+                        "playlist_id": pl_meta["playlist_id"],
+                        "id": p_id,
+                        "name": p_it.get("name"),
+                        "path": p_path,
+                        "exists": exists,
+                        "status": status,
+                    }
+                    checked_locators.append(rec)
+                    if exists:
+                        verified_count += 1
+                    else:
+                        missing_locators.append(rec)
+            except PlaylistResolutionError as exc:
+                rec = {
+                    "node": node_label,
+                    "playlist_id": exc.playlist_id,
+                    "playlist_name": pl_source.get("name") if isinstance(pl_source, dict) else None,
+                    "path": None,
+                    "exists": False,
+                    "status": exc.code,
+                    "reason": exc.message,
+                    "hint": exc.hint,
+                }
+                checked_locators.append(rec)
+                missing_locators.append(rec)
+                verified_playlists.append({
+                    "node": node_label,
+                    "playlist_id": exc.playlist_id,
+                    "playlist_name": pl_source.get("name") if isinstance(pl_source, dict) else None,
+                    "status": exc.code,
+                    "error": exc.message,
+                    "hint": exc.hint,
+                })
+            continue
 
         # Check asset pool items
         items_list = props.get("selected_items", [])
@@ -1629,7 +1828,7 @@ def library_verify(
                 missing_locators.append(rec)
 
     is_verified = len(missing_locators) == 0
-    report = {
+    report: Dict[str, Any] = {
         "verified": is_verified,
         "path": str(target_path),
         "source": lookup_source,
@@ -1638,6 +1837,8 @@ def library_verify(
         "skipped_references": skipped_locators,
         "missing_references": missing_locators,
     }
+    if verified_playlists:
+        report["playlists"] = verified_playlists
 
     if json_output:
         print(json.dumps(report, indent=2))

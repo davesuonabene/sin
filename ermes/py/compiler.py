@@ -9,18 +9,28 @@ render cleanly and beautifully in the browser canvas.
 from __future__ import annotations
 
 import copy
+import json
 import math
+from pathlib import Path
 import re
 from typing import Any, Dict, List, Optional, Tuple, Set, Union
 from ermes.py.schemas import AudioNodeModel, FxModuleModel, NodeSlotModel
+from core.playlist_resolver import (
+    extract_pool_source,
+    resolve_graph_playlist_sources,
+    validate_playlist_source_errors,
+)
 from ermes.py.slot_language import (
+    evaluate_numeric_field_operator,
     hash_seed,
+    is_field_operator_expression,
     mulberry32,
     normalize_numeric_seed,
     resolve_cycle_seeds,
     resolve_modifier_slot_seeds,
     resolve_section_slot,
     resolve_step_slots,
+    validate_field_operator_expression,
     wrap_slot_index,
 )
 
@@ -303,12 +313,199 @@ def validate_graph(doc: Dict[str, Any]) -> Tuple[bool, List[str]]:
                 errors.append(f"Audio connection cycle detected involving node '{nid}'.")
                 break
 
+    for node in nodes:
+        if not isinstance(node, dict):
+            continue
+        nid = node.get("id")
+        ntype = str(node.get("type") or "track").lower()
+        src = extract_pool_source(node)
+        if src is not None:
+            errors.extend(validate_playlist_source_errors(src, node_label=str(nid or "?")))
+        if nid and ntype in AUDIO_NODE_TYPES:
+            _validate_and_clean_node_props(ntype, node.get("properties") or {}, str(nid), collect_errors=errors)
+
+    return len(errors) == 0, errors
+
+
+def validate_workspace_graph(doc: Dict[str, Any]) -> Tuple[bool, List[str]]:
+    """Validate a LiteGraph workspace preset's structure and any playlist-backed pool sources."""
+    errors: List[str] = []
+    if not isinstance(doc, dict):
+        return False, ["Document must be a JSON object."]
+    graph = doc.get("graph") if isinstance(doc.get("graph"), dict) else None
+    if graph is None:
+        return False, ["Workspace preset missing 'graph' object."]
+    nodes = graph.get("nodes")
+    if not isinstance(nodes, list) or not nodes:
+        return False, ["Workspace preset must contain at least one node in 'graph.nodes'."]
+    for node in nodes:
+        if not isinstance(node, dict):
+            errors.append("All nodes in 'graph.nodes' must be objects.")
+            continue
+        src = extract_pool_source(node)
+        if src is not None:
+            label = str(node.get("properties", {}).get("canonical_id") or node.get("id") or "?")
+            errors.extend(validate_playlist_source_errors(src, node_label=label))
     return len(errors) == 0, errors
 
 
 # Node types whose properties are compiled into AudioNodeModel fields.
 AUDIO_NODE_TYPES = frozenset({"sample", "sequence", "arrangement", "track", "null", "preamp_denoise", "voice_isolator"})
 PROCESSOR_NODE_TYPES = frozenset({"preamp_denoise", "voice_isolator"})
+
+_FIELD_OP_SPEC: Dict[str, Dict[str, List[str]]] = json.loads(
+    (Path(__file__).resolve().parents[1] / "field_operator_spec.json").read_text(encoding="utf-8")
+)
+SUPPORTED_FIELD_OPERATORS_BY_TYPE: Dict[str, frozenset[str]] = {
+    nt: frozenset(spec["numeric_operators"] + spec["string_operators"])
+    for nt, spec in _FIELD_OP_SPEC.items()
+}
+NUMERIC_OPERATOR_FIELDS = frozenset(
+    k for spec in _FIELD_OP_SPEC.values() for k in spec["numeric_operators"]
+)
+_NODE_NUMERIC_PROPS_BY_TYPE: Dict[str, Tuple[str, ...]] = {
+    nt: tuple(spec["numeric_operators"]) for nt, spec in _FIELD_OP_SPEC.items()
+}
+_SLOT_NUMERIC_PROPS_BY_TYPE: Dict[str, Tuple[str, ...]] = {
+    nt: tuple(spec["slot_numeric_props"]) for nt, spec in _FIELD_OP_SPEC.items()
+}
+
+
+def _parse_float_prop(
+    value: Any,
+    prop_name: str,
+    default: float,
+    *,
+    node_label: str,
+    operator_capable: bool = False,
+) -> float:
+    if value is None:
+        return default
+    if not isinstance(value, bool):
+        try:
+            num = float(value)
+            if math.isfinite(num):
+                return num
+        except (TypeError, ValueError):
+            if operator_capable and isinstance(value, str) and is_field_operator_expression(value):
+                raise ValueError(
+                    f"Node '{node_label}': numeric property '{prop_name}' does not accept Field Operator string {value!r}. "
+                    f"Hint: keep a numeric fallback in '{prop_name}' and put the expression in properties.field_operators['{prop_name}']."
+                )
+    raise ValueError(f"Node '{node_label}': property '{prop_name}' must be a finite number (got {value!r}).")
+
+
+def _parse_chain_field_key(key: str) -> Optional[Tuple[str, str]]:
+    if not key.startswith("chain."):
+        return None
+    parts = key.split(".", 2)
+    return (parts[1], parts[2]) if len(parts) == 3 and parts[1] and parts[2] else None
+
+
+def _validate_operator_dict(
+    raw_ops: Any,
+    ntype: str,
+    chain_ids: Set[str],
+    node_label: str,
+    emit: Any,
+) -> Optional[Dict[str, str]]:
+    if raw_ops is None or (isinstance(raw_ops, dict) and not raw_ops):
+        return None
+    if not isinstance(raw_ops, dict):
+        emit(f"Node '{node_label}': 'field_operators' must be an object mapping field names to expression strings.")
+        return None
+    allowed = SUPPORTED_FIELD_OPERATORS_BY_TYPE.get(ntype, frozenset())
+    allowed_hint = ", ".join(sorted(allowed)) if allowed else "chain.<module_id>.<param>"
+    cleaned: Dict[str, str] = {}
+    for k, v in raw_ops.items():
+        op_key = str(k).strip()
+        if not isinstance(v, str) or not v.strip():
+            emit(f"Node '{node_label}': field_operators['{op_key}'] must be a non-empty string.")
+            continue
+        chain_ref = _parse_chain_field_key(op_key)
+        if chain_ref is not None:
+            if chain_ref[0] not in chain_ids:
+                emit(f"Node '{node_label}': field_operators['{op_key}'] references unknown chain module '{chain_ref[0]}'.")
+                continue
+            kind = "numeric"
+        elif op_key in allowed:
+            kind = "pool" if op_key == "pool_query" else ("slot" if op_key == "sample_slot" else "numeric")
+        else:
+            emit(
+                f"Node '{node_label}': unsupported field_operators key '{op_key}' for node type '{ntype}'. "
+                f"Hint: supported keys are {allowed_hint}."
+            )
+            continue
+        err = validate_field_operator_expression(v, kind)
+        if err:
+            emit(f"Node '{node_label}': field_operators['{op_key}']: {err}")
+        else:
+            cleaned[op_key] = v.strip()
+    return cleaned or None
+
+
+def _validate_and_clean_node_props(
+    ntype: str,
+    props: Dict[str, Any],
+    node_label: str,
+    *,
+    collect_errors: Optional[List[str]] = None,
+) -> Tuple[Optional[str], Optional[Dict[str, str]]]:
+    def emit(msg: str) -> None:
+        if collect_errors is not None:
+            collect_errors.append(msg)
+        else:
+            raise ValueError(msg)
+
+    chain_ids = {
+        str(m.get("id")) for m in (props.get("chain") or [])
+        if isinstance(m, dict) and m.get("id") is not None
+    }
+
+    def _check_scope(mapping: Dict[str, Any], num_props: Tuple[str, ...], label: str) -> Tuple[Optional[str], Optional[Dict[str, str]]]:
+        for prop_name in num_props:
+            if prop_name in mapping and mapping[prop_name] is not None:
+                try:
+                    _parse_float_prop(mapping[prop_name], prop_name, 0.0, node_label=label, operator_capable=prop_name in NUMERIC_OPERATOR_FIELDS)
+                except ValueError as exc:
+                    emit(str(exc))
+        if ntype == "sequence" and mapping.get("sample_slot") is not None:
+            ss = mapping["sample_slot"]
+            if not isinstance(ss, str):
+                emit(f"Node '{label}': 'sample_slot' must be a string (got {ss!r}).")
+            elif ss.strip():
+                err = validate_field_operator_expression(ss, "slot")
+                if err:
+                    emit(f"Node '{label}': sample_slot: {err}")
+        clean_pq: Optional[str] = None
+        raw_pq = mapping.get("pool_query")
+        if raw_pq is not None:
+            if not isinstance(raw_pq, str):
+                emit(f"Node '{label}': 'pool_query' must be a string (got {raw_pq!r}).")
+            elif raw_pq.strip():
+                err = validate_field_operator_expression(raw_pq.strip(), "pool")
+                if err:
+                    emit(f"Node '{label}': pool_query: {err}")
+                else:
+                    clean_pq = raw_pq.strip()
+        return clean_pq, _validate_operator_dict(mapping.get("field_operators"), ntype, chain_ids, label, emit)
+
+    clean_pq, clean_ops = _check_scope(props, ("start_beat", "key_match_transpose") + _NODE_NUMERIC_PROPS_BY_TYPE.get(ntype, ()), node_label)
+
+    raw_total_bars = props.get("total_bars")
+    if raw_total_bars is not None and not _is_auto_bars(raw_total_bars) and str(raw_total_bars).lower() != "global":
+        try:
+            _parse_float_prop(raw_total_bars, "total_bars", 0.0, node_label=node_label)
+        except ValueError as exc:
+            emit(str(exc))
+
+    slot_num_props = _SLOT_NUMERIC_PROPS_BY_TYPE.get(ntype, ())
+    if isinstance(props.get("slots"), list):
+        for idx, s in enumerate(props["slots"]):
+            if isinstance(s, dict):
+                _check_scope(s, slot_num_props, f"{node_label}.slots[{idx}]")
+
+    return clean_pq, clean_ops
 
 _PROCESSOR_PARAM_KEYS_BY_TYPE: Dict[str, frozenset[str]] = {
     "preamp_denoise": frozenset({
@@ -530,6 +727,10 @@ def _resolve_node_slots_and_selectors(
     total_bars: Optional[float],
     children: List[AudioNodeModel],
     node_id_salt: int = 1,
+    *,
+    node_pool_query: Optional[str] = None,
+    node_field_ops: Optional[Dict[str, str]] = None,
+    node_label: str = "AudioNode",
 ) -> Tuple[List[NodeSlotModel], str, List[int], List[int], List[int]]:
     """Normalizes node `slots` and resolves connected-path slot selectors (`sample_slot`, `step_slots`, `cycle_seeds`, `section_slots`)."""
     upstream_slot_count = max(1, len(children[0].slots) if children and children[0].slots else 1)
@@ -538,41 +739,69 @@ def _resolve_node_slots_and_selectors(
     raw_slots = props.get("slots") if isinstance(props.get("slots"), list) else []
     slots: List[NodeSlotModel] = []
 
+    def _clean_slot_str(val: Any) -> Optional[str]:
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+        return None
+
+    def _clean_slot_ops(val: Any) -> Optional[Dict[str, str]]:
+        if isinstance(val, dict) and val:
+            return {str(k): str(v).strip() for k, v in val.items() if isinstance(v, str) and v.strip()} or None
+        return None
+
     if ntype == "sample":
         filepath = props.get("filepath")
         original_bpm = props.get("original_bpm")
         key = props.get("key")
-        crop_start = float(props.get("crop_start", 0.0))
-        crop_end = float(props.get("crop_end", 1.0))
+        crop_start = _parse_float_prop(props.get("crop_start"), "crop_start", 0.0, node_label=node_label, operator_capable=True)
+        crop_end = _parse_float_prop(props.get("crop_end"), "crop_end", 1.0, node_label=node_label, operator_capable=True)
         if raw_slots:
             for idx, s in enumerate(raw_slots):
                 if not isinstance(s, dict):
                     continue
+                is_active = idx == active_slot_idx
+                s_label = f"{node_label}.slots[{idx}]"
+                raw_cs = s.get("crop_start") if s.get("crop_start") is not None else s.get("sample_start")
+                raw_ce = s.get("crop_end") if s.get("crop_end") is not None else s.get("sample_end")
+                s_ops = _clean_slot_ops(s.get("field_operators"))
+                s_pq = _clean_slot_str(s.get("pool_query")) if s.get("pool_query") is not None else (node_pool_query if is_active else None)
                 slots.append(NodeSlotModel(
                     slot=idx,
                     label=s.get("label"),
-                    filepath=s.get("filepath") if s.get("filepath") is not None else (filepath if idx == active_slot_idx else None),
-                    library_item_id=s.get("library_item_id") if s.get("library_item_id") is not None else (props.get("library_item_id") if idx == active_slot_idx else None),
-                    original_bpm=s.get("original_bpm") if s.get("original_bpm") is not None else (original_bpm if idx == active_slot_idx else None),
-                    key=s.get("key") if s.get("key") is not None else (key if idx == active_slot_idx else None),
+                    pool_query=s_pq,
+                    filepath=s.get("filepath") if s.get("filepath") is not None else (filepath if is_active else None),
+                    library_item_id=s.get("library_item_id") if s.get("library_item_id") is not None else (props.get("library_item_id") if is_active else None),
+                    original_bpm=s.get("original_bpm") if s.get("original_bpm") is not None else (original_bpm if is_active else None),
+                    key=s.get("key") if s.get("key") is not None else (key if is_active else None),
                     duration_seconds=s.get("duration_seconds"),
-                    crop_start=float(s.get("crop_start", crop_start)),
-                    crop_end=float(s.get("crop_end", crop_end)),
+                    crop_start=_parse_float_prop(raw_cs, "crop_start", crop_start, node_label=s_label, operator_capable=True),
+                    crop_end=_parse_float_prop(raw_ce, "crop_end", crop_end, node_label=s_label, operator_capable=True),
+                    pitch_shift=_parse_float_prop(s["pitch_shift"], "pitch_shift", 0.0, node_label=s_label) if s.get("pitch_shift") is not None else None,
+                    time_stretch=_parse_float_prop(s["time_stretch"], "time_stretch", 1.0, node_label=s_label) if s.get("time_stretch") is not None else None,
+                    repeat=bool(s["repeat"]) if s.get("repeat") is not None else None,
+                    warp=bool(s["warp"]) if s.get("warp") is not None else None,
+                    field_operators=s_ops,
                 ))
         if not slots:
             slots.append(NodeSlotModel(
                 slot=0,
+                pool_query=node_pool_query,
                 filepath=filepath,
                 library_item_id=props.get("library_item_id"),
                 original_bpm=original_bpm,
                 key=key,
                 crop_start=crop_start,
                 crop_end=crop_end,
+                field_operators=dict(node_field_ops) if node_field_ops else None,
             ))
     elif ntype == "sequence":
         sequence = props.get("sequence") or [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]
         step_parameters = props.get("step_parameters")
-        step_length = float(props.get("step_length") or 0.25)
+        step_length = _parse_float_prop(props.get("step_length"), "step_length", 0.25, node_label=node_label, operator_capable=True)
+        if step_length == 0.0:
+            step_length = 0.25
+        node_release = _parse_float_prop(props.get("release"), "release", 0.0, node_label=node_label, operator_capable=True) if props.get("release") is not None else None
+        node_fade_ms = _parse_float_prop(props.get("fade_ms"), "fade_ms", 0.0, node_label=node_label, operator_capable=True) if props.get("fade_ms") is not None else None
         sample_slot_expr = str(props.get("sample_slot") if props.get("sample_slot") is not None else "*")
         seed_val = props.get("seed") if props.get("seed") is not None else 42
         seq_len = len(sequence) if isinstance(sequence, list) and len(sequence) > 0 else 16
@@ -580,37 +809,69 @@ def _resolve_node_slots_and_selectors(
         total_beats = float(total_bars or 4.0) * 4.0
         num_cycles = max(1, int(round((total_beats + pattern_beats - 1e-9) // pattern_beats)))
 
+        def _seq_step_slots(expr: str, seq_list: List[int], seed0: int) -> List[int]:
+            if re.search(r"[\[\]<>]", expr):
+                return resolve_step_slots(
+                    expr, len(seq_list) or 16, upstream_slot_count, seed0, upstream_active_slot,
+                    global_idx=0, cycle_idx=0, num_cycles=num_cycles, active_sequence=seq_list,
+                )
+            return resolve_step_slots(expr, len(seq_list) or 16, upstream_slot_count, seed0, upstream_active_slot)
+
         if raw_slots:
             for idx, s in enumerate(raw_slots):
                 if not isinstance(s, dict):
                     continue
+                is_active = idx == active_slot_idx
+                s_label = f"{node_label}.slots[{idx}]"
                 slot_seq = list(s.get("sequence") if isinstance(s.get("sequence"), list) else sequence)
                 slot_step_params = copy.deepcopy(s.get("step_parameters") if isinstance(s.get("step_parameters"), list) else step_parameters)
                 slot_sample_slot = str(s.get("sample_slot") if s.get("sample_slot") is not None else sample_slot_expr)
                 slot_seed = s.get("seed") if s.get("seed") is not None else seed_val
                 slot_cycle_seeds = resolve_cycle_seeds(slot_seed, num_cycles, node_id_salt + idx)
-                slot_step_slots = resolve_step_slots(slot_sample_slot, len(slot_seq) or 16, upstream_slot_count, slot_cycle_seeds[0], upstream_active_slot)
+                slot_step_slots = _seq_step_slots(slot_sample_slot, slot_seq, slot_cycle_seeds[0])
+                s_pq = _clean_slot_str(s.get("pool_query")) if s.get("pool_query") is not None else (node_pool_query if is_active else None)
+                s_ops = _clean_slot_ops(s.get("field_operators")) if s.get("field_operators") is not None else (dict(node_field_ops) if (is_active and node_field_ops) else None)
+                s_step_len = _parse_float_prop(s["step_length"], "step_length", step_length, node_label=s_label, operator_capable=True) if s.get("step_length") is not None else (step_length if is_active else None)
+                s_rel = _parse_float_prop(s["release"], "release", 0.0, node_label=s_label, operator_capable=True) if s.get("release") is not None else (node_release if is_active else None)
+                s_fade = _parse_float_prop(s["fade_ms"], "fade_ms", 0.0, node_label=s_label, operator_capable=True) if s.get("fade_ms") is not None else (node_fade_ms if is_active else None)
                 slots.append(NodeSlotModel(
                     slot=idx,
                     label=s.get("label"),
+                    pool_query=s_pq,
+                    filepath=s.get("filepath") if s.get("filepath") is not None else (props.get("filepath") if is_active else None),
+                    library_item_id=s.get("library_item_id") if s.get("library_item_id") is not None else (props.get("library_item_id") if is_active else None),
+                    sequence_name=s.get("sequence_name") if s.get("sequence_name") is not None else (props.get("sequence_name") if is_active else None),
                     sequence=slot_seq,
                     step_parameters=slot_step_params,
                     sample_slot=slot_sample_slot,
                     step_slots=slot_step_slots,
+                    step_length=s_step_len,
+                    release=s_rel,
+                    fade_ms=s_fade,
                     seed=slot_seed,
                     cycle_seeds=slot_cycle_seeds,
+                    field_operators=s_ops,
                 ))
         if not slots:
             cycle_seeds_0 = resolve_cycle_seeds(seed_val, num_cycles, node_id_salt)
-            step_slots_0 = resolve_step_slots(sample_slot_expr, seq_len, upstream_slot_count, cycle_seeds_0[0], upstream_active_slot)
+            seq_list_0 = list(sequence)
+            step_slots_0 = _seq_step_slots(sample_slot_expr, seq_list_0, cycle_seeds_0[0])
             slots.append(NodeSlotModel(
                 slot=0,
-                sequence=list(sequence),
+                pool_query=node_pool_query,
+                filepath=props.get("filepath"),
+                library_item_id=props.get("library_item_id"),
+                sequence_name=props.get("sequence_name"),
+                sequence=seq_list_0,
                 step_parameters=copy.deepcopy(step_parameters) if isinstance(step_parameters, list) else None,
                 sample_slot=sample_slot_expr,
                 step_slots=step_slots_0,
+                step_length=step_length if props.get("step_length") is not None else None,
+                release=node_release,
+                fade_ms=node_fade_ms,
                 seed=seed_val,
                 cycle_seeds=cycle_seeds_0,
+                field_operators=dict(node_field_ops) if node_field_ops else None,
             ))
 
     clamped_active = min(active_slot_idx, len(slots) - 1) if slots else 0
@@ -942,89 +1203,55 @@ def _is_auto_bars(value: Any) -> bool:
     return False
 
 
-def compile_canonical_graph_to_audio_node_model(
-    doc: Dict[str, Any],
-    root_id: Optional[str] = None,
+def _compile_node_tree(
+    nodes_by_key: Dict[Any, Dict[str, Any]],
+    incoming_audio: Dict[Any, List[Any]],
+    target_root: Any,
+    global_params: Dict[str, Any],
+    seed_container: Dict[str, Any],
+    resolve_meta: Any,
+    resolve_modifiers: Any,
     *,
     lead_key_override: Optional[str] = None,
 ) -> AudioNodeModel:
-    """Compile a canonical sin-graph document directly to an AudioNodeModel tree."""
-    valid, errors = validate_graph(doc)
-    if not valid:
-        raise ValueError(f"Invalid sin-graph document: {'; '.join(errors)}")
-
-    nodes = doc.get("nodes", [])
-    nodes_by_id: Dict[str, Dict[str, Any]] = {n["id"]: n for n in nodes}
-    connections = doc.get("connections", [])
-    attachments = doc.get("attachments", [])
-    settings = doc.get("settings", {"bpm": 120.0, "total_bars": 4.0, "key": "C"})
-
-    global_bpm = float(settings.get("bpm", 120.0))
-    if "total_bars" in settings:
-        raw_global_bars = settings.get("total_bars")
+    """Shared prop-to-AudioNodeModel tree compiler for canonical sin-graphs and LiteGraph workspaces."""
+    global_bpm = float(global_params.get("bpm", 120.0))
+    if "total_bars" in global_params:
+        raw_global_bars = global_params.get("total_bars")
         global_bars: Optional[float] = (
             None if (raw_global_bars is None or _is_auto_bars(raw_global_bars)) else float(raw_global_bars)
         )
     else:
         global_bars = 4.0
 
-    # Index incoming audio children: target_id -> list of source_ids
-    incoming_audio: Dict[str, List[str]] = {}
-    for conn in connections:
-        if conn.get("type", "audio") == "audio":
-            incoming_audio.setdefault(conn["to"], []).append(conn["from"])
-
-    # Index modifiers by owner: owner_id -> list of modifier_nodes
-    modifiers_by_owner: Dict[str, List[Dict[str, Any]]] = {}
-    for att in attachments:
-        owner = att.get("owner")
-        modifier = att.get("modifier")
-        if owner and modifier and modifier in nodes_by_id:
-            modifiers_by_owner.setdefault(owner, []).append(nodes_by_id[modifier])
-
-    target_root = root_id or doc.get("output")
-    if not target_root or target_root not in nodes_by_id:
-        raise ValueError(f"Root node '{target_root}' not found in graph.")
-
-    # Detect lead key for key matching (explicit CLI/API override takes precedence)
+    raw_global_key = str(global_params.get("key") or "").strip()
     lead_key = str(lead_key_override).strip() if lead_key_override else None
     if not lead_key:
-        for n in nodes:
+        for n in nodes_by_key.values():
             n_props = n.get("properties", {})
             if n_props.get("key_match_mode") == "lead" and n_props.get("key"):
                 lead_key = str(n_props.get("key")).strip()
                 break
-    if not lead_key:
-        lead_key = str(settings.get("key", "C")).strip()
+    master_key_fallback = lead_key or raw_global_key
+    effective_lead_key = master_key_fallback or "C"
+    global_seed = seed_container.get("global_seed") if isinstance(seed_container, dict) else None
+    field_seed = seed_container.get("field_seed") if isinstance(seed_container, dict) else None
 
     def build_node(
-        nid: str,
+        key_id: Any,
         parent_total_bars: Optional[float] = None,
         parent_ntype: Optional[str] = None,
+        parent_wrapper_bars: Optional[float] = None,
+        is_root: bool = False,
     ) -> AudioNodeModel:
-        raw_node = nodes_by_id[nid]
+        raw_node = nodes_by_key[key_id]
         props = copy.deepcopy(raw_node.get("properties", {}))
-        ntype = raw_node.get("type", "track")
-        name = raw_node.get("name") or props.get("node_name") or DEFAULT_NODE_NAMES.get(ntype, "AudioNode")
+        ntype, name, node_id_val, is_master_role = resolve_meta(raw_node)
+        node_label = str(key_id)
 
-        # Attached modifiers (asset pools, randomizers, modulators)
-        attached_modifiers = modifiers_by_owner.get(nid, [])
-        for mod in attached_modifiers:
-            mod_props = mod.get("properties", {})
-            mod_type = mod.get("type")
-            if mod_type == "asset_filter":
-                props.setdefault("selected_items", mod_props.get("selected_items", []))
-                props.setdefault("playbackMode", mod_props.get("playbackMode", "Random"))
-                props.setdefault("refresh_mode", mod_props.get("refresh_mode", "global"))
-                props.setdefault("seed", mod_props.get("seed"))
-                if mod_props.get("output_value") and not props.get("filepath"):
-                    props["filepath"] = mod_props["output_value"]
-            elif mod_type == "random":
-                dests = _normalize_random_destinations(mod_props)
-                _apply_seeded_random_to_props(props, dests, mod_props.get("seed"))
-                props.setdefault("seed", mod_props.get("seed"))
+        attached_pool_num_id = resolve_modifiers(key_id, props)
+        pool_query_val, field_ops_val = _validate_and_clean_node_props(ntype, props, node_label)
 
-        # Chain modules (normalize top-level gain in dB into chain if needed)
         raw_chain = _normalize_gain_into_chain(props, remove_top_gain=False)
         fx_chain: List[FxModuleModel] = []
         for fx in raw_chain:
@@ -1035,12 +1262,33 @@ def compile_canonical_graph_to_audio_node_model(
                     name=fx.get("name", "FX"),
                     enabled=fx.get("enabled", True),
                     fixed=fx.get("fixed", False),
-                    params=fx.get("params", {}),
+                    params=copy.deepcopy(fx.get("params", {})),
                 ))
+
+        if field_ops_val and fx_chain:
+            eff_chain_seed = field_seed if field_seed is not None else (props.get("seed") if props.get("seed") is not None else 42)
+            for op_key, op_expr in field_ops_val.items():
+                chain_ref = _parse_chain_field_key(op_key)
+                if chain_ref is None:
+                    continue
+                mod_id, param_key = chain_ref
+                for mod in fx_chain:
+                    if str(mod.id) == mod_id:
+                        raw_fb = mod.params.get(param_key, 0.0)
+                        fb = float(raw_fb) if isinstance(raw_fb, (int, float)) and not isinstance(raw_fb, bool) else 0.0
+                        mod.params[param_key] = evaluate_numeric_field_operator(
+                            op_expr,
+                            trigger_count=0,
+                            seed=eff_chain_seed,
+                            salt=normalize_numeric_seed(op_key, 0xF1E1),
+                            fallback=fb,
+                        )
+                        break
 
         target_bpm = props.get("target_bpm") or props.get("bpm") or global_bpm
         if str(target_bpm).lower() == "global":
             target_bpm = global_bpm
+        target_bpm_f = _parse_float_prop(target_bpm, "target_bpm", global_bpm, node_label=node_label)
 
         raw_repeat = props.get("repeat")
         raw_sample_type = props.get("sample_type")
@@ -1068,7 +1316,6 @@ def compile_canonical_graph_to_audio_node_model(
             total_bars = None
         elif raw_total_bars is None or str(raw_total_bars).lower() == "global" or props.get("length_inherited"):
             if ntype == "sample":
-                # Standalone sample preview (parent_ntype is None) uses its exact cropped duration.
                 total_bars = parent_total_bars if (is_repeat and parent_ntype in ("track", "null")) else None
             elif ntype == "track":
                 total_bars = parent_total_bars if parent_total_bars is not None else global_bars
@@ -1082,30 +1329,47 @@ def compile_canonical_graph_to_audio_node_model(
                     else (fallback_bars if ntype in ("sequence", "arrangement") else None)
                 )
         else:
-            total_bars = float(raw_total_bars)
+            total_bars = _parse_float_prop(raw_total_bars, "total_bars", 4.0, node_label=node_label)
 
-        # Children recursion
-        child_ids = incoming_audio.get(nid, [])
+        base_wrapper_bars = parent_wrapper_bars if parent_wrapper_bars is not None else global_bars
+        eff_wrapper_val = max(float(total_bars or 0.0), float(base_wrapper_bars or 0.0))
+        wrapper_bars = eff_wrapper_val if eff_wrapper_val > 0.0 else None
+        next_parent_wrapper_bars = total_bars if ntype in ("track", "arrangement") else parent_wrapper_bars
+
+        child_ids = incoming_audio.get(key_id, [])
         if ntype == "null":
             child_ids = child_ids[:1]
-        children: List[AudioNodeModel] = []
-        for cid in child_ids:
-            if cid in nodes_by_id:
-                children.append(build_node(cid, parent_total_bars=total_bars, parent_ntype=ntype))
+        children: List[AudioNodeModel] = [
+            build_node(cid, parent_total_bars=total_bars, parent_ntype=ntype, parent_wrapper_bars=next_parent_wrapper_bars)
+            for cid in child_ids
+            if cid in nodes_by_key
+        ]
 
-        base_transpose = float(props.get("transpose", 0.0))
+        base_transpose = _parse_float_prop(
+            props.get("transpose"), "transpose", 0.0,
+            node_label=node_label, operator_capable=(ntype == "sample"),
+        )
         if props.get("key_match_mode") == "follow":
             if props.get("key_match_transpose") is not None:
-                base_transpose += float(props.get("key_match_transpose", 0.0))
-            elif lead_key:
+                base_transpose += _parse_float_prop(props.get("key_match_transpose"), "key_match_transpose", 0.0, node_label=node_label)
+            elif effective_lead_key:
                 src_key = str(props.get("key") or "C").strip()
                 algo = str(props.get("key_match_algorithm", "nearest")).strip()
-                base_transpose += calculate_key_match_transpose(src_key, lead_key, algo)
+                base_transpose += calculate_key_match_transpose(src_key, effective_lead_key, algo)
 
-        node_id_val = int(nid) if str(nid).isdigit() else None
         slots, sample_slot_val, step_slots_val, cycle_seeds_val, section_slots_val = (
-            _resolve_node_slots_and_selectors(ntype, props, total_bars, children, node_id_val or 1)
+            _resolve_node_slots_and_selectors(
+                ntype, props, total_bars, children, node_id_val or 1,
+                node_pool_query=pool_query_val,
+                node_field_ops=field_ops_val,
+                node_label=node_label,
+            )
         )
+
+        resolved_key = str(props.get("key") or "").strip()
+        if not resolved_key and ntype != "sample" and (is_root or is_master_role):
+            resolved_key = master_key_fallback
+
         return AudioNodeModel(
             node_id=node_id_val,
             node_name=name,
@@ -1115,17 +1379,18 @@ def compile_canonical_graph_to_audio_node_model(
             sample_type=sample_type_val,
             filepath=props.get("filepath"),
             original_bpm=props.get("original_bpm"),
-            target_bpm=float(target_bpm),
-            key=props.get("key", ""),
-            start_beat=float(props.get("start_beat", 0.0)),
+            target_bpm=target_bpm_f,
+            key=resolved_key,
+            start_beat=_parse_float_prop(props.get("start_beat"), "start_beat", 0.0, node_label=node_label),
             mix_mode=props.get("mix_mode", "sum"),
-            bpm=float(target_bpm),
+            bpm=target_bpm_f,
             sequence=props.get("sequence"),
             step_parameters=props.get("step_parameters"),
             step_length=props.get("step_length"),
             play_mode=props.get("play_mode", "gate"),
-            release=float(props.get("release", 0.0)),
-            fade_ms=float(props.get("fade_ms", 0.0)),
+            release=_parse_float_prop(props.get("release"), "release", 0.0, node_label=node_label, operator_capable=(ntype == "sequence")),
+            fade_ms=_parse_float_prop(props.get("fade_ms"), "fade_ms", 0.0, node_label=node_label, operator_capable=(ntype == "sequence")),
+            source=props.get("source"),
             selected_items=props.get("selected_items"),
             playbackMode=props.get("playbackMode"),
             seed=props.get("seed"),
@@ -1133,13 +1398,18 @@ def compile_canonical_graph_to_audio_node_model(
             refresh_mode=props.get("refresh_mode", "off"),
             slots=slots,
             active_slot=max(0, int(props.get("active_slot", 0) or 0)),
+            pool_query=pool_query_val,
+            field_operators=field_ops_val,
             sample_slot=sample_slot_val,
             step_slots=step_slots_val,
             cycle_seeds=cycle_seeds_val,
             section_slots=section_slots_val,
             total_bars=float(total_bars) if total_bars is not None else None,
-            global_seed=settings.get("global_seed") if isinstance(settings, dict) else None,
-            field_seed=settings.get("field_seed") if isinstance(settings, dict) else None,
+            wrapper_bars=wrapper_bars,
+            global_bars=wrapper_bars,
+            global_seed=global_seed,
+            field_seed=field_seed,
+            pool_node_id=attached_pool_num_id if attached_pool_num_id is not None else node_id_val,
             probability=props.get("probability", 1.0),
             section_points=props.get("section_points", []),
             section_enabled=props.get("section_enabled", []),
@@ -1148,12 +1418,12 @@ def compile_canonical_graph_to_audio_node_model(
             section_quant_anchor=props.get("section_quant_anchor", []),
             quant=props.get("quant", "auto"),
             quant_anchor=props.get("quant_anchor", "start"),
-            crop_start=float(props.get("crop_start", 0.0)),
-            crop_end=float(props.get("crop_end", 1.0)),
+            crop_start=_parse_float_prop(props.get("crop_start"), "crop_start", 0.0, node_label=node_label, operator_capable=(ntype == "sample")),
+            crop_end=_parse_float_prop(props.get("crop_end"), "crop_end", 1.0, node_label=node_label, operator_capable=(ntype == "sample")),
             transpose=base_transpose,
-            cents=float(props.get("cents", 0.0)),
+            cents=_parse_float_prop(props.get("cents"), "cents", 0.0, node_label=node_label, operator_capable=(ntype == "sample")),
             stretch_mode=stretch_mode_val,
-            stretch_factor=float(props.get("stretch_factor", 1.0)),
+            stretch_factor=_parse_float_prop(props.get("stretch_factor"), "stretch_factor", 1.0, node_label=node_label, operator_capable=(ntype == "sample")),
             stretch_algorithm=props.get("stretch_algorithm", "rubberband"),
             key_match_mode=props.get("key_match_mode", "off"),
             key_match_algorithm=props.get("key_match_algorithm", "nearest"),
@@ -1162,7 +1432,80 @@ def compile_canonical_graph_to_audio_node_model(
             children=children,
         )
 
-    return build_node(target_root)
+    return build_node(target_root, is_root=True)
+
+
+def _apply_pool_modifier(props: Dict[str, Any], mod_props: Dict[str, Any]) -> None:
+    if mod_props.get("source") is not None:
+        props.setdefault("source", mod_props.get("source"))
+    props.setdefault("selected_items", mod_props.get("selected_items", []))
+    props.setdefault("playbackMode", mod_props.get("playbackMode", "Random"))
+    props.setdefault("refresh_mode", mod_props.get("refresh_mode", "global"))
+    props.setdefault("seed", mod_props.get("seed"))
+    if mod_props.get("output_value") and not props.get("filepath"):
+        props["filepath"] = mod_props["output_value"]
+
+
+def compile_canonical_graph_to_audio_node_model(
+    doc: Dict[str, Any],
+    root_id: Optional[str] = None,
+    *,
+    lead_key_override: Optional[str] = None,
+    _playlists_resolved: bool = False,
+) -> AudioNodeModel:
+    """Compile a canonical sin-graph document directly to an AudioNodeModel tree."""
+    valid, errors = validate_graph(doc)
+    if not valid:
+        raise ValueError(f"Invalid sin-graph document: {'; '.join(errors)}")
+    if not _playlists_resolved:
+        doc, _ = resolve_graph_playlist_sources(doc)
+
+    nodes_by_id: Dict[str, Dict[str, Any]] = {n["id"]: n for n in doc.get("nodes", [])}
+    incoming_audio: Dict[str, List[str]] = {}
+    for conn in doc.get("connections", []):
+        if conn.get("type", "audio") == "audio":
+            incoming_audio.setdefault(conn["to"], []).append(conn["from"])
+
+    modifiers_by_owner: Dict[str, List[Dict[str, Any]]] = {}
+    for att in doc.get("attachments", []):
+        owner, modifier = att.get("owner"), att.get("modifier")
+        if owner and modifier and modifier in nodes_by_id:
+            modifiers_by_owner.setdefault(owner, []).append(nodes_by_id[modifier])
+
+    target_root = root_id or doc.get("output")
+    if not target_root or target_root not in nodes_by_id:
+        raise ValueError(f"Root node '{target_root}' not found in graph.")
+
+    settings = doc.get("settings", {"bpm": 120.0, "total_bars": 4.0, "key": "C"})
+
+    def _resolve_meta(raw_node: Dict[str, Any]) -> Tuple[str, str, Optional[int], bool]:
+        nid = raw_node["id"]
+        props = raw_node.get("properties", {})
+        ntype = raw_node.get("type", "track")
+        name = raw_node.get("name") or props.get("node_name") or DEFAULT_NODE_NAMES.get(ntype, "AudioNode")
+        node_id_val = int(nid) if str(nid).isdigit() else None
+        is_master = raw_node.get("role") == "master" or props.get("role") == "master"
+        return ntype, name, node_id_val, is_master
+
+    def _resolve_modifiers(nid: str, props: Dict[str, Any]) -> Optional[int]:
+        pool_num_id: Optional[int] = None
+        for mod in modifiers_by_owner.get(nid, []):
+            mod_props = mod.get("properties", {})
+            mod_type = mod.get("type")
+            if mod_type == "asset_filter":
+                _apply_pool_modifier(props, mod_props)
+                mod_id = str(mod.get("id", ""))
+                if mod_id.isdigit():
+                    pool_num_id = int(mod_id)
+            elif mod_type == "random":
+                _apply_seeded_random_to_props(props, _normalize_random_destinations(mod_props), mod_props.get("seed"))
+                props.setdefault("seed", mod_props.get("seed"))
+        return pool_num_id
+
+    return _compile_node_tree(
+        nodes_by_id, incoming_audio, target_root, settings, settings,
+        _resolve_meta, _resolve_modifiers, lead_key_override=lead_key_override,
+    )
 
 
 def compile_workspace_to_audio_node_model(
@@ -1170,39 +1513,24 @@ def compile_workspace_to_audio_node_model(
     root_num_id: Optional[int] = None,
     *,
     lead_key_override: Optional[str] = None,
+    _playlists_resolved: bool = False,
 ) -> AudioNodeModel:
     """Compile a LiteGraph workspace preset dictionary directly to an AudioNodeModel tree."""
+    if not _playlists_resolved:
+        preset, _ = resolve_graph_playlist_sources(preset)
     graph = preset.get("graph") if "graph" in preset and "nodes" not in preset else preset
     nodes = graph.get("nodes", [])
-    links = graph.get("links", [])
     extra = graph.get("extra", {})
     globals_params = extra.get("global_parameters", {"bpm": 120.0, "total_bars": 4.0, "key": "C"})
-
-    global_bpm = float(globals_params.get("bpm", 120.0))
-    if "total_bars" in globals_params:
-        raw_global_bars = globals_params.get("total_bars")
-        global_bars: Optional[float] = (
-            None if (raw_global_bars is None or _is_auto_bars(raw_global_bars)) else float(raw_global_bars)
-        )
-    else:
-        global_bars = 4.0
-
     nodes_by_num_id: Dict[int, Dict[str, Any]] = {n["id"]: n for n in nodes if "id" in n}
 
-    # Links: [id, origin_id, origin_slot, target_id, target_slot, type]
     incoming_audio: Dict[int, List[int]] = {}
-    for link in links:
+    for link in graph.get("links", []):
         if len(link) >= 6 and link[5] == "audio":
-            origin_id = link[1]
-            target_id = link[3]
-            incoming_audio.setdefault(target_id, []).append(origin_id)
+            incoming_audio.setdefault(link[3], []).append(link[1])
 
-    target_root_id = root_num_id
+    target_root_id = root_num_id if root_num_id is not None else extra.get("main_preview", {}).get("node_id")
     if target_root_id is None:
-        target_root_id = extra.get("main_preview", {}).get("node_id")
-
-    if target_root_id is None:
-        # Fallback to master node or highest id
         for n in nodes:
             if n.get("properties", {}).get("role") == "master" or n.get("properties", {}).get("is_main_preview"):
                 target_root_id = n["id"]
@@ -1213,191 +1541,35 @@ def compile_workspace_to_audio_node_model(
     if target_root_id not in nodes_by_num_id:
         raise ValueError(f"Root node {target_root_id} not found in workspace preset.")
 
-    # Detect lead key for key matching (explicit CLI/API override takes precedence)
-    lead_key = str(lead_key_override).strip() if lead_key_override else None
-    if not lead_key:
-        for n in nodes:
-            n_props = n.get("properties", {})
-            if n_props.get("key_match_mode") == "lead" and n_props.get("key"):
-                lead_key = str(n_props.get("key")).strip()
-                break
-    if not lead_key:
-        lead_key = str(globals_params.get("key", "C")).strip()
-
-    def build_node(
-        num_id: int,
-        parent_total_bars: Optional[float] = None,
-        parent_ntype: Optional[str] = None,
-    ) -> AudioNodeModel:
-        raw_node = nodes_by_num_id[num_id]
-        props = copy.deepcopy(raw_node.get("properties", {}))
-        lite_type = raw_node.get("type", "Audio/Track")
-        ntype = REVERSE_LITE_GRAPH_TYPE_MAP.get(lite_type, props.get("node_type", "track"))
+    def _resolve_meta(raw_node: Dict[str, Any]) -> Tuple[str, str, Optional[int], bool]:
+        props = raw_node.get("properties", {})
+        ntype = REVERSE_LITE_GRAPH_TYPE_MAP.get(raw_node.get("type", "Audio/Track"), props.get("node_type", "track"))
         name = props.get("node_name") or raw_node.get("title") or DEFAULT_NODE_NAMES.get(ntype, "AudioNode")
+        is_master = props.get("role") == "master" or bool(props.get("is_main_preview"))
+        return ntype, name, int(raw_node["id"]), is_master
 
-        # Resolve asset pool if modifier attached
+    def _resolve_modifiers(num_id: int, props: Dict[str, Any]) -> Optional[int]:
+        pool_num_id: Optional[int] = None
         modifier_id = props.get("asset_modifier_id")
         if not modifier_id or (modifier_id in nodes_by_num_id and nodes_by_num_id[modifier_id].get("type") != "Audio/AssetFilter"):
             for cand in nodes:
                 if cand.get("type") == "Audio/AssetFilter" and cand.get("properties", {}).get("parentId") == num_id:
                     modifier_id = cand.get("id")
                     break
-
-        if modifier_id and modifier_id in nodes_by_num_id:
-            mod_node = nodes_by_num_id[modifier_id]
-            if mod_node.get("type") == "Audio/AssetFilter":
-                mod_props = mod_node.get("properties", {})
-                props.setdefault("selected_items", mod_props.get("selected_items", []))
-                props.setdefault("playbackMode", mod_props.get("playbackMode", "Random"))
-                props.setdefault("refresh_mode", mod_props.get("refresh_mode", "global"))
-                props.setdefault("seed", mod_props.get("seed"))
-                if mod_props.get("output_value") and not props.get("filepath"):
-                    props["filepath"] = mod_props["output_value"]
-
-        # Resolve random modifiers attached via parentId
+        if modifier_id and modifier_id in nodes_by_num_id and nodes_by_num_id[modifier_id].get("type") == "Audio/AssetFilter":
+            _apply_pool_modifier(props, nodes_by_num_id[modifier_id].get("properties", {}))
+            pool_num_id = int(modifier_id)
         for cand in nodes:
             if cand.get("type") == "Audio/Random" and cand.get("properties", {}).get("parentId") == num_id:
                 cand_props = cand.get("properties", {})
-                dests = _normalize_random_destinations(cand_props)
-                _apply_seeded_random_to_props(props, dests, cand_props.get("seed"))
+                _apply_seeded_random_to_props(props, _normalize_random_destinations(cand_props), cand_props.get("seed"))
                 props.setdefault("seed", cand_props.get("seed"))
+        return pool_num_id
 
-        raw_chain = _normalize_gain_into_chain(props, remove_top_gain=False)
-        fx_chain: List[FxModuleModel] = []
-        for fx in raw_chain:
-            if isinstance(fx, dict):
-                fx_chain.append(FxModuleModel(
-                    id=fx.get("id", "fx"),
-                    type=fx.get("type", "gain"),
-                    name=fx.get("name", "FX"),
-                    enabled=fx.get("enabled", True),
-                    fixed=fx.get("fixed", False),
-                    params=fx.get("params", {}),
-                ))
-
-        target_bpm = props.get("target_bpm") or props.get("bpm") or global_bpm
-        if str(target_bpm).lower() == "global":
-            target_bpm = global_bpm
-
-        raw_repeat = props.get("repeat")
-        raw_sample_type = props.get("sample_type")
-        if raw_repeat is not None:
-            is_repeat = bool(raw_repeat)
-        elif raw_sample_type is not None:
-            is_repeat = str(raw_sample_type).lower() == "loop"
-        else:
-            is_repeat = True
-        sample_type_val = "loop" if is_repeat else "one_shot"
-
-        raw_warp = props.get("warp")
-        raw_stretch_mode = props.get("stretch_mode")
-        if raw_warp is not None:
-            is_warp: Optional[bool] = bool(raw_warp)
-            stretch_mode_val = "time_stretch" if is_warp else (
-                "off" if str(raw_stretch_mode or "").lower() == "off" else "pitch_shift"
-            )
-        else:
-            is_warp = None
-            stretch_mode_val = str(raw_stretch_mode or "time_stretch")
-
-        raw_total_bars = props.get("total_bars")
-        if _is_auto_bars(raw_total_bars):
-            total_bars = None
-        elif raw_total_bars is None or str(raw_total_bars).lower() == "global" or props.get("length_inherited"):
-            if ntype == "sample":
-                # Standalone sample preview (parent_ntype is None) uses its exact cropped duration.
-                total_bars = parent_total_bars if (is_repeat and parent_ntype in ("track", "null")) else None
-            elif ntype == "track":
-                total_bars = parent_total_bars if parent_total_bars is not None else global_bars
-            elif ntype == "null":
-                total_bars = parent_total_bars
-            else:
-                fallback_bars = global_bars if global_bars is not None else 4.0
-                total_bars = (
-                    parent_total_bars
-                    if parent_total_bars is not None
-                    else (fallback_bars if ntype in ("sequence", "arrangement") else None)
-                )
-        else:
-            total_bars = float(raw_total_bars)
-
-        child_ids = incoming_audio.get(num_id, [])
-        if ntype == "null":
-            child_ids = child_ids[:1]
-        children: List[AudioNodeModel] = []
-        for cid in child_ids:
-            if cid in nodes_by_num_id:
-                children.append(build_node(cid, parent_total_bars=total_bars, parent_ntype=ntype))
-
-        base_transpose = float(props.get("transpose", 0.0))
-        if props.get("key_match_mode") == "follow":
-            if props.get("key_match_transpose") is not None:
-                base_transpose += float(props.get("key_match_transpose", 0.0))
-            elif lead_key:
-                src_key = str(props.get("key") or "C").strip()
-                algo = str(props.get("key_match_algorithm", "nearest")).strip()
-                base_transpose += calculate_key_match_transpose(src_key, lead_key, algo)
-
-        slots, sample_slot_val, step_slots_val, cycle_seeds_val, section_slots_val = (
-            _resolve_node_slots_and_selectors(ntype, props, total_bars, children, int(num_id))
-        )
-        return AudioNodeModel(
-            node_id=int(num_id),
-            node_name=name,
-            node_type=ntype,
-            repeat=is_repeat if raw_repeat is not None else None,
-            warp=is_warp,
-            sample_type=sample_type_val,
-            filepath=props.get("filepath"),
-            original_bpm=props.get("original_bpm"),
-            target_bpm=float(target_bpm),
-            key=props.get("key", ""),
-            start_beat=float(props.get("start_beat", 0.0)),
-            mix_mode=props.get("mix_mode", "sum"),
-            bpm=float(target_bpm),
-            sequence=props.get("sequence"),
-            step_parameters=props.get("step_parameters"),
-            step_length=props.get("step_length"),
-            play_mode=props.get("play_mode", "gate"),
-            release=float(props.get("release", 0.0)),
-            fade_ms=float(props.get("fade_ms", 0.0)),
-            selected_items=props.get("selected_items"),
-            playbackMode=props.get("playbackMode"),
-            seed=props.get("seed"),
-            seed_mode=props.get("seed_mode", "moving"),
-            refresh_mode=props.get("refresh_mode", "off"),
-            slots=slots,
-            active_slot=max(0, int(props.get("active_slot", 0) or 0)),
-            sample_slot=sample_slot_val,
-            step_slots=step_slots_val,
-            cycle_seeds=cycle_seeds_val,
-            section_slots=section_slots_val,
-            total_bars=float(total_bars) if total_bars is not None else None,
-            global_seed=extra.get("global_seed") if isinstance(extra, dict) else None,
-            field_seed=extra.get("field_seed") if isinstance(extra, dict) else None,
-            probability=props.get("probability", 1.0),
-            section_points=props.get("section_points", []),
-            section_enabled=props.get("section_enabled", []),
-            section_probability=props.get("section_probability", []),
-            section_quant=props.get("section_quant", []),
-            section_quant_anchor=props.get("section_quant_anchor", []),
-            quant=props.get("quant", "auto"),
-            quant_anchor=props.get("quant_anchor", "start"),
-            crop_start=float(props.get("crop_start", 0.0)),
-            crop_end=float(props.get("crop_end", 1.0)),
-            transpose=base_transpose,
-            cents=float(props.get("cents", 0.0)),
-            stretch_mode=stretch_mode_val,
-            stretch_factor=float(props.get("stretch_factor", 1.0)),
-            stretch_algorithm=props.get("stretch_algorithm", "rubberband"),
-            key_match_mode=props.get("key_match_mode", "off"),
-            key_match_algorithm=props.get("key_match_algorithm", "nearest"),
-            chain=fx_chain,
-            processor_params=_extract_processor_params(ntype, props),
-            children=children,
-        )
-
-    return build_node(target_root_id)
+    return _compile_node_tree(
+        nodes_by_num_id, incoming_audio, target_root_id, globals_params, extra,
+        _resolve_meta, _resolve_modifiers, lead_key_override=lead_key_override,
+    )
 
 
 VALID_REROLL_SCOPES = frozenset({"none", "global", "pools", "patterns"})
@@ -1860,10 +2032,14 @@ def compile_any_to_audio_node_model(
     bars: Optional[float] = None,
     seed: Optional[Union[str, float, int]] = None,
     reroll: str = "none",
+    resolved_playlists_out: Optional[List[Dict[str, Any]]] = None,
 ) -> AudioNodeModel:
-    """Universal compiler: inspects format, applies pre-compile overrides, and produces canonical AudioNodeModel."""
+    """Universal compiler: inspects format, resolves live playlists, applies pre-compile overrides, and produces canonical AudioNodeModel."""
+    resolved_source, resolved_playlists = resolve_graph_playlist_sources(data)
+    if resolved_playlists_out is not None:
+        resolved_playlists_out.extend(resolved_playlists)
     effective_data = apply_graph_overrides(
-        data,
+        resolved_source,
         bpm=bpm,
         key=key,
         bars=bars,
@@ -1876,6 +2052,7 @@ def compile_any_to_audio_node_model(
             effective_data,
             root_id=isolate_target,
             lead_key_override=key_override,
+            _playlists_resolved=True,
         )
     elif "graph" in effective_data and "nodes" in effective_data.get("graph", {}):
         num_target = int(isolate_target) if isolate_target and isolate_target.isdigit() else None
@@ -1883,6 +2060,7 @@ def compile_any_to_audio_node_model(
             effective_data,
             root_num_id=num_target,
             lead_key_override=key_override,
+            _playlists_resolved=True,
         )
     elif "node_name" in effective_data and ("children" in effective_data or "node_type" in effective_data):
         model = AudioNodeModel(**effective_data)

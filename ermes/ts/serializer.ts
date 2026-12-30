@@ -159,7 +159,6 @@ export function serializeNodeSubtree(
 
         const target_bpm = isTargetGlobal ? undefined : resolvedBpm;
         const bpm = resolvedBpm;
-        const key = nodeObj?.properties?.key ?? data?.key ?? assignedModifier?.properties?.output_key ?? "";
         const start_beat = data?.start_beat || nodeObj?.properties?.start_beat || 0;
         const mix_mode = data?.mix_mode || nodeObj?.properties?.mix_mode || "sum";
 
@@ -172,6 +171,10 @@ export function serializeNodeSubtree(
             : nodeObj?.type === "Audio/VoiceIsolator" ? "voice_isolator"
             : "track"
         );
+        const rawNodeKey = String(nodeObj?.properties?.key ?? data?.key ?? assignedModifier?.properties?.output_key ?? "").trim();
+        const key = (rawNodeKey === "" && nodeType !== "sample" && (nodeId === rootNodeId || nodeObj?.properties?.role === "master" || data?.role === "master"))
+            ? String(globalParameters?.key ?? "").trim()
+            : rawNodeKey;
 
         const sequence = nodeObj?.properties?.sequence ?? data?.sequence ?? (nodeType === "sequence" ? [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0] : undefined);
         const rawStepParameters = nodeObj?.properties?.step_parameters ?? data?.step_parameters;
@@ -221,6 +224,7 @@ export function serializeNodeSubtree(
         const section_quant_anchor = nodeObj?.properties?.section_quant_anchor ?? data?.section_quant_anchor ?? (nodeType === "arrangement" ? ["start"] : undefined);
 
         const poolProperties = assignedModifier?.properties;
+        const poolSource = poolProperties?.source ?? nodeObj?.properties?.source ?? data?.source;
         const selected_items = (Array.isArray(poolProperties?.selected_items) && poolProperties.selected_items.length > 0)
             ? poolProperties.selected_items
             : (Array.isArray(nodeObj?.properties?.selected_items) && nodeObj.properties.selected_items.length > 0
@@ -582,6 +586,7 @@ export function serializeNodeSubtree(
             step_slots: step_slots,
             cycle_seeds: cycle_seeds,
             section_slots: section_slots,
+            source: poolSource || undefined,
             selected_items: selected_items,
             playbackMode: playbackMode,
             seed: seed,

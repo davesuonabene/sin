@@ -448,3 +448,54 @@ class TestGaiaMediaEditor(GaiaTestCase):
         self.assertGreater(payload["duration_seconds"], 90.0)
         self.assertGreater(len(payload["peaks"]), 0)
         self.assertEqual(len(payload["peaks"][0]), 2)
+
+    def test_waveform_ranged_query_over_30s_uses_peak_pyramid_cache(self):
+        sr = 8000
+        long_path = self.temp_path / "ranged_40s.wav"
+        t = np.linspace(0, 40.0, sr * 40, endpoint=False, dtype=np.float32)
+        sf.write(str(long_path), (0.35 * np.sin(2.0 * np.pi * 220.0 * t)).astype(np.float32), sr)
+        with patch.object(
+            media_editor.GLOBAL_PEAK_PYRAMID_CACHE,
+            "scan_quick_overview",
+            wraps=media_editor.GLOBAL_PEAK_PYRAMID_CACHE.scan_quick_overview,
+        ) as spy:
+            wf = media_editor.waveform_for_path(long_path, resolution=400, start_frame=sr * 2, end_frame=sr * 38)
+            spy.assert_called_once()
+        self.assertEqual(wf["start_frame"], sr * 2)
+        self.assertEqual(wf["end_frame"], sr * 38)
+        self.assertGreater(len(wf["peaks"]), 0)
+        self.assertEqual(len(wf["peaks"][0]), 2)
+
+    def test_ram_preview_store_replaces_same_item_and_caps_entries(self):
+        from gaia.routers import media_edits
+
+        media_edits.RAM_PREVIEW_STORE.clear()
+        self.addCleanup(media_edits.RAM_PREVIEW_STORE.clear)
+        sr = 8000
+        vault_dir = vaults.vault_store(self.vault)
+        vault_dir.mkdir(parents=True, exist_ok=True)
+        wav_path = vault_dir / "prev_cap.wav"
+        sf.write(str(wav_path), np.zeros(sr // 2, dtype=np.float32), sr)
+        sample = crud.create_item(
+            self.db,
+            schemas.SampleItemCreate(absolute_path=str(wav_path.resolve()), vault_id=self.vault.id, type="sample"),
+        )
+        # Repeat renders for the same item replace the previous entry
+        media_edits.render_item_preview(sample.id, media_edits.PreviewRenderRequest(), self.db)
+        first_keys = list(media_edits.RAM_PREVIEW_STORE.keys())
+        media_edits.render_item_preview(sample.id, media_edits.PreviewRenderRequest(), self.db)
+        second_keys = list(media_edits.RAM_PREVIEW_STORE.keys())
+        self.assertEqual(len(first_keys), 1)
+        self.assertEqual(len(second_keys), 1)
+        self.assertNotEqual(first_keys[0], second_keys[0])
+
+        # Enforce global entry cap
+        for i in range(media_edits._MAX_RAM_PREVIEWS + 5):
+            other_wav = vault_dir / f"prev_cap_{i}.wav"
+            sf.write(str(other_wav), np.zeros(sr // 4, dtype=np.float32), sr)
+            other = crud.create_item(
+                self.db,
+                schemas.SampleItemCreate(absolute_path=str(other_wav.resolve()), vault_id=self.vault.id, type="sample"),
+            )
+            media_edits.render_item_preview(other.id, media_edits.PreviewRenderRequest(), self.db)
+        self.assertLessEqual(len(media_edits.RAM_PREVIEW_STORE), media_edits._MAX_RAM_PREVIEWS)

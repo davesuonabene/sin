@@ -189,7 +189,6 @@ def save_project_session(
         editor_session=new_envelope,
         history=merged_history,
     )
-    portable_vaults.sync_after_mutation(db, item.vault_id)
     return {
         "status": "saved",
         "project_id": item.id,

@@ -1296,3 +1296,26 @@ test('SequenceNode.getResolvedStepSlots delegates to resolveStepSlots for Cycle,
     assert.equal(compiledSeq.total_bars, 2);
     assert.equal(compiledSeq.wrapper_bars, 2);
 });
+
+test('serializeNodeSubtree populates master root key from global_parameters without clobbering sample key', () => {
+    const sample = new SampleNode();
+    sample.id = 1;
+    sample.properties.key = 'Am';
+    sample.properties.filepath = 'lead.wav';
+
+    const master = new TrackNode();
+    master.id = 2;
+    master.properties.role = 'master';
+    master.properties.key = '';
+    master.inputs = [{ name: 'Input', type: 'audio', link: 1 }];
+
+    const mockGraph = {
+        _nodes: [sample, master],
+        links: { 1: { id: 1, origin_id: 1, target_id: 2 } },
+        extra: { global_parameters: { bpm: 120, total_bars: 4, key: 'Dm' } },
+        getNodeById: (id: number) => (id === 1 ? sample : id === 2 ? master : null),
+    };
+    const compiled = serializeNodeSubtree(mockGraph, 2);
+    assert.equal(compiled.key, 'Dm');
+    assert.equal(compiled.children[0].key, 'Am');
+});

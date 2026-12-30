@@ -565,6 +565,102 @@ function notifyArrangementSourceChanged(ownerNode: any): void {
     }));
 }
 
+/**
+ * Hydrate a playlist-backed pool node's `properties.selected_items` directly from GAIA
+ * preserving exact server order (`position ASC, id ASC`). No-op for static pools.
+ * Stores transient error/timestamp on the node instance (`_playlistError`, `_playlistUpdatedAt`)
+ * so canonical JSON stays clean while UI displays deleted/missing/empty states visibly.
+ */
+export async function hydratePlaylistPoolSource(
+    modifierNode: any,
+    fetcher?: (playlistId: number) => Promise<any>
+): Promise<any[] | null> {
+    const source = modifierNode?.properties?.source;
+    if (!source || typeof source !== 'object' || source.type !== 'playlist') {
+        return null;
+    }
+    const plId = Number(source.id);
+    if (!Number.isInteger(plId) || plId <= 0) {
+        const msg = `Invalid playlist source id: ${String(source.id)}`;
+        modifierNode._playlistError = msg;
+        modifierNode._playlistUpdatedAt = null;
+        throw new Error(msg);
+    }
+
+    const resolveDetail = fetcher
+        || (typeof window !== 'undefined' && typeof (window as any).fetchGaiaPlaylistDetail === 'function'
+            ? (window as any).fetchGaiaPlaylistDetail
+            : async (id: number) => {
+                const resp = await fetch(`http://127.0.0.1:8001/playlists/${encodeURIComponent(String(id))}`);
+                if (!resp.ok) {
+                    const body = await resp.json().catch(() => ({}));
+                    const err: any = new Error(body?.detail || `Playlist #${id} unavailable (${resp.status})`);
+                    err.status = resp.status;
+                    throw err;
+                }
+                return resp.json();
+            });
+
+    let detail: any;
+    try {
+        detail = await resolveDetail(plId);
+    } catch (err: any) {
+        const msg = err?.status === 404
+            ? `Playlist #${plId}${source.name ? ` ("${source.name}")` : ''} was deleted or not found in GAIA.`
+            : (err instanceof Error ? err.message : `Failed to load playlist #${plId} from GAIA.`);
+        modifierNode._playlistError = msg;
+        modifierNode._playlistUpdatedAt = null;
+        throw new Error(msg);
+    }
+
+    const rawItems = Array.isArray(detail?.items) ? detail.items : [];
+    if (rawItems.length === 0) {
+        const label = detail?.name || source.name || `#${plId}`;
+        const msg = `Playlist "${label}" (#${plId}) is empty.`;
+        modifierNode._playlistError = msg;
+        modifierNode._playlistUpdatedAt = detail?.updated_at ?? null;
+        throw new Error(msg);
+    }
+
+    const mapped = rawItems
+        .filter((raw: any) => raw && typeof raw === 'object' && raw.id != null)
+        .map((raw: any) => {
+            const filepath = String(raw.absolute_path || raw.filepath || '').trim();
+            const baseName = filepath ? (filepath.split(/[\\/]/).pop() || filepath) : '';
+            const cleanKey = raw.key != null && !['none', 'unknown', ''].includes(String(raw.key).trim().toLowerCase())
+                ? String(raw.key).trim()
+                : null;
+            return {
+                id: Number(raw.id),
+                ...(filepath ? { absolute_path: filepath, filepath } : {}),
+                name: baseName || raw.title || raw.name || `Item ${raw.id}`,
+                type: raw.type || 'audio',
+                key: cleanKey,
+                bpm: raw.bpm ?? null,
+                original_bpm: raw.bpm ?? null,
+                duration_seconds: raw.duration_seconds ?? null,
+                vault_id: raw.vault_id ?? null,
+                collection_id: raw.parent_id ?? raw.collection_id ?? null,
+                source: 'gaia',
+            };
+        });
+
+    if (mapped.length === 0) {
+        const msg = `Playlist #${plId} contains no valid items.`;
+        modifierNode._playlistError = msg;
+        modifierNode._playlistUpdatedAt = detail?.updated_at ?? null;
+        throw new Error(msg);
+    }
+
+    modifierNode.properties.selected_items = mapped;
+    if (typeof detail?.name === 'string' && detail.name.trim()) {
+        source.name = detail.name;
+    }
+    modifierNode._playlistError = null;
+    modifierNode._playlistUpdatedAt = detail?.updated_at ?? null;
+    return mapped;
+}
+
 export async function resolveAssetFilterNode(
     modifierNode: any,
     ownerNode?: any,
@@ -584,6 +680,7 @@ export async function resolveAssetFilterNode(
     const findLibraryFile = typeof window !== 'undefined' ? (window as any).findLibraryFile : undefined;
     const findLibraryFileForPoolLocator = typeof window !== 'undefined' ? (window as any).findLibraryFileForPoolLocator : undefined;
     const resolveLibraryAssets = typeof window !== 'undefined' ? (window as any).resolveLibraryAssets : undefined;
+    await hydratePlaylistPoolSource(modifierNode);
     const rawPoolItems = modifierNode.properties.selected_items || [];
     const gaiaPoolItems = rawPoolItems.filter((item: any) => !isExternalPoolItem(item) && !isInlinePoolItem(item));
     let libraryFiles = resolvedLibraryFiles || (

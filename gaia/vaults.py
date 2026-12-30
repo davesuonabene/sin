@@ -1441,56 +1441,59 @@ def migrate_to_1to1_physical_vaults(db: Session) -> dict[str, int]:
             .filter(models.ProjectItem.vault_id == vault.id)
             .all()
         )
-        for proj in vault_projects:
-            proj_dir = Path(os.path.normpath(proj.absolute_path))
-            # Check if any sibling FolderItem in the same vault has files/edit/current.json matching proj.id
+        folder_by_legacy_proj_id: dict[int, models.FolderItem] = {}
+        if vault_projects:
             sibling_folders = (
                 db.query(models.FolderItem)
                 .filter(
                     models.FolderItem.vault_id == vault.id,
                     models.FolderItem.type == "folder",
-                    models.FolderItem.id != proj.id,
                 )
                 .all()
             )
             for sib in sibling_folders:
-                sib_dir = Path(os.path.normpath(sib.absolute_path))
-                current_json = sib_dir / "files" / "edit" / "current.json"
+                current_json = Path(os.path.normpath(sib.absolute_path)) / "files" / "edit" / "current.json"
                 if not current_json.is_file():
                     continue
                 try:
                     data = json.loads(current_json.read_text(encoding="utf-8"))
                 except Exception:
                     continue
-                if isinstance(data, dict) and data.get("project_id") == proj.id:
-                    # Re-parent all children of duplicate FolderItem to the ProjectItem
-                    from . import crud
-                    for child in db.query(models.Item).filter(models.Item.parent_id == sib.id).all():
-                        child.parent_id = proj.id
-                        stats["items_reparented"] += 1
-                    crud.cleanup_item_dependents(db, [sib.id], clear_references=True)
-                    db.delete(sib)
-                    db.flush()
-                    proj.absolute_path = str(sib_dir)
-                    proj.title = sib.title or sib_dir.name
-                    proj.source_path = str(sib_dir)
-                    meta = json.loads(proj.metadata_json or "{}")
-                    if isinstance(meta, dict):
-                        meta["title"] = proj.title
-                        meta["source_path"] = str(sib_dir)
-                        proj.metadata_json = json.dumps(meta)
-                    db.commit()
-                    # Clean up ghost old project dir if it only contained project.json and empty dirs
-                    if proj_dir.is_dir() and _path_key(proj_dir) != _path_key(sib_dir):
-                        ghost_files = [fn for _r, _ds, fns in os.walk(proj_dir) for fn in fns]
-                        if all(fn.lower() == "project.json" for fn in ghost_files):
-                            paths.safe_rmtree(proj_dir)
-                    try:
-                        from . import project_service
-                        project_service.sync_project_manifest(db, proj.id)
-                    except Exception:
-                        pass
-                    break
+                if isinstance(data, dict) and isinstance(data.get("project_id"), int):
+                    folder_by_legacy_proj_id.setdefault(data["project_id"], sib)
+        for proj in vault_projects:
+            proj_dir = Path(os.path.normpath(proj.absolute_path))
+            sib = folder_by_legacy_proj_id.get(proj.id)
+            if sib is None or sib.id == proj.id:
+                continue
+            sib_dir = Path(os.path.normpath(sib.absolute_path))
+            # Re-parent all children of duplicate FolderItem to the ProjectItem
+            from . import crud
+            for child in db.query(models.Item).filter(models.Item.parent_id == sib.id).all():
+                child.parent_id = proj.id
+                stats["items_reparented"] += 1
+            crud.cleanup_item_dependents(db, [sib.id], clear_references=True)
+            db.delete(sib)
+            db.flush()
+            proj.absolute_path = str(sib_dir)
+            proj.title = sib.title or sib_dir.name
+            proj.source_path = str(sib_dir)
+            meta = json.loads(proj.metadata_json or "{}")
+            if isinstance(meta, dict):
+                meta["title"] = proj.title
+                meta["source_path"] = str(sib_dir)
+                proj.metadata_json = json.dumps(meta)
+            db.commit()
+            # Clean up ghost old project dir if it only contained project.json and empty dirs
+            if proj_dir.is_dir() and _path_key(proj_dir) != _path_key(sib_dir):
+                ghost_files = [fn for _r, _ds, fns in os.walk(proj_dir) for fn in fns]
+                if all(fn.lower() == "project.json" for fn in ghost_files):
+                    paths.safe_rmtree(proj_dir)
+            try:
+                from . import project_service
+                project_service.sync_project_manifest(db, proj.id)
+            except Exception:
+                pass
 
         # Fast check: if no legacy types/files were converted and no unparented subfolder/external items exist,
         # skip scanning all vault items on every startup.

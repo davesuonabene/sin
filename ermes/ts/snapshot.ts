@@ -446,6 +446,33 @@ export function listSnapshotDeltas(
     return entries;
 }
 
+export function collectPlaylistSnapshotMeta(
+    graph: Record<string, any> | null | undefined
+): Record<string, { playlist_id: number; playlist_name?: string; item_ids: Array<string | number>; updated_at?: string }> {
+    const out: Record<string, { playlist_id: number; playlist_name?: string; item_ids: Array<string | number>; updated_at?: string }> = {};
+    if (!graph || typeof graph !== 'object') return out;
+    const nodes = graph.format === 'sin-graph'
+        ? (Array.isArray(graph.nodes) ? graph.nodes : [])
+        : (Array.isArray(graph.graph?.nodes) ? graph.graph.nodes : []);
+    for (const node of nodes) {
+        if (!node || typeof node !== 'object') continue;
+        const props = node.properties && typeof node.properties === 'object' ? node.properties : {};
+        const src = props.source;
+        if (!src || typeof src !== 'object' || src.type !== 'playlist' || src.id == null) continue;
+        const nodeKey = String(props.canonical_id ?? node.id ?? '');
+        if (!nodeKey) continue;
+        const items = Array.isArray(props.selected_items) ? props.selected_items : [];
+        const entry: { playlist_id: number; playlist_name?: string; item_ids: Array<string | number>; updated_at?: string } = {
+            playlist_id: Number(src.id),
+            playlist_name: src.name,
+            item_ids: items.filter((it: any) => it && typeof it === 'object' && it.id != null).map((it: any) => it.id),
+        };
+        if (props.updated_at != null) entry.updated_at = String(props.updated_at);
+        out[nodeKey] = entry;
+    }
+    return out;
+}
+
 export function diffSnapshot(
     baseGraph: Record<string, any>,
     modifiedGraph: Record<string, any>,
@@ -507,6 +534,12 @@ export function diffSnapshot(
         }
     }
 
+    const finalMeta: Record<string, any> = meta ? { ...meta } : {};
+    if (!('playlists' in finalMeta)) {
+        const plMeta = collectPlaylistSnapshotMeta(modifiedGraph);
+        if (Object.keys(plMeta).length > 0) finalMeta.playlists = plMeta;
+    }
+
     return {
         format: SNAPSHOT_FORMAT,
         version: SNAPSHOT_VERSION,
@@ -514,7 +547,7 @@ export function diffSnapshot(
         label: label || snapshotId,
         root: root || modifiedGraph.output || 'master',
         overrides,
-        meta: meta || {},
+        meta: finalMeta,
     };
 }
 

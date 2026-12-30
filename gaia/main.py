@@ -20,6 +20,26 @@ static_path = os.path.join(os.path.dirname(__file__), "static")
 packages_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "packages")
 
 
+def _run_once_migration(marker_key: str, fn, *, db: Session | None = None) -> None:
+    from sqlalchemy import text
+
+    if db is not None:
+        db.execute(text("CREATE TABLE IF NOT EXISTS library_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)"))
+        if db.execute(text("SELECT 1 FROM library_meta WHERE key = :k"), {"k": marker_key}).fetchone():
+            return
+        fn()
+        db.execute(text("INSERT OR REPLACE INTO library_meta (key, value) VALUES (:k, '1')"), {"k": marker_key})
+        db.commit()
+        return
+    with database.engine.begin() as conn:
+        conn.execute(text("CREATE TABLE IF NOT EXISTS library_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)"))
+        if conn.execute(text("SELECT 1 FROM library_meta WHERE key = :k"), {"k": marker_key}).fetchone():
+            return
+    fn()
+    with database.engine.begin() as conn:
+        conn.execute(text("INSERT OR REPLACE INTO library_meta (key, value) VALUES (:k, '1')"), {"k": marker_key})
+
+
 def initialize_gaia(*, force: bool = False) -> bool:
     """Run GAIA's ordered DB migrations, vault sync, and staging cleanup once per database."""
     load_sin_env()
@@ -32,12 +52,12 @@ def initialize_gaia(*, force: bool = False) -> bool:
         os.makedirs(packages_path, exist_ok=True)
 
         # Migrate the removed SamplePack subtype before ORM mappings query legacy rows.
-        database.migrate_sample_pack_profiles()
-        database.migrate_project_links()
+        _run_once_migration("migration:sample_pack_profiles_v1", database.migrate_sample_pack_profiles)
+        _run_once_migration("migration:project_links_v1", database.migrate_project_links)
         models.Base.metadata.create_all(bind=database.engine)
         database.migrate_vault_locations()
         database.migrate_portable_vaults()
-        database.migrate_item_residency()
+        _run_once_migration("migration:item_residency_v1", database.migrate_item_residency)
         database.migrate_project_engines()
         database.migrate_track_loudness()
         database.migrate_item_rating()
@@ -52,8 +72,8 @@ def initialize_gaia(*, force: bool = False) -> bool:
             vaults.ensure_default_vault(db)
             profiles.ensure_builtin_profile_bundles()
             ensure_default_irs()
-            project_manifest.migrate_v1_project_layouts(db)
-            vaults.migrate_to_1to1_physical_vaults(db)
+            _run_once_migration("migration:v1_project_layouts_v1", lambda: project_manifest.migrate_v1_project_layouts(db), db=db)
+            _run_once_migration("migration:1to1_physical_vaults_v1", lambda: vaults.migrate_to_1to1_physical_vaults(db), db=db)
             portable_vaults.startup_sync_portable_vaults(db)
         import_jobs.cleanup_stale_staging()
         import_jobs.cleanup_abandoned_import_rows()

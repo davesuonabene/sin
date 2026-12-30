@@ -635,6 +635,22 @@ class TestSinCli(unittest.TestCase):
             self.assertNotEqual(r_bad_reroll.exit_code, 0)
             self.assertIn("invalid --reroll", r_bad_reroll.output.lower())
 
+    def test_haze_and_switch_fixtures_dry_run_key_and_operators(self):
+        cases = [
+            (PROJECT_ROOT / "saves" / "HAZE.json", "Dm"),
+            (PROJECT_ROOT / "saves" / "SWITCH.json", "F#m"),
+        ]
+        for fixture_path, expected_key in cases:
+            if not fixture_path.is_file():
+                continue
+            with self.subTest(fixture=fixture_path.name):
+                res = self.runner.invoke(app, ["render", str(fixture_path), "--dry-run", "--json"])
+                self.assertEqual(res.exit_code, 0, res.output)
+                payload = json.loads(res.stdout)
+                self.assertEqual(payload["key"], expected_key)
+                self.assertGreater(payload["field_operators_count"], 0)
+                self.assertGreater(payload["pool_queries_count"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

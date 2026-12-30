@@ -667,6 +667,7 @@ def restore_trash_entry(
     existing_playlist_ids = {r[0] for r in db.query(models.Playlist.id).all()}
 
     try:
+        restored_playlist_ids: set[int] = set()
         for idx, node in enumerate(nodes):
             old_id = int(node["old_id"])
             old_parent = node.get("old_parent_id")
@@ -705,6 +706,12 @@ def restore_trash_entry(
                 pid = int(pl["playlist_id"])
                 if pid in existing_playlist_ids:
                     db.add(models.PlaylistItem(playlist_id=pid, item_id=new_item.id, position=int(pl.get("position", 0))))
+                    restored_playlist_ids.add(pid)
+
+        if restored_playlist_ids:
+            db.flush()
+            for pid in sorted(restored_playlist_ids):
+                crud.normalize_playlist_positions(db, pid, touch_updated_at=True, commit=False)
 
         if tag_assignments:
             crud.set_items_tags(db, tag_assignments, flush=True)

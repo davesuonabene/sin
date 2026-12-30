@@ -281,16 +281,26 @@ def export_portable_vault_manifest(
     ).resolve()
     _ensure_vault_identity_fields(vault, store)
 
-    items = (
-        db.query(models.Item)
-        .options(
-            selectin_polymorphic(models.Item, crud.ITEM_POLYMORPHIC_TYPES),
-            selectinload(models.Item.tags),
-        )
+    all_ids = [
+        r[0]
+        for r in db.query(models.Item.id)
         .filter(models.Item.vault_id == vault.id)
         .order_by(models.Item.id.asc())
         .all()
-    )
+    ]
+    items: list[models.Item] = []
+    for offset in range(0, len(all_ids), 900):
+        batch = all_ids[offset : offset + 900]
+        items.extend(
+            db.query(models.Item)
+            .options(
+                selectin_polymorphic(models.Item, crud.ITEM_POLYMORPHIC_TYPES),
+                selectinload(models.Item.tags),
+            )
+            .filter(models.Item.id.in_(batch))
+            .order_by(models.Item.id.asc())
+            .all()
+        )
     key_by_id: dict[int, str] = {}
     for it in items:
         key_by_id[it.id] = _item_portable_key(it, store)
@@ -351,12 +361,12 @@ def export_portable_vault_manifest(
             entry["key"] = it.key
         serialized_items.append(entry)
 
-    vault_item_ids = list(key_by_id.keys())
     serialized_refs: list[dict[str, Any]] = []
-    if vault_item_ids:
+    if key_by_id:
         refs = (
             db.query(models.ItemReference)
-            .filter(models.ItemReference.context_id.in_(vault_item_ids))
+            .join(models.Item, models.ItemReference.context_id == models.Item.id)
+            .filter(models.Item.vault_id == vault.id)
             .order_by(models.ItemReference.id.asc())
             .all()
         )
@@ -444,6 +454,7 @@ def _clear_vault_local_rows(db: Session, vault_id: int) -> None:
     if vault_item_ids:
         from sqlalchemy import or_
 
+        affected_playlist_ids: set[int] = set()
         for offset in range(0, len(vault_item_ids), 900):
             batch = vault_item_ids[offset : offset + 900]
             db.query(models.ItemReference).filter(
@@ -454,10 +465,21 @@ def _clear_vault_local_rows(db: Session, vault_id: int) -> None:
                 )
             ).delete(synchronize_session=False)
             db.execute(models.item_tags.delete().where(models.item_tags.c.item_id.in_(batch)))
+            affected_playlist_ids.update(
+                int(row[0])
+                for row in db.query(models.PlaylistItem.playlist_id)
+                .filter(models.PlaylistItem.item_id.in_(batch))
+                .distinct()
+                .all()
+            )
             db.query(models.PlaylistItem).filter(models.PlaylistItem.item_id.in_(batch)).delete(synchronize_session=False)
             db.query(models.VaultImportLog).filter(models.VaultImportLog.item_id.in_(batch)).update(
                 {models.VaultImportLog.item_id: None}, synchronize_session=False
             )
+        if affected_playlist_ids:
+            db.flush()
+            for pid in sorted(affected_playlist_ids):
+                crud.normalize_playlist_positions(db, pid, touch_updated_at=True, commit=False)
 
     db.query(models.VaultImportLog).filter(models.VaultImportLog.vault_id == vault_id).delete(synchronize_session=False)
     db.query(models.VaultMirror).filter(models.VaultMirror.vault_id == vault_id).delete(synchronize_session=False)

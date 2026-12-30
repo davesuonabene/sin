@@ -1,0 +1,152 @@
+{
+  "description": "Shared canonical playlist ordering & seed permutation parity fixture for Python and TS.",
+  "node_id": 17,
+  "db_rows_unsorted": [
+    {
+      "id": 112,
+      "position": 1,
+      "name": "kick_l.wav"
+    },
+    {
+      "id": 105,
+      "position": 0,
+      "name": "kick_e.wav"
+    },
+    {
+      "id": 120,
+      "position": 2,
+      "name": "kick_t.wav"
+    },
+    {
+      "id": 101,
+      "position": 0,
+      "name": "kick_a.wav"
+    },
+    {
+      "id": 109,
+      "position": 1,
+      "name": "kick_i.wav"
+    }
+  ],
+  "canonical_items": [
+    {
+      "id": 101,
+      "name": "kick_a.wav",
+      "filepath": "/tmp/kick_a.wav",
+      "position": 0
+    },
+    {
+      "id": 105,
+      "name": "kick_e.wav",
+      "filepath": "/tmp/kick_e.wav",
+      "position": 0
+    },
+    {
+      "id": 109,
+      "name": "kick_i.wav",
+      "filepath": "/tmp/kick_i.wav",
+      "position": 1
+    },
+    {
+      "id": 112,
+      "name": "kick_l.wav",
+      "filepath": "/tmp/kick_l.wav",
+      "position": 1
+    },
+    {
+      "id": 120,
+      "name": "kick_t.wav",
+      "filepath": "/tmp/kick_t.wav",
+      "position": 2
+    }
+  ],
+  "seeds": [
+    0,
+    1,
+    7,
+    42,
+    1337
+  ],
+  "expected": {
+    "0": {
+      "order": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "ids": [
+        101,
+        105,
+        109,
+        112,
+        120
+      ]
+    },
+    "1": {
+      "order": [
+        4,
+        2,
+        3,
+        1,
+        0
+      ],
+      "ids": [
+        120,
+        109,
+        112,
+        105,
+        101
+      ]
+    },
+    "7": {
+      "order": [
+        0,
+        1,
+        3,
+        4,
+        2
+      ],
+      "ids": [
+        101,
+        105,
+        112,
+        120,
+        109
+      ]
+    },
+    "42": {
+      "order": [
+        2,
+        0,
+        1,
+        3,
+        4
+      ],
+      "ids": [
+        109,
+        101,
+        105,
+        112,
+        120
+      ]
+    },
+    "1337": {
+      "order": [
+        4,
+        0,
+        2,
+        3,
+        1
+      ],
+      "ids": [
+        120,
+        101,
+        109,
+        112,
+        105
+      ]
+    }
+  }
+}

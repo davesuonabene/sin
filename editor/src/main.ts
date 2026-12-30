@@ -53,11 +53,11 @@ import { readProgressivePreviewStream } from './network/previewStreamReader';
 import { appendServerRuntimeLog, installFetchLogging, loggedTask, runtimeLog, updateEngineTelemetry } from './runtimeLog';
 import { attachGhostProperties, createGhostNode, detachGhostDependents, getGhostSource, isGhostNode, syncGhostTrackData } from './ghosts';
 import { installSeparatedNodeClipboard } from './nodeClipboard';
-import { clearLibraryCache, fetchLibrary, findLibraryFile, findLibraryFileById, findLibraryFileForPoolLocator, refreshLibraryAssetSnapshot, resolveLibraryAssets, type LibraryFile } from './api';
+import { clearLibraryCache, fetchGaiaPlaylistDetail, fetchLibrary, findLibraryFile, findLibraryFileById, findLibraryFileForPoolLocator, refreshLibraryAssetSnapshot, resolveLibraryAssets, type LibraryFile } from './api';
 import { resolveDroppedAnyItems } from './ui/dragPayload';
 import { deduplicatePoolItemName, getPoolItemCallName, getPoolItemIdentityKey, isExternalPoolItem, isInlinePoolItem } from '../../ermes/ts/slotLanguage';
 import { serializeNodeSubtree } from '../../ermes/ts/serializer';
-import { advanceAssetPoolSeed, normalizeAssetRefreshMode, populateOwnerSlotsFromPool, resolveAssetFilterNode, resolveAssignedAssetFilters } from '../../ermes/ts/assetResolver';
+import { advanceAssetPoolSeed, hydratePlaylistPoolSource, normalizeAssetRefreshMode, populateOwnerSlotsFromPool, resolveAssetFilterNode, resolveAssignedAssetFilters } from '../../ermes/ts/assetResolver';
 import {
     getGlobalSeed,
     setGlobalSeed,
@@ -1686,6 +1686,14 @@ async function syncGraphSampleMetadataFromLibrary(
             || node?.properties?.node_type === 'asset_filter'
             || node?.properties?.output_type === 'asset_path';
         if (isAssetPool) {
+            if (node.properties?.source?.type === 'playlist') {
+                try {
+                    await hydratePlaylistPoolSource(node);
+                } catch (err) {
+                    const msg = err instanceof Error ? err.message : String(err);
+                    runtimeLog(`Playlist pool hydration failed for node ${node.id}: ${msg}`, 'warning');
+                }
+            }
             const items = Array.isArray(node.properties?.selected_items) ? node.properties.selected_items : [];
             const needsHydration = items.some((item: any) => !item?.filepath && !item?.absolute_path);
             if (includeDynamicAssets || needsHydration) references.push(...items);
@@ -3965,6 +3973,7 @@ const trackNodes = new Map<number, TrackNodeData>();
 (window as any).trackNodes = trackNodes;
 (window as any).fetchLibrary = fetchLibrary;
 (window as any).resolveLibraryAssets = resolveLibraryAssets;
+(window as any).fetchGaiaPlaylistDetail = fetchGaiaPlaylistDetail;
 (window as any).runtimeLog = runtimeLog;
 (window as any).findLibraryFile = findLibraryFile;
 (window as any).findLibraryFileById = findLibraryFileById;

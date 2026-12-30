@@ -368,6 +368,72 @@ def is_calculated_pool_query(expr: Any, pool_items: Optional[List[Any]] = None) 
     return is_field_operator_expression(raw, pool_items)
 
 
+def validate_field_operator_expression(expr: Any, kind: str = "numeric") -> Optional[str]:
+    """Validate a Field Operator expression string; returns an error message or None when valid."""
+    if not isinstance(expr, str) or not expr.strip():
+        return "Field Operator expression must be a non-empty string."
+    raw = expr.strip()
+    if kind == "pool" and is_single_asset_filename_literal(raw):
+        return None
+
+    lexemes = lex_field_operator(raw)
+
+    stack: List[List[Any]] = []
+    leaf_count = 0
+    for tok in lexemes:
+        if not tok:
+            continue
+        if tok in ("[", "<"):
+            if stack:
+                stack[-1][1] += 1
+            stack.append([tok, 0])
+            continue
+        if tok in ("]", ">"):
+            if not stack:
+                return f"Unmatched closing bracket '{tok}' in Field Operator '{raw}'."
+            opener, count = stack.pop()
+            expected = "]" if opener == "[" else ">"
+            if tok != expected:
+                return f"Mismatched bracket '{opener}...{tok}' in Field Operator '{raw}' (expected '{expected}')."
+            if count == 0:
+                return f"Empty bracket group '{opener}{tok}' in Field Operator '{raw}'."
+            continue
+
+        if stack:
+            stack[-1][1] += 1
+        leaf_count += 1
+        if kind == "numeric":
+            if not is_random_token(tok) and is_range_operator_token(tok) is None:
+                try:
+                    num = float(tok)
+                    if not math.isfinite(num):
+                        raise ValueError("non-finite")
+                except (ValueError, TypeError):
+                    return (
+                        f"Invalid numeric token '{tok}' in Field Operator '{raw}'. "
+                        "Hint: use finite numbers, 'rand'/'random', 'min..max', or 'rand(min, max)'."
+                    )
+        elif kind == "slot":
+            if (
+                not is_default_slot_token(tok)
+                and not is_pool_index_token(tok)
+                and not is_random_token(tok)
+                and is_range_operator_token(tok) is None
+            ):
+                return (
+                    f"Invalid slot token '{tok}' in Field Operator '{raw}'. "
+                    "Hint: use integers, '*', 'rand'/'random', 'min..max', or 'rand(min, max)'."
+                )
+
+    if stack:
+        opener = stack[-1][0]
+        expected = "]" if opener == "[" else ">"
+        return f"Unclosed bracket '{opener}' in Field Operator '{raw}' (missing '{expected}')."
+    if leaf_count == 0:
+        return f"Field Operator '{raw}' contains no tokens."
+    return None
+
+
 def resolve_field_operator_leaf(
     expr: Any,
     trigger_count: Optional[int] = None,

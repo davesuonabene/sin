@@ -927,6 +927,28 @@ class SampleObject(AudioObject):
             )
             if chosen:
                 slot_filepath = chosen.get("absolute_path") or chosen.get("filepath") or slot_filepath
+        if not slot_filepath and self.selected_items:
+            eff_pool_node_id = int(getattr(self, "pool_node_id", None) or self.node_id or 0)
+            chosen = None
+            slot_lib_id = slot_cfg.get("library_item_id")
+            if slot_lib_id is not None:
+                chosen = next(
+                    (it for it in self.selected_items if isinstance(it, dict) and str(it.get("id")) == str(slot_lib_id)),
+                    None,
+                )
+            if chosen is None:
+                chosen = resolve_pool_item_by_query(
+                    self.selected_items,
+                    str(eff_slot),
+                    slot_index=eff_slot,
+                    slot_seed=eff_field_seed,
+                    is_sequential=False,
+                    trigger_count=trigger_idx,
+                    pool_seed=eff_pool_seed,
+                    node_id=eff_pool_node_id,
+                )
+            if chosen:
+                slot_filepath = chosen.get("absolute_path") or chosen.get("filepath") or slot_filepath
         if not slot_filepath:
             return np.zeros(0, dtype=np.float32)
 
@@ -2297,6 +2319,8 @@ class ArrangementObject(AudioObject):
             cell_start = section_start
 
             sec_prob = self.get_section_probability(section_index)
+            if sec_prob <= 0.0:
+                continue
             sec_quant = self.get_section_quant(section_index)
             is_continuous = sec_quant in ("auto", "continuous")
             sec_anchor = self.get_section_quant_anchor(section_index)
@@ -2306,6 +2330,25 @@ class ArrangementObject(AudioObject):
             while cell_start < section_end:
                 child_idx = int(sec_rng() * len(self.children)) if len(self.children) > 1 else 0
                 _, child = self.children[child_idx]
+                known_quant: Optional[int] = None
+                if is_continuous:
+                    has_known_len = (
+                        (hasattr(child, "sequence") and getattr(child, "sequence") is not None and hasattr(child, "step_length"))
+                        or (getattr(child, "total_bars", None) or 0) > 0
+                        or (getattr(child, "length_in_beats", None) or 0) > 0
+                    )
+                    if has_known_len:
+                        known_quant = self.get_section_quant_samples(section_index, child, np.zeros(0), system)
+                elif sec_quant not in ("", "none", "off", "once"):
+                    known_quant = self.get_section_quant_samples(section_index, child, np.zeros(0), system)
+
+                play_roll = sec_rng()
+                if known_quant is not None and play_roll >= sec_prob:
+                    if known_quant <= 0:
+                        break
+                    cell_start += known_quant
+                    continue
+
                 upstream_slots = max(1, len(getattr(child, "slots", None) or [1]))
                 upstream_active = max(0, int(getattr(child, "active_slot", 0) or 0))
                 target_slot = self.get_section_slot(section_index, upstream_slots, upstream_active)
@@ -2315,7 +2358,7 @@ class ArrangementObject(AudioObject):
                 if audio.shape[-1] == 0:
                     break
 
-                quant_samples = self.get_section_quant_samples(section_index, child, audio, system)
+                quant_samples = known_quant if known_quant is not None else self.get_section_quant_samples(section_index, child, audio, system)
                 sample_count = audio.shape[-1]
                 playable_audio = audio
                 if is_continuous:
@@ -2338,7 +2381,7 @@ class ArrangementObject(AudioObject):
 
                 write_start = max(section_start, cell_start, event_start)
                 write_end = min(section_end, cell_end, event_end)
-                if write_start < write_end and sec_rng() < sec_prob:
+                if write_start < write_end and play_roll < sec_prob:
                     source_start = write_start - event_start
                     source_end = source_start + (write_end - write_start)
                     rendered_events.append((

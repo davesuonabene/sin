@@ -7,6 +7,7 @@ the project's channel-first ``(..., frames)`` NumPy layout.
 
 from __future__ import annotations
 
+import functools
 import os
 import shutil
 import sys
@@ -147,10 +148,8 @@ def _from_channel_last(audio_data: np.ndarray, was_multichannel: bool) -> np.nda
     return np.ascontiguousarray(audio)
 
 
-def _find_rubberband_executable() -> Path | None:
-    """Locate the managed executable first, then allow explicit/system installs."""
-
-    configured = os.environ.get("SIN_RUBBERBAND_EXECUTABLE")
+@functools.lru_cache(maxsize=8)
+def _resolve_rubberband_executable(configured: str | None, path_env: str | None) -> Path | None:
     candidates = [
         Path(configured) if configured else None,
         Path(sys.executable).resolve().parent.parent / "tools" / "rubberband" / _executable_name(),
@@ -159,8 +158,13 @@ def _find_rubberband_executable() -> Path | None:
         if candidate is not None and candidate.is_file():
             return candidate
 
-    discovered = shutil.which("rubberband")
+    discovered = shutil.which("rubberband", path=path_env)
     return Path(discovered) if discovered else None
+
+
+def _find_rubberband_executable() -> Path | None:
+    """Locate the managed executable first, then allow explicit/system installs."""
+    return _resolve_rubberband_executable(os.environ.get("SIN_RUBBERBAND_EXECUTABLE"), os.environ.get("PATH"))
 
 
 def _executable_name() -> str:
