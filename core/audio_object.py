@@ -355,7 +355,7 @@ class AudioObject(BaseObject):
         outer_wrapper_idx = int(kwargs.get("wrapper_idx", kwargs.get("global_idx", 0)) or 0)
 
         def _can_render_children_in_parallel() -> bool:
-            if len(self.children) < 2:
+            if len(self.children) < 2 or max_rubberband_workers() <= 1:
                 return False
             seen_objs: set[int] = set()
             seen_node_ids: set[int] = set()
@@ -367,6 +367,8 @@ class AudioObject(BaseObject):
                 local_node_ids: set[int] = set()
                 while stack:
                     cur = stack.pop()
+                    if getattr(cur, "node_type", None) in ("preamp_denoise", "voice_isolator"):
+                        return False
                     oid = id(cur)
                     if oid in local_objs:
                         continue
@@ -1157,33 +1159,36 @@ class SampleObject(AudioObject):
         output_buffer = self.apply_chain(data_to_render, system)
         if system is not None and self.node_id is not None:
             node_key = str(self.node_id)
-            existing_entry = system.manifest.get("nodes", {}).get(node_key)
             is_step_trigger = bool(kwargs.get("_is_step_trigger", False))
-            if is_step_trigger and existing_entry is not None:
-                # Lightweight update inside Sequence hot-loop: only append newly triggered pool filepaths
-                if slot_filepath_str:
-                    pool_paths = existing_entry.setdefault("pool_filepaths", [])
-                    if slot_filepath_str not in pool_paths:
+            extra_meta: Optional[Dict[str, Any]] = None
+            with system._manifest_lock:
+                existing_entry = system.manifest.get("nodes", {}).get(node_key)
+                if is_step_trigger and existing_entry is not None:
+                    # Lightweight update inside Sequence hot-loop: only append newly triggered pool filepaths
+                    if slot_filepath_str:
+                        pool_paths = existing_entry.setdefault("pool_filepaths", [])
+                        if slot_filepath_str not in pool_paths:
+                            pool_paths.append(slot_filepath_str)
+                        if len(pool_paths) > 1 or has_slot_op:
+                            existing_entry["is_pool"] = True
+                            existing_entry["is_dynamic_pool"] = True
+                else:
+                    pool_paths = list((existing_entry or {}).get("pool_filepaths", []))
+                    slot_paths = [str(s.get("filepath")) for s in self.slots if s.get("filepath")]
+                    for sp in slot_paths:
+                        if sp and sp not in pool_paths:
+                            pool_paths.append(sp)
+                    if slot_filepath_str and slot_filepath_str not in pool_paths:
                         pool_paths.append(slot_filepath_str)
+                    active_idx = wrap_slot_index(self.active_slot, max(1, len(self.slots)))
+                    active_slot_path = str(self.slots[active_idx].get("filepath") or "") if active_idx < len(self.slots) else ""
+                    primary_path = (existing_entry or {}).get("filepath") or active_slot_path or slot_filepath_str or (slot_paths[0] if slot_paths else "")
+                    extra_meta = {"filepath": primary_path, "slot": eff_slot}
                     if len(pool_paths) > 1 or has_slot_op:
-                        existing_entry["is_pool"] = True
-                        existing_entry["is_dynamic_pool"] = True
-            else:
-                pool_paths = list((existing_entry or {}).get("pool_filepaths", []))
-                slot_paths = [str(s.get("filepath")) for s in self.slots if s.get("filepath")]
-                for sp in slot_paths:
-                    if sp and sp not in pool_paths:
-                        pool_paths.append(sp)
-                if slot_filepath_str and slot_filepath_str not in pool_paths:
-                    pool_paths.append(slot_filepath_str)
-                active_idx = wrap_slot_index(self.active_slot, max(1, len(self.slots)))
-                active_slot_path = str(self.slots[active_idx].get("filepath") or "") if active_idx < len(self.slots) else ""
-                primary_path = (existing_entry or {}).get("filepath") or active_slot_path or slot_filepath_str or (slot_paths[0] if slot_paths else "")
-                extra_meta: Dict[str, Any] = {"filepath": primary_path, "slot": eff_slot}
-                if len(pool_paths) > 1 or has_slot_op:
-                    extra_meta["pool_filepaths"] = pool_paths
-                    extra_meta["is_pool"] = True
-                    extra_meta["is_dynamic_pool"] = True
+                        extra_meta["pool_filepaths"] = pool_paths
+                        extra_meta["is_pool"] = True
+                        extra_meta["is_dynamic_pool"] = True
+            if extra_meta is not None:
                 system.record_node_stem(
                     self.node_id,
                     "sample",
@@ -1833,7 +1838,7 @@ class SequenceObject(AudioObject):
                 if first_child._transform_cache.get(tkey) is None and get_runtime_cache(tkey) is None:
                     unique_misses[tkey] = job
 
-            if len(unique_misses) > 1:
+            if len(unique_misses) > 1 and max_rubberband_workers() > 1:
                 trace_state = get_active_trace_state()
                 def _run_transform_job(job_item: Tuple[Any, Dict[str, Any]]):
                     tkey_i, job_i = job_item
@@ -2197,11 +2202,12 @@ class ItemPoolObject(AudioObject):
         data_to_render = self._tile_loop_to_bars(data_to_render, system, **kwargs)
         output_buffer = self.apply_chain(data_to_render, system)
         if system is not None and self.node_id is not None:
-            existing_entry = system.manifest.get("nodes", {}).get(str(self.node_id), {})
-            pool_paths = list(existing_entry.get("pool_filepaths", []))
-            if filepath not in pool_paths:
-                pool_paths.append(filepath)
-            first_filepath = existing_entry.get("filepath") or filepath
+            with system._manifest_lock:
+                existing_entry = system.manifest.get("nodes", {}).get(str(self.node_id), {})
+                pool_paths = list(existing_entry.get("pool_filepaths", []))
+                if filepath not in pool_paths:
+                    pool_paths.append(filepath)
+                first_filepath = existing_entry.get("filepath") or filepath
             system.record_node_stem(
                 self.node_id,
                 "sample",
@@ -2449,10 +2455,15 @@ class ArrangementObject(AudioObject):
             cumulative_iter = outer_wrapper_idx * child_cycles_in_arr + iter_idx
 
             evt_key = f"dyn_{cumulative_iter}" if is_dyn else cache_key
-            before_counts = {
-                nid: len(nentry.get("events", []))
-                for nid, nentry in (system.manifest.get("nodes", {}) if system is not None else {}).items()
-            }
+            subtree_ids = c_obj.get_subtree_node_ids() if hasattr(c_obj, "get_subtree_node_ids") else set()
+            before_counts: Dict[str, int] = {}
+            if system is not None and subtree_ids:
+                with system._manifest_lock:
+                    nodes_map = system.manifest.get("nodes", {})
+                    for nid in subtree_ids:
+                        nentry = nodes_map.get(nid)
+                        if nentry is not None:
+                            before_counts[nid] = len(nentry.get("events", []))
             child_kwargs = dict(kwargs)
             child_kwargs["loop"] = False
             child_kwargs["timeline_offset_sec"] = 0.0
@@ -2467,14 +2478,19 @@ class ArrangementObject(AudioObject):
                 audio_out = c_obj.render_slot(slot_idx, system=system, **child_kwargs)
                 cached_slot_audios[cache_key] = audio_out
             observed_channel_shapes.append(audio_out.shape[:-1])
-            if system is not None:
+            if system is not None and subtree_ids:
                 captured = {}
-                for nid, nentry in system.manifest.get("nodes", {}).items():
-                    start_idx = before_counts.get(nid, 0)
-                    evts = nentry.get("events", [])[start_idx:]
-                    if evts:
-                        captured[nid] = [dict(e) for e in evts]
-                        del nentry["events"][start_idx:]
+                with system._manifest_lock:
+                    nodes_map = system.manifest.get("nodes", {})
+                    for nid in subtree_ids:
+                        nentry = nodes_map.get(nid)
+                        if nentry is None:
+                            continue
+                        start_idx = before_counts.get(nid, 0)
+                        evts = nentry.get("events", [])[start_idx:]
+                        if evts:
+                            captured[nid] = [dict(e) for e in evts]
+                            del nentry["events"][start_idx:]
                 child_template_events[evt_key] = captured
             return audio_out, evt_key
 

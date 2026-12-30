@@ -36,17 +36,18 @@ class System:
         self.pending_tiled_cooks: list = []
         self.processor_statuses: dict[str, dict] = {}
         self.manifest: dict = {"nodes": {}}
-        self._manifest_lock = threading.RLock()
+        self._manifest_lock = threading.Lock()
 
     def record_processor_status(self, node_id: str, status: dict) -> None:
         nid = str(node_id)
-        self.processor_statuses[nid] = dict(status)
-        if nid:
-            node_entry = self.manifest["nodes"].setdefault(nid, {
-                "node_id": int(nid) if nid.isdigit() else nid,
-                "events": [],
-            })
-            node_entry["processor_status"] = dict(status)
+        with self._manifest_lock:
+            self.processor_statuses[nid] = dict(status)
+            if nid:
+                node_entry = self.manifest["nodes"].setdefault(nid, {
+                    "node_id": int(nid) if nid.isdigit() else nid,
+                    "events": [],
+                })
+                node_entry["processor_status"] = dict(status)
 
     def record_node_stem(
         self,
@@ -92,8 +93,6 @@ class System:
         base_offset_sec: float = 0.0,
     ) -> dict:
         import copy
-        manifest_nodes = self.manifest.get("nodes", {})
-        node_stems = getattr(self, "_node_stems", {})
         offset = float(base_offset_sec or 0.0)
 
         def _copy_and_normalize_entry(nentry: dict) -> dict:
@@ -111,28 +110,31 @@ class System:
                 copied["events"] = rel_events
             return copied
 
-        if allowed_node_ids is not None:
+        with self._manifest_lock:
+            manifest_nodes = self.manifest.get("nodes", {})
+            node_stems = getattr(self, "_node_stems", {})
+            if allowed_node_ids is not None:
+                return {
+                    "normalized_offset": True,
+                    "manifest_nodes": {
+                        nid: _copy_and_normalize_entry(nentry)
+                        for nid, nentry in manifest_nodes.items()
+                        if str(nid) in allowed_node_ids
+                    },
+                    "node_stems": {
+                        nid: stem
+                        for nid, stem in node_stems.items()
+                        if str(nid) in allowed_node_ids
+                    },
+                }
             return {
                 "normalized_offset": True,
                 "manifest_nodes": {
                     nid: _copy_and_normalize_entry(nentry)
                     for nid, nentry in manifest_nodes.items()
-                    if str(nid) in allowed_node_ids
                 },
-                "node_stems": {
-                    nid: stem
-                    for nid, stem in node_stems.items()
-                    if str(nid) in allowed_node_ids
-                },
+                "node_stems": node_stems.copy(),
             }
-        return {
-            "normalized_offset": True,
-            "manifest_nodes": {
-                nid: _copy_and_normalize_entry(nentry)
-                for nid, nentry in manifest_nodes.items()
-            },
-            "node_stems": node_stems.copy(),
-        }
 
     def restore_manifest_state(self, state: dict, target_offset_sec: float = 0.0) -> None:
         if not state or not isinstance(state, dict):
@@ -142,33 +144,34 @@ class System:
         is_normalized = bool(state.get("normalized_offset", False))
         offset = float(target_offset_sec or 0.0) if is_normalized else 0.0
 
-        for nid, nentry in manifest_nodes.items():
-            if nid not in self.manifest.setdefault("nodes", {}):
-                copied_entry = copy.deepcopy(nentry)
-                if offset != 0.0 and isinstance(copied_entry.get("events"), list):
-                    for evt in copied_entry["events"]:
-                        if isinstance(evt, dict) and "time" in evt:
-                            evt["time"] = round(float(evt["time"]) + offset, 4)
-                self.manifest["nodes"][nid] = copied_entry
-            else:
-                existing = self.manifest["nodes"][nid]
-                for k, v in nentry.items():
-                    if k == "events":
-                        existing_events = existing.setdefault("events", [])
-                        for evt in v:
-                            evt_copy = copy.deepcopy(evt)
-                            if offset != 0.0 and isinstance(evt_copy, dict) and "time" in evt_copy:
-                                evt_copy["time"] = round(float(evt_copy["time"]) + offset, 4)
-                            if evt_copy not in existing_events:
-                                existing_events.append(evt_copy)
-                    elif k not in existing:
-                        existing[k] = copy.deepcopy(v)
+        with self._manifest_lock:
+            for nid, nentry in manifest_nodes.items():
+                if nid not in self.manifest.setdefault("nodes", {}):
+                    copied_entry = copy.deepcopy(nentry)
+                    if offset != 0.0 and isinstance(copied_entry.get("events"), list):
+                        for evt in copied_entry["events"]:
+                            if isinstance(evt, dict) and "time" in evt:
+                                evt["time"] = round(float(evt["time"]) + offset, 4)
+                    self.manifest["nodes"][nid] = copied_entry
+                else:
+                    existing = self.manifest["nodes"][nid]
+                    for k, v in nentry.items():
+                        if k == "events":
+                            existing_events = existing.setdefault("events", [])
+                            for evt in v:
+                                evt_copy = copy.deepcopy(evt)
+                                if offset != 0.0 and isinstance(evt_copy, dict) and "time" in evt_copy:
+                                    evt_copy["time"] = round(float(evt_copy["time"]) + offset, 4)
+                                if evt_copy not in existing_events:
+                                    existing_events.append(evt_copy)
+                        elif k not in existing:
+                            existing[k] = copy.deepcopy(v)
 
-        stems = state.get("node_stems", {})
-        if stems:
-            if not hasattr(self, "_node_stems"):
-                self._node_stems = {}
-            self._node_stems.update(stems)
+            stems = state.get("node_stems", {})
+            if stems:
+                if not hasattr(self, "_node_stems"):
+                    self._node_stems = {}
+                self._node_stems.update(stems)
 
     def beat_to_samples(self, beat: float) -> int:
         """

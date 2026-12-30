@@ -5,6 +5,7 @@ from __future__ import annotations
 import tests.gaia_test_isolation  # noqa: F401  (must stay the first import)
 import gzip
 import json
+import os
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -301,7 +302,8 @@ class TestGaiaCatalogAcceleration(GaiaTestCase):
             def __exit__(self, *args):
                 pass
 
-        with patch("urllib.request.urlopen", return_value=_FakeResp()):
+        with patch.dict(os.environ, {"GAIA_URL": "http://127.0.0.1:8001"}, clear=False), \
+             patch("urllib.request.urlopen", return_value=_FakeResp()):
             result = api.get_library(vault_id=self.vault.id)
 
         files = result["files"]

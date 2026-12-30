@@ -67,6 +67,7 @@ export class SimpleMediaEngine {
         // 2-layer offscreen waveform cache
         this._waveBackingCanvas = null;
         this._waveDirty = true;
+        this._summedDirty = false;
         this._drawRaf = null;
         this._cachedCanvasW = 0;
         this._cachedCanvasH = 0;
@@ -320,11 +321,20 @@ export class SimpleMediaEngine {
         return anySolo ? !Boolean(layerState?.solo) : Boolean(layerState?.muted);
     }
 
+    scheduleSummedWaveform() {
+        this._summedDirty = true;
+        this.requestDraw(true);
+    }
+
     requestDraw(waveDirty = false) {
         if (waveDirty) this._waveDirty = true;
         if (this._drawRaf !== null) return;
         this._drawRaf = window.requestAnimationFrame(() => {
             this._drawRaf = null;
+            if (this._summedDirty) {
+                this._summedDirty = false;
+                this.recomputeSummedWaveform();
+            }
             this.drawAudioWaveform();
             this.drawMultitrackLayerWaveforms();
             this.drawVideoTimeline();
@@ -2816,10 +2826,9 @@ export class SimpleMediaEngine {
             layer.pre_gain_db = Number(gainInput.value) || 0;
             const valEl = mtLayersEl.querySelector(`[data-layer-gain-val="${lid}"]`);
             if (valEl) valEl.textContent = formatDb(layer.pre_gain_db);
-            this.recomputeSummedWaveform();
             this.pushRealtimeParams();
             this.markDirty({ commit: false });
-            this.requestDraw(true);
+            this.scheduleSummedWaveform();
         }, sig);
         mtLayersEl?.addEventListener('change', event => {
             if (event.target.closest('[data-layer-gain]')) {
@@ -2850,11 +2859,12 @@ export class SimpleMediaEngine {
             st.pre_gain_db = Number(preGainInput.value) || 0;
             if (preGainVal) preGainVal.textContent = formatDb(st.pre_gain_db);
             if (this.currentTarget()?.is_multitrack) {
-                this.recomputeSummedWaveform();
+                this.scheduleSummedWaveform();
+            } else {
+                this.requestDraw(true);
             }
             this.pushRealtimeParams();
             this.markDirty({ commit: false });
-            this.requestDraw(true);
         }, sig);
         preGainInput?.addEventListener('change', () => this.markDirty({ commit: true }), sig);
         preGainInput?.addEventListener('dblclick', () => {
@@ -2877,12 +2887,13 @@ export class SimpleMediaEngine {
             st.volume = clamp(Number(volInput.value) || 0, 0, 1);
             if (volVal) volVal.textContent = `${Math.round(st.volume * 100)}%`;
             if (this.currentTarget()?.is_multitrack) {
-                this.recomputeSummedWaveform();
+                this.scheduleSummedWaveform();
+            } else {
+                this.requestDraw(true);
             }
             this.pushRealtimeParams();
             if (this.videoEl) this.videoEl.volume = st.volume;
             this.markDirty({ commit: false });
-            this.requestDraw(true);
         }, sig);
         volInput?.addEventListener('change', () => this.markDirty({ commit: true }), sig);
         volInput?.addEventListener('dblclick', () => {
@@ -3007,7 +3018,8 @@ export class SimpleMediaEngine {
                     cut.end_sec = Math.max(sec, cut.start_sec + 0.05);
                     cut.end_frame = Math.round(cut.end_sec * 1000);
                 }
-                this.renderCuts();
+                const rangeSpan = this.container?.querySelector(`[data-cut-id="${CSS.escape(cut.id)}"] .media-cut-range`);
+                if (rangeSpan) rangeSpan.textContent = `${formatPreciseTime(cut.start_sec)}–${formatPreciseTime(cut.end_sec)}`;
             }
             this.dragState.moved = true;
             this.markDirty({ commit: false });

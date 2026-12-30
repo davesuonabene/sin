@@ -101,3 +101,94 @@ class TestRubberBandPresets(unittest.TestCase):
         warn_entries = [e for e in entries if e["level"] == "warning" and "librosa" in e["message"].lower()]
         self.assertEqual(len(warn_entries), 1)
         reset_rubberband_fallback_warning()
+
+    def test_parallel_render_determinism_offline_and_preview(self):
+        import hashlib
+        import tempfile
+        from pathlib import Path
+        import soundfile as sf
+        from core.audio_object import ArrangementObject, AudioObject, SampleObject, SequenceObject
+        from core.runtime_trace import collect_runtime_trace
+        from core.system import System
+
+        def _build_graph(wav_a: Path, wav_b: Path) -> AudioObject:
+            def _make_bus(bus_id: int, base_id: int, seed: int) -> AudioObject:
+                bus = AudioObject(name=f"Bus{bus_id}", node_id=bus_id, node_type="track", total_bars=2.0)
+                for a_off in (0, 1):
+                    arr_id = base_id + a_off * 10
+                    arr = ArrangementObject(
+                        name=f"Arr{arr_id}",
+                        total_bars=2.0,
+                        seed=seed + a_off,
+                        node_id=arr_id,
+                    )
+                    arr.sections = [
+                        {"start_bar": 0.0, "end_bar": 1.0, "probability": 0.85, "quant": "1_bar", "anchor": "start", "slot": "0"},
+                        {"start_bar": 1.0, "end_bar": 2.0, "probability": 0.75, "quant": "1_bar", "anchor": "end", "slot": "0"},
+                    ]
+                    seq = SequenceObject(
+                        name=f"Seq{arr_id}",
+                        sequence=[1, 0, 1, 1],
+                        step_length=0.5,
+                        seed=seed + a_off * 3,
+                        node_id=arr_id + 1,
+                    )
+                    smp = SampleObject(
+                        name=f"Smp{arr_id}",
+                        filepath=str(wav_a),
+                        sample_type="one_shot",
+                        selected_items=[
+                            {"id": 1, "filepath": str(wav_a), "absolute_path": str(wav_a)},
+                            {"id": 2, "filepath": str(wav_b), "absolute_path": str(wav_b)},
+                        ],
+                        pool_query="rand(0, 1)",
+                        stretch_algorithm="librosa",
+                        field_operators={"cents": "rand(-15, 15)", "transpose": "rand(-1, 1)"},
+                        seed=seed + a_off * 7,
+                        node_id=arr_id + 2,
+                    )
+                    seq.add_child(smp, 0.0)
+                    arr.add_child(seq, 0.0)
+                    bus.add_child(arr, 0.0)
+                return bus
+
+            master = AudioObject(name="Master", node_id=1, node_type="track", total_bars=2.0)
+            master.add_child(_make_bus(100, 110, 42), 0.0)
+            master.add_child(_make_bus(200, 210, 99), 0.0)
+            return master
+
+        with tempfile.TemporaryDirectory(prefix="sin-det-") as td:
+            root = Path(td)
+            sr = 8000
+            t = np.linspace(0.0, 0.1, sr // 10, endpoint=False, dtype=np.float32)
+            wav_a = root / "a.wav"
+            wav_b = root / "b.wav"
+            sf.write(str(wav_a), np.stack([0.2 * np.sin(2 * np.pi * 220 * t), 0.2 * np.cos(2 * np.pi * 220 * t)], axis=1), sr)
+            sf.write(str(wav_b), np.stack([0.2 * np.sin(2 * np.pi * 330 * t), 0.2 * np.cos(2 * np.pi * 330 * t)], axis=1), sr)
+
+            for mode in ("offline", "preview"):
+                baseline_hash = None
+                baseline_manifest = None
+                for workers in ("1", "1", "2", "4", "8", "8"):
+                    with patch.dict("os.environ", {"SIN_MAX_RENDER_WORKERS": workers}, clear=False):
+                        sys_obj = System(bpm=120.0, sample_rate=sr, render_mode=mode)
+                        graph = _build_graph(wav_a, wav_b)
+                        with collect_runtime_trace():
+                            out = graph.render(sys_obj)
+                    pcm_hash = hashlib.sha256(np.ascontiguousarray(out, dtype=np.float32).tobytes()).hexdigest()
+                    manifest_sig = None
+                    if mode == "preview":
+                        manifest_sig = {
+                            nid: sorted(
+                                (e.get("time"), e.get("duration"), e.get("parent_id"))
+                                for e in entry.get("events", [])
+                            )
+                            for nid, entry in sorted(sys_obj.manifest.get("nodes", {}).items())
+                        }
+                    if baseline_hash is None:
+                        baseline_hash = pcm_hash
+                        baseline_manifest = manifest_sig
+                    else:
+                        self.assertEqual(pcm_hash, baseline_hash, f"PCM mismatch mode={mode} workers={workers}")
+                        if mode == "preview":
+                            self.assertEqual(manifest_sig, baseline_manifest, f"Manifest mismatch mode={mode} workers={workers}")

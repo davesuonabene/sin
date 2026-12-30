@@ -2215,6 +2215,8 @@ def get_library(vault_id: Optional[int] = None):
     from core.gaia_connection import get_gaia_connection_config
     _gaia_cfg = get_gaia_connection_config()
     try:
+        if _gaia_cfg.skip_default_http:
+            raise ConnectionError("skip_default_http")
         import gzip as _gzip
         from concurrent.futures import ThreadPoolExecutor
 

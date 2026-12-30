@@ -490,31 +490,70 @@ def get_item(db: Session, item_id: int):
     leaves_map = _bulk_load_subtrees(db, [item])
     return _populate_item_fields(item, preloaded_leaves=leaves_map.get(item.id))
 
+def find_item_by_path_indexed(db: Session, absolute_path: str, vault_id: int | None = None):
+    """Exact indexed lookup on `items.absolute_path`, falling back to indexed lowercase lookup."""
+    norm_path = os.path.abspath(absolute_path)
+    exact_q = db.query(models.Item).filter(models.Item.absolute_path == norm_path)
+    if vault_id is not None:
+        exact_q = exact_q.filter(models.Item.vault_id == vault_id)
+    item = exact_q.first()
+    if item is not None:
+        return item
+
+    lower_q = db.query(models.Item).filter(func.lower(models.Item.absolute_path) == norm_path.lower())
+    if vault_id is not None:
+        lower_q = lower_q.filter(models.Item.vault_id == vault_id)
+    else:
+        # Drive SQLite planner onto ix_items_vault_lower_path (vault_id, lower(absolute_path)).
+        lower_q = lower_q.filter(models.Item.vault_id.in_(db.query(models.Vault.id)))
+    return lower_q.first()
+
+
 def get_item_by_path(db: Session, absolute_path: str, vault_id: int | None = None):
     norm_path = os.path.abspath(absolute_path)
-    query = db.query(models.Item).filter(models.Item.absolute_path == norm_path)
-    if vault_id is not None:
-        query = query.filter(models.Item.vault_id == vault_id)
-    item = query.first()
+    item = find_item_by_path_indexed(db, norm_path, vault_id=vault_id)
     if item:
         return _populate_item_fields(item)
 
-    # Check if norm_path matches source_path or is inside a CollectionItem's source_path
-    collections_query = db.query(models.FolderItem).filter(models.FolderItem.source_path.isnot(None))
+    # Check if norm_path matches source_path or is inside a FolderItem's source_path.
+    # Filter in SQL by lowercased ancestors so misses hit ix_collection_items_lower_source_path
+    # instead of scanning 12k+ collection_items rows in Python.
+    path_obj = Path(norm_path)
+    lower_ancestors: set[str] = set()
+    for cand in (path_obj, *path_obj.parents):
+        cand_str = str(cand)
+        for variant in (cand_str, cand_str.replace("\\", "/")):
+            low = variant.lower()
+            lower_ancestors.add(low)
+            stripped = low.rstrip("/\\")
+            if stripped:
+                lower_ancestors.add(stripped)
+                lower_ancestors.add(stripped + "\\")
+                lower_ancestors.add(stripped + "/")
+
+    collections_query = db.query(
+        models.FolderItem.id,
+        models.FolderItem.source_path,
+        models.FolderItem.absolute_path,
+    ).filter(
+        models.FolderItem.source_path.isnot(None),
+        func.lower(models.FolderItem.source_path).in_(lower_ancestors),
+    )
     if vault_id is not None:
         collections_query = collections_query.filter(models.FolderItem.vault_id == vault_id)
-    collections = collections_query.all()
-    for col in collections:
-        if not col.source_path:
+    for col_id, raw_source_path, col_abs_path in collections_query.all():
+        if not raw_source_path:
             continue
         try:
-            col_source = os.path.abspath(col.source_path)
+            col_source = os.path.abspath(raw_source_path)
             if norm_path == col_source:
-                return _populate_item_fields(col)
+                col_item = db.query(models.FolderItem).filter(models.FolderItem.id == col_id).first()
+                if col_item:
+                    return _populate_item_fields(col_item)
             if os.path.commonpath([col_source, norm_path]) == col_source:
                 rel = os.path.relpath(norm_path, col_source)
-                target_managed_path = os.path.abspath(os.path.join(col.absolute_path, rel))
-                sub_item = db.query(models.Item).filter(models.Item.absolute_path == target_managed_path).first()
+                target_managed_path = os.path.abspath(os.path.join(col_abs_path, rel))
+                sub_item = find_item_by_path_indexed(db, target_managed_path, vault_id=vault_id)
                 if sub_item:
                     return _populate_item_fields(sub_item)
         except ValueError:

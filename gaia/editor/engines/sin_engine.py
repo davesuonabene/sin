@@ -133,23 +133,7 @@ def _resolve_portable_path_and_item(
         norm_res = os.path.normcase(os.path.normpath(res_str))
         item = vault_item_by_norm.get(norm_res)
         if item is None and project.vault_id:
-            item = (
-                db.query(models.Item)
-                .filter(
-                    models.Item.vault_id == project.vault_id,
-                    models.Item.absolute_path == res_str,
-                )
-                .first()
-            )
-            if item is None:
-                item = (
-                    db.query(models.Item)
-                    .filter(
-                        models.Item.vault_id == project.vault_id,
-                        func.lower(models.Item.absolute_path) == res_str.lower(),
-                    )
-                    .first()
-                )
+            item = crud.find_item_by_path_indexed(db, res_str, vault_id=project.vault_id)
         if item is None:
             item = crud.get_item_by_path(db, res_str)
         if item is not None:

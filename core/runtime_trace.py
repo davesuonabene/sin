@@ -8,7 +8,7 @@ from typing import Any, Hashable, Iterator, Literal
 
 
 RuntimeLevel = Literal["common", "warning", "debug", "error"]
-TraceState = tuple[float, list[dict], dict[Hashable, Any], threading.RLock]
+TraceState = tuple[float, list[dict], dict[Hashable, Any], threading.Lock]
 _active_trace: ContextVar[TraceState | None] = ContextVar(
     "sin_runtime_trace",
     default=None,
@@ -19,7 +19,7 @@ _active_trace: ContextVar[TraceState | None] = ContextVar(
 def collect_runtime_trace() -> Iterator[list[dict]]:
     """Collect ordered render events for one request without sharing state across requests."""
     entries: list[dict] = []
-    state: TraceState = (perf_counter(), entries, {}, threading.RLock())
+    state: TraceState = (perf_counter(), entries, {}, threading.Lock())
     token = _active_trace.set(state)
     try:
         yield entries

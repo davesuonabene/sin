@@ -52,7 +52,8 @@ class GaiaContainerLibraryTestCase(unittest.TestCase):
             def __exit__(self, *args):
                 pass
 
-        with patch("urllib.request.urlopen", return_value=FakeResponse(mock_response_data)):
+        with patch.dict(os.environ, {"GAIA_URL": "http://127.0.0.1:8001"}, clear=False), \
+             patch("urllib.request.urlopen", return_value=FakeResponse(mock_response_data)):
             with patch.object(api, "_get_gaia_vaults", return_value=[]):
                 res = api.get_library(vault_id=99)
                 files = res.get("files", [])

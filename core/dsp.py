@@ -1,5 +1,6 @@
 import logging
 import sys
+import threading
 from pathlib import Path
 from time import perf_counter
 from typing import Union, Tuple, Optional
@@ -16,13 +17,15 @@ from core.stretching import (
 )
 
 logger = logging.getLogger("sin.dsp")
+_rubberband_fallback_warn_lock = threading.Lock()
 _rubberband_fallback_warned = False
 
 
 def reset_rubberband_fallback_warning() -> None:
     """Reset the one-time Rubber Band fallback warning flag (for tests)."""
     global _rubberband_fallback_warned
-    _rubberband_fallback_warned = False
+    with _rubberband_fallback_warn_lock:
+        _rubberband_fallback_warned = False
 
 
 def process_sample_transform(
@@ -155,8 +158,12 @@ def process_sample_transform(
                 )
             except RubberBandUnavailableError as exc:
                 global _rubberband_fallback_warned
-                if not _rubberband_fallback_warned:
-                    _rubberband_fallback_warned = True
+                should_warn = False
+                with _rubberband_fallback_warn_lock:
+                    if not _rubberband_fallback_warned:
+                        _rubberband_fallback_warned = True
+                        should_warn = True
+                if should_warn:
                     logger.warning(
                         "Rubber Band unavailable under %s (%s); falling back to librosa "
                         "time-stretch/pitch-shift. Audio output will differ from Rubber Band "
