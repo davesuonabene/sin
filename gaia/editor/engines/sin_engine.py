@@ -15,6 +15,7 @@ from core import portable_paths
 from ermes.py.compiler import compute_auto_layout_positions
 from ermes.py.snapshot import SNAPSHOT_FORMAT, apply_snapshot, validate_snapshot
 import soundfile as sf
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from ... import crud, graph_builder, link_kinds, media_editor, models, project_manifest, project_service, reference_service, vaults
@@ -96,14 +97,9 @@ def _build_portable_context(
     project_vault_store = vaults.vault_store(project_vault).resolve() if project_vault else None
     project_vol_label = getattr(project_vault, "volume_label", None) if project_vault else None
 
-    # Pre-index items in this project's vault by normalized path for collision-free resolution
+    # Populate lazily per resolved path so large vaults (e.g. 90k+ items) never
+    # trigger a full-table polymorphic ORM load on every session open.
     vault_item_by_norm: dict[str, models.Item] = {}
-    if project.vault_id:
-        for vit in db.query(models.Item).filter(models.Item.vault_id == project.vault_id).all():
-            try:
-                vault_item_by_norm[os.path.normcase(os.path.normpath(vit.absolute_path))] = vit
-            except Exception:
-                pass
 
     return project_root, project_vault_store, project_vol_label, vault_item_by_norm
 
@@ -133,10 +129,31 @@ def _resolve_portable_path_and_item(
 
     item: models.Item | None = None
     if resolved_path is not None:
-        norm_res = os.path.normcase(os.path.normpath(str(resolved_path)))
+        res_str = str(resolved_path)
+        norm_res = os.path.normcase(os.path.normpath(res_str))
         item = vault_item_by_norm.get(norm_res)
+        if item is None and project.vault_id:
+            item = (
+                db.query(models.Item)
+                .filter(
+                    models.Item.vault_id == project.vault_id,
+                    models.Item.absolute_path == res_str,
+                )
+                .first()
+            )
+            if item is None:
+                item = (
+                    db.query(models.Item)
+                    .filter(
+                        models.Item.vault_id == project.vault_id,
+                        func.lower(models.Item.absolute_path) == res_str.lower(),
+                    )
+                    .first()
+                )
         if item is None:
-            item = crud.get_item_by_path(db, str(resolved_path))
+            item = crud.get_item_by_path(db, res_str)
+        if item is not None:
+            vault_item_by_norm[norm_res] = item
 
     numeric_id: int | None = None
     if raw_item_id is not None:
