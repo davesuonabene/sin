@@ -469,7 +469,8 @@ export function resolveFieldOperatorTimeline(input: FieldOperatorTimelineInput):
             }
             for (let i = 0; i < verts.length; i++) {
                 const next = verts[i + 1];
-                if (verts[i].t > winEnd) break;
+                // Keep the first vertex past winEnd so a ramp crossing the window edge stays a ramp.
+                if (i > 0 && verts[i - 1].t > winEnd) break;
                 if (next && next.t < winStart) continue;
                 res.points.push({
                     timeSec: verts[i].t,
